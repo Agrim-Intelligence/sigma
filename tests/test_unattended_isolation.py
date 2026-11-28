@@ -27,6 +27,9 @@ REGISTERED_CALLERS = (
     "skills/sigma-loop/scripts/breaker_run.py",
     "skills/sigma-loop/scripts/seal_tests.py",
     "skills/sigma-loop/scripts/feature_landed.py",
+    # reuse.py (#2280): reads only the LOCATION_VARS constant of `bounded_run` (the env-var names a read-only git call
+    # must not inherit); it spawns no unattended work and arms no claim
+    "skills/sigma-loop/scripts/reuse.py",
     "skills/sigma-loop/scripts/feature_upkeep_pass.py",
     # the landing engine front half (#937): gated on the upkeep gate (refuses while closed) and rehearsal-only
     "skills/sigma-loop/scripts/feature_land.py",
