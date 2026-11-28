@@ -4,6 +4,12 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+## 1.0.38 — 2026-11-28 — reuse, test design and security decided before the plan is fixed
+
+Research now records what the goal can reuse, how it will be tested and what its risk is, and Plan must cite those decisions; goals already in flight are warned and pass.
+
+- **Release 1.0.38**: the three plugin manifests, the README and upgrading links, the releases page and the new `docs/whats-new-1.0.38.md` move from 1.0.37 to 1.0.38; the release adds no new config key and nothing has to be done to upgrade (#2291)
+
 - **One docs page now covers Reuse, Test design and the Test map**: `docs/reuse-and-test-design.md` describes what Research and Plan write, the graph-or-plain-search rule with its eight reasons, the six `reuse.py` commands with their pasted usage text, where the plan check is enforced, the legacy rule, and what the checks do not guarantee; it is linked from `docs/features.md` and `docs/running-the-loop.md`, and `tests/test_reuse_docs.py` checks the links, that every command the page names exists, and that the limits section keeps its required statements (#2290)
 
 - **The Research skill now directs the agent to run `reuse.py brief`**: one line added under `## Output` in `skills/sigma-research/SKILL.md` (`**Reuse, test design:** run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reuse.py" brief .sdlc "<goal>"` and write what it prints.`), paid for by two cuts in the same file (the `Store the queries verbatim` constraint, which section 2 already says, and `for tidiness` in the `Exhaustive over neat` bullet); `test_research_directs_the_agent_to_the_reuse_brief` pins the line and runs its command with `${CLAUDE_SKILL_DIR}` substituted. The research phase budget measures 1939 words / 3011 approximate tokens against ceilings 1958 / 3012 (1945 / 3008 before), clean, no ceiling raised (#2288)
