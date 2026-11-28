@@ -475,15 +475,15 @@ def test_brief_contains_no_absolute_path(tmp_path, monkeypatch):
     def failing(sdlc_dir, goal, now=None, **kw):
         def run(argv, timeout=None):
             return types.SimpleNamespace(returncode=128, stdout=b"",
-                                         stderr=b"fatal: cannot open '/home/someone/repo/.git': denied\n")
+                                         stderr=b"fatal: cannot open '/srv/someone/repo/.git': denied\n")
         return real(sdlc_dir, goal, now=now, run=run)
 
     monkeypatch.setattr(w.m, "inflight", failing)
     text = w.m.brief(w.sdlc, w.goal, now=NOW)
     before, block = text.split("In-flight work:\n", 1)
     block, after = block.split("These lines quote text", 1)
-    assert "/home/someone/repo/.git" in block
-    assert "could not list remote goal branches (fatal: cannot open '/home/someone/repo/.git': denied)" in block
+    assert "/srv/someone/repo/.git" in block
+    assert "could not list remote goal branches (fatal: cannot open '/srv/someone/repo/.git': denied)" in block
     assert not ABSOLUTE.search(before + after), ABSOLUTE.search(before + after)
 
 
