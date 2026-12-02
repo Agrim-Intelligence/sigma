@@ -14,14 +14,10 @@ empty path. Claude keeps its provided value.
 
 Detailed selection triggers: [selection](references/selection.md).
 
-The **Retrospective (Learn)** phase executor — Sigma's backward-learning loop, so a goal doesn't
-just ship, it *teaches*. Runs at the end of a goal, **after Review**, and again on the final diff if a PR repair then changes behaviour. Grade **intent-vs-shipped as an
-independent, project-informed pass** — under `config.review.independent` (default on) the loop runs it
-as a fresh subagent, so the honest "did we build what the goal asked, and what debt did the narrow fix
-leave?" isn't answered by the same context that just argued the work was done. It is **advisory**: it
-proposes, writes only the audit-trail note and the (gated, opt-in) KG corpus note freely, and **parks**
-any north-star or standing-rule change for your approval — it never rewrites your standing docs
-unattended (mirrors how `sigma-kg`'s `maintain` only proposes).
+The **Retrospective (Learn)** phase executor — Sigma's backward-learning loop, so a goal doesn't just ship, it *teaches*. Runs at the end of a goal, **after Review**, and again on the final diff if a PR repair then changes behaviour. Grade **intent-vs-shipped as an
+independent, project-informed pass** — under `config.review.independent` (default on) the loop runs it as a fresh subagent, so "did we build what the goal asked, and what debt did the narrow fix
+leave?" isn't answered by the context that just argued the work was done. It is **advisory**: it proposes, writes only the audit-trail note and the (gated, opt-in) KG corpus note freely, and **parks**
+any north-star or standing-rule change for your approval, never rewriting standing docs unattended.
 
 ## Executor
 Always Sigma's own. It *complements* the Review phase's `sigma-verify` (which asks "is it correct /
@@ -57,6 +53,7 @@ and inspect a bounded excerpt.
   *structural* defer (a missing primitive — promote to a recommendation).
 - **Rule alignment** — did the work reinforce a standing rule (cite it), or reveal one worth adding or
   retiring?
+- **Design principles** ([canon](../sigma-plan/references/design-principles.md)): a *second real* variant arrived (provider, EHR, specialty)? Recommend the extension point now (P2). Another copy of a rule found or created (P10 A)? Recommend consolidation. Coincidental duplicates merged that later diverged (P10 B)? Record the lesson. The same principle finding across goals? Propose a project rule via Rule alignment.
 
 ## 2. Product reflection — the gaps the work revealed
 - **Friction / quality signals** — where did the work feel like fighting the product? A UX or feature gap?
@@ -126,13 +123,7 @@ enabled, `loop.py record --retro-grade` checks for this file (`kg.py note-check`
 stderr line naming the expected path if it is missing — a warning only; the record itself is never
 refused.
 
-This writes the note; it does **not** rebuild the graph, and you should not rebuild it by hand
-either. The rebuild belongs to `loop.py record`: when `knowledge_graph.auto_refresh` is `true` it
-calls `kg.py refresh` after recording the goal's outcome (issue #1562) — which is *after* this note
-lands, so the note written here is already in the corpus that rebuild reads. Until #1562 this
-paragraph pointed at "this skill's own step 3 above" for a rebuild step 3 never performed, and
-nothing anywhere called a builder. Fail-open, like every other step in this skill: if `kg.py` is
-missing or the write fails, note it and continue — retro never breaks a run over this.
+This writes the note; it does **not** rebuild the graph, and you should not rebuild it by hand. The rebuild belongs to `loop.py record`: when `knowledge_graph.auto_refresh` is `true` it calls `kg.py refresh` after recording the goal's outcome (issue #1562), *after* this note lands, so the note is already in the corpus the rebuild reads. Fail-open: if `kg.py` is missing or the write fails, note it and continue; retro never breaks a run over this.
 
 ## 5. Standing-doc rot — what this goal made obsolete
 Docs grow by addition and shrink by nobody. Adding a rule has an obvious moment; retiring one never
