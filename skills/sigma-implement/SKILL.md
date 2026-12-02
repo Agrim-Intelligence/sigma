@@ -121,7 +121,7 @@ confirm green again. For a guard with several clauses, break each clause on its 
 - **#1764's compare-and-swap version check (PR #1879):** reverting the version-check clause failed 4 of 8 new tests, and the on-disk `config_version` silently reached 2 while both concurrent callers were told "success", the bug the guard exists to prevent. Restoring it returned every test to green.
 - **#1829's REST pagination fix (PR #1838):** the old per-page logic reproduced live on a 220-item backlog, duplicating one early issue and silently dropping the next-oldest. The new regression test is red against the old logic and green against the fix.
 
-**Target the line the fix actually depends on, not a nearby one**: a mutation that "survives" because it hit a redundant secondary check proves nothing about the guard. North-star Standing rule #1's 2026-08-08 entry records exactly that mistake, retargeted after it passed against the mutant.
+**Target the line the fix actually depends on, not a nearby one**: a mutation that "survives" because it hit a redundant secondary check proves nothing about the guard. North-star Standing rule #1's 2026-08-08 entry records a mutation test that targeted a redundant secondary lookup, passed against the mutant, and was retargeted.
 
 The pattern is "Revert fix → Run (MUST FAIL) → Restore → Run (pass)": a live revert against the
 running suite, never a mental exercise. Required, not optional.
