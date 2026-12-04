@@ -333,7 +333,7 @@ def test_control_the_original_bug_goes_red_through_the_cli(tmp_path):
     sigma = _scratch_copy(tmp_path / "sigma")
     init_dir = sigma / "skills" / "sigma-init"
     _mutate(init_dir / "templates" / "config.json.tmpl",
-            '"verify": { "command": "", "enforce": false }', '"verify": { "command": "", "enforce": true }')
+            '"verify": { "command": "", "enforce": false,', '"verify": { "command": "", "enforce": true,')
     _mutate(init_dir / "scripts" / "init_flow.py",
             "        _vd.write_verify(sdlc, None, _vd.unconfirmed_why(_vd.detect(target)))\n", "        pass\n")
     _mutate(init_dir / "scripts" / "sdlc_init.py",
