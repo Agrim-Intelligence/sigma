@@ -32,12 +32,9 @@ It prints one JSON object; branch on `mechanism`:
   [--artifact <path|PR#>]`, hand a FRESH subagent **only that**, and let it review. You do not. Sigma cannot prove who ran it; it binds the verdict to one PR, head and brief generation only.
 - **`process`** / **`command`** — run the checked brief with `reviewer.py run` below. It invokes the
   resolved command in a fresh process and enforces `review.timeout_seconds`.
-- **`inline`** — no mechanism is available on this machine. Review inline, and say so in the verdict:
-  you are not independent, and asserting otherwise does not make you so.
+- **`inline`** — no mechanism is available. Review inline and say so in the verdict: you are not independent, and asserting otherwise does not make you so.
 
-**If a resolved `process`/`command` FAILS** — unauthenticated, non-zero exit, timeout, empty output —
-it is never an approval: park the goal (`--qkind reviewer_down`). Only the owner's `reviewer.py accept-inline`
-(an audit trail, not an authority check; not the maker) then allows inline.
+**If a resolved `process`/`command` FAILS** (unauthenticated, non-zero exit, timeout, empty output) it is never an approval: park the goal (`--qkind reviewer_down`). Only the owner's `reviewer.py accept-inline` (an audit trail, not an authority check; not the maker) then allows inline.
 
 **If this brief already reached you, you ARE the resolved reviewer — do not re-resolve and do not
 dispatch again.**
@@ -60,14 +57,11 @@ python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reviewer.py" run .sdlc /tmp/b
   --scratch "$(pwd)/.sdlc/work/<goal>" --goal "<goal>" --phase review
 ```
 
-A non-zero `check` or `run` (the brief names a scratch path the maker can write, or cannot be
-read) blocks dispatch on every mechanism, `subagent` included: fix the brief first.
+A non-zero `check` or `run` (the brief names a scratch path the maker can write, or cannot be read) blocks dispatch on every mechanism: fix the brief first.
 
-**A diff-only review misses blast radius:** the diff is the *change*, the codebase is
-the *impact surface*. Before judging any change, read the code around it and grep every caller. A `reuse.py rerun` hit new since Research that this diff duplicates is a Concern.
+**A diff-only review misses blast radius:** the diff is the *change*, the codebase the *impact surface*. Before judging, read the code around it and grep every caller. A `reuse.py rerun` hit new since Research that this diff duplicates is a Concern.
 
-**Executor:** this skill is the review; the optional `/code-review` plugin pass never replaces it
-or satisfies its gates.
+**Executor:** this skill is the review; the optional `/code-review` plugin pass never replaces it or satisfies its gates.
 
 Pick the mode from the request:
 - **Diff review** (default before a merge) — review the branch's changes vs base.
@@ -81,28 +75,16 @@ Run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/quality_delta.py" <goal>
 If it prints `no metrics configured` or `unmeasured`, or errors, never skip: run the repo's own tools (`ruff`, `mypy`, `pytest --cov`, `eslint`, `tsc`, `git log` churn × size hotspots); never invent numbers. A tool you ran that FAILS is reported with its number; do not approve while it fails unless the configured verification command demonstrably covers that same tool.
 
 ## 2. Qualitative scan — the eight axes
-Every axis, every review, each finding with `file:line` evidence. An axis you skipped is a blind spot,
-not a saved token — say so rather than imply coverage you did not have. Name the specific fault;
-"this could be cleaner" is not a finding.
-
-Where an axis's boundary is unclear, decide by the harm it names. Canon: [axes](references/axes.md).
+Every axis, every review, each finding with `file:line` evidence. An axis you skipped is a blind spot: say so rather than imply coverage you did not have. Name the specific fault; "this could be cleaner" is not a finding. Where an axis's boundary is unclear, decide by the harm it names. Canon: [axes](references/axes.md).
 
 1. **Correctness & Intent** — *ships the wrong thing.* Walk the diff against the goal's acceptance
    criteria, not just against itself. Name the inputs that break it: null, empty, zero, negative, max,
    malformed, duplicate. Half-done paths, shipped TODOs, an error path that never returns.
 2. **Concurrency & State** — *right alone, wrong together.* For every shared mutable value the change
-   touches: what guards it? Every awaitable awaited, every task's exception surfaced. Then run it twice in your head — is it idempotent, and is a retry safe?
-3. **Performance & Resources** — *degrades under load or over time.* A query inside a loop (N+1),
-   blocking I/O on a hot path, superlinear work on user-controlled input, unbounded growth in a
-   long-lived collection. Every acquired resource — file, socket, connection, task — released on the
-   FAILURE path too, and every network call with a timeout and a way to cancel.
-4. **Security** — *a hostile caller reaches something they should not.* Trace inputs -> validation ->
-   persistence -> output. Access control, injection (SQL / command / template / prompt), secrets in
-   logs or errors, unpinned dependencies. On a real surface run `/sigma-security-review` for the full
-   OWASP pass.
-5. **Observability** — *it breaks in production and nobody can tell why.* At each new failure point:
-   does anything record that it happened, with enough context to diagnose it and nothing sensitive in
-   it? A metric or span on a new surface.
+   touches: what guards it? Every awaitable awaited, every task's exception surfaced. Then run it twice in your head — is it idempotent, and is a retry safe? Ask-then-act across an object boundary (P8) is check-then-act.
+3. **Performance & Resources** — *degrades under load or over time.* A query inside a loop (N+1), blocking I/O on a hot path, superlinear work on user-controlled input, unbounded growth in a long-lived collection. Every acquired resource released on the FAILURE path too, every network call with a timeout and a way to cancel.
+4. **Security** — *a hostile caller reaches something they should not.* Trace inputs -> validation -> persistence -> output: access control, injection (SQL / command / template / prompt), secrets in logs or errors, unpinned dependencies. On a real surface run `/sigma-security-review`.
+5. **Observability** — *it breaks in production and nobody can tell why.* At each new failure point: does anything record it, with enough context to diagnose and nothing sensitive? A metric or span on a new surface.
 6. **Structure & Maintainability** — *the next change is unsafe to make.* Name the smell: Long Method, Large Class, Long Parameter List, Primitive Obsession
    (cohesion) · Feature Envy, Inappropriate Intimacy, Message Chains, Middle Man (coupling) · Shotgun
    Surgery, Divergent Change (change amplification) · Dead Code, Duplicate Code,
@@ -110,10 +92,8 @@ Where an axis's boundary is unclear, decide by the harm it names. Canon: [axes](
    file (`unknown`, `unreachable` or could not run: follow the surrounding code)? On `verdict: over` from
    `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/zones.py" check --goal "<goal>" --diff`,
    report `unrequested legacy restructure`. In a new or modern-zone file, never a legacy one, a diff adding the
-   third or later case to a conditional on a type or kind is `missing structure`: a follow-up Concern.
-7. **Intelligibility** — *correct but unreadable, so the next change breaks it.* Do names say what the
-   thing does and what it mutates? Do comments explain WHY, not restate WHAT? Is any comment, docstring
-   or README now FALSE because of this diff.
+   third or later case to a conditional on a type or kind is `missing structure`: a follow-up Concern. Principle findings (P1, P3, P4, P5, P7, P9, P11, [canon](../sigma-plan/references/design-principles.md)) name the ID and the concrete harm; Duplicate Code only for the same knowledge (P10).
+7. **Intelligibility** — *correct but unreadable, so the next change breaks it.* Do names say what the thing does and what it mutates? Do comments explain WHY, not WHAT? Is any comment, docstring or README now FALSE because of this diff.
 8. **Test Adequacy** — *unverified, so the next change breaks it silently.* **Would it fail if the code were wrong?** A test asserting a mock or the implementation, or
    restating it (tautological), is not coverage. Boundaries tested, not only the happy path.
 
@@ -132,10 +112,8 @@ Two gates run alongside the axes:
   (read-only, fail-open, secret-safe: location only, never a matched value) over the change.
   For each category in its `matched`, ALSO run the dedicated review it names — `migration` →
   `/sigma-migration-check`, `contract` → `/sigma-contract-check`, `sensitive` → `/sigma-security-review`.
-  The detector is a bash trigger (zero LLM cost); it names the risk, the skill judges it.
-  **On a committed branch or PR add `--base <base-ref>`**: without it only uncommitted, staged and
-  untracked files are read, so an empty `matched` clears nothing. If stderr says the base failed,
-  decide each category from `git diff --name-only <base>...HEAD`.
+  The detector names the risk; the skill judges it.
+  **On a committed branch or PR add `--base <base-ref>`**: without it only uncommitted, staged and untracked files are read, so an empty `matched` clears nothing. If the base failed, decide each category from `git diff --name-only <base>...HEAD`.
 
 ## 3. Verdict + findings
 Open with **how this review was run** — `Reviewed by: dispatched subagent | fresh process (<host>) |
@@ -159,11 +137,10 @@ A maker edit to a sealed test (the acceptance proof): **Bug**.
 - A style preference not written down in `CLAUDE.md` or the north-star. Quote the rule, or drop it.
 - A behaviour change that is the change's point, or a new file's difference from legacy neighbours.
 - Something deliberately silenced in the code (a `noqa`, a documented waiver) — argue the waiver, not the line.
+- A design-principle non-finding: a factory, builder or fluent chain (not Demeter, P8); a feature diff touching a logic class and its repository (not SRP, P1); equal-looking functions owned by different rules (not Duplicate Code, P10); a single-implementation interface where a plan-review force applies.
 
 ### Blocking, or follow-up
-Not every real finding should stop the change: a
-blocking finding costs a full fix -> push -> re-review round, and `work.max_review_cycles` (default 3)
-**parks the goal** once they run out.
+A blocking finding costs a full fix -> push -> re-review round, and `work.max_review_cycles` (default 3) **parks the goal** once they run out.
 - **Blocking** — you wrote the failing case, and it is a **Bug** or **Missing**; a risk review
   returned `critical`/`high`; or a project-rule violation (quote the rule). With `review.test_review`
   on, a [test review](references/test-review.md) finding blocks too. Your reasons ARE the fix instructions: write them so the next pass can act.
@@ -174,13 +151,10 @@ blocking finding costs a full fix -> push -> re-review round, and `work.max_revi
   `handoff.py track` refuses it in that mode unless it is another feature or past the cap.
 
 Reporting a real finding as follow-up is a judgement you may make, except for a project-rule violation: that blocks unless the owners waive it. The failing-case rule binds this general review's findings; a dedicated risk review's `critical`/`high`
-blocks without one. A
-**Missing** with no constructible failing case is Follow-up per the bullet above, never dropped.
+blocks without one. A **Missing** with no failing case is Follow-up, never dropped.
 
 ## Counter-review
-When grading an external review, for each of its findings: **accept** (correct), **downgrade / reframe**
-(overstated), or **reject** (wrong) — with evidence — then add the **stronger findings it missed**. End
-with a one-line read on the reviewer's overall signal.
+For each finding of an external review: **accept** (correct), **downgrade / reframe** (overstated) or **reject** (wrong), with evidence; then add the **stronger findings it missed**. End with a one-line read on its overall signal.
 
 ## In the loop
 Findings feed the Review phase; a real bug is a **SEND-BACK** (back to Implement). Verify any "fixed"

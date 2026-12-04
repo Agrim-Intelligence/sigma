@@ -179,6 +179,11 @@ def process_cwds(pids):
 
 def tree_footprint(root_pid, footprint, table=None):
     """Summed footprint of every descendant of `root_pid` (not itself). `table` is [(pid, ppid)] (default: ps)."""
+    return sum(tree_feet(root_pid, footprint, table))
+
+
+def tree_feet(root_pid, footprint, table=None):
+    """Footprint of each descendant of `root_pid` (not itself), as a list. `table` is [(pid, ppid)] (default: ps)."""
     if table is None:
         try:
             done = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=10)
@@ -186,7 +191,7 @@ def tree_footprint(root_pid, footprint, table=None):
             table = proc_table()
             done = None
         except subprocess.SubprocessError:
-            return 0
+            return []
         else:
             table = []
         for line in (done.stdout.splitlines() if done else ()):
@@ -196,7 +201,7 @@ def tree_footprint(root_pid, footprint, table=None):
     children = {}
     for pid, ppid in table:
         children.setdefault(ppid, []).append(pid)
-    total, stack, seen = 0, list(children.get(root_pid, [])), set()
+    feet, stack, seen = [], list(children.get(root_pid, [])), set()
     while stack:
         pid = stack.pop()
         if pid in seen:
@@ -204,16 +209,18 @@ def tree_footprint(root_pid, footprint, table=None):
         seen.add(pid)
         stack.extend(children.get(pid, []))
         got = footprint(pid)
-        total += got[0] if got else 0
-    return total
+        feet.append(got[0] if got else 0)
+    return feet
 
 
 class Outcome:
     """hold: a resource_lease.Hold or None. result: the bounded_run.Result of the last command run (None on hold).
     outputs: the merged tail of each command run. returncode: 0 only when every command exited 0."""
 
-    def __init__(self, hold=None, result=None, outputs=(), returncode=None, workers=None, peak=0, shed=False):
+    def __init__(self, hold=None, result=None, outputs=(), returncode=None, workers=None, peak=0, shed=False,
+                 grant_ignored=None):
         self.hold, self.result, self.outputs, self.shed = hold, result, list(outputs), shed
+        self.grant_ignored = grant_ignored       # #2297: sizeable processes seen when more than the grant ran, else None
         self.returncode, self.workers, self.peak = returncode, workers, peak
 
 
@@ -224,14 +231,19 @@ class _Meter(threading.Thread):
         super().__init__(daemon=True)
         self.lease, self.id, self.gap = lease, lease_id, gap
         self.peak, self.stop_event = 0, threading.Event()
+        self.procs = 0              # #2297: most sizeable processes seen at once: the real worker count, granted or not
         self.shed = shed            # None, or (stop_path, config, shed_after) while shedding is on
         self.critical_run = 0
 
     def sample_once(self):
-        got = tree_footprint(os.getpid(), self.lease.take_footprint)
+        feet = tree_feet(os.getpid(), self.lease.take_footprint)
+        got, procs = sum(feet), self.lease._sizeable(feet)
         if got > self.peak:
             self.peak = got
             _amend(self.lease, self.id, peak=got)
+        if procs > self.procs:
+            self.procs = procs
+            _amend(self.lease, self.id, procs=procs)
         if self.shed:
             self.check_shed()
 
@@ -353,6 +365,13 @@ def run(kind, commands, root, timeout, goal, *, config=None, repo=None, env=None
         if shed:
             reason = "memory: critical pressure, the verify process group was stopped (shed)"
             return Outcome(lease.Hold(reason, lease._retry()), last, outputs, code, n, meter.peak, shed=True)
-        return Outcome(None, last, outputs, code, n, meter.peak)
+        seen = getattr(meter, "procs", 0)
+        ignored = seen if isinstance(seen, int) and seen > n + 1 else None   # n workers plus the runner's own controller process
+        if ignored:
+            lease.log_event(lease.state_dir(), {"event": "WORKER-GRANT-IGNORED", "id": admitted.id, "granted": n,
+                                                "observed": ignored, "command": " && ".join(commands)[:200]})
+            sys.stderr.write("WORKER-GRANT-IGNORED: granted %d, saw %d processes; make the verify command read "
+                             "{workers} or SIGMA_VERIFY_WORKERS: %s\n" % (n, ignored, " && ".join(commands)[:200]))
+        return Outcome(None, last, outputs, code, n, meter.peak, grant_ignored=ignored)
     finally:
         (lease.release if ran else lease.discard)(admitted.id)

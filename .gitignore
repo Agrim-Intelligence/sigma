@@ -26,6 +26,7 @@ __pycache__/
 .sdlc/evidence/*
 !.sdlc/evidence/453/
 !.sdlc/evidence/453/goal433-attack.json
+!.sdlc/evidence/goals/
 
 # Python build and virtual-environment trees.
 .venv/

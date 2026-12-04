@@ -256,8 +256,11 @@ def _red_before_review(sdlc_dir, goal):
         return None
     if not enforced:
         return None
+    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: a fresh container's journal comes back from the branch
     plan = _load("review_context").phase_doc_file(sdlc_dir, goal, "plans")
-    missing = rg.planned_without_red(sdlc_dir, goal, plan)
+    work = _load("work")
+    rec = work._record(sdlc_dir, goal)                 # #2313: existing suites are held to green only
+    missing = rg.planned_without_red(sdlc_dir, goal, plan, new_files=work.goal_added_files(rec) if rec else None)
     if not missing:
         return None
     return ("review may not start: the planned tests have no recorded red (no assertion failure was seen before the "
@@ -273,6 +276,7 @@ def refusal(sdlc_dir, config, goal):
         return ("gates.phase_record is on but action_log.enabled is not true, so the phases cannot be "
                 "verified: set action_log.enabled to true, or switch the gate off with "
                 "gates.phase_record.enabled: false (REFUSED rather than passed unverified)")
+    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: absent local phase record -> the goal branch's copy
     try:
         bad = [r for r in status(sdlc_dir, config, goal)["rows"] if not r[1]]
     except Exception as exc:                  # noqa: BLE001 - an unreadable record is a refusal, never a pass
