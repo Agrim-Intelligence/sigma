@@ -7249,7 +7249,7 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     start = time.perf_counter()
     proc, outputs, guarded = _execute_proving(config, commands, run_commands, root, goal)
     if proc is None:
-        print("RESOURCE-HOLD exit=5 -- " + _hold_text(guarded), file=sys.stderr)
+        print(f"RESOURCE-HOLD exit=5 -- {_hold_text(guarded)}", file=sys.stderr)
         ledger.safe_append(sdlc_dir, "verify", goal, config=config, stream=ledger.EVENTS, exit=5)
         actionlog.safe_append(sdlc_dir, goal, "verify_run", exit=5)
         guard.hold = True
