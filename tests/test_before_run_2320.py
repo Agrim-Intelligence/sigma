@@ -272,7 +272,7 @@ def test_without_a_grant_nothing_runs_and_nothing_is_recorded(tmp_path):
 
 def test_the_environment_approval_that_covers_verify_covers_the_before_run(tmp_path):
     root = ready(tmp_path, trust=False)
-    git(root, "remote", "add", "origin", "git@github.com:owner/repo.git")
+    git(root, "remote", "add", "origin", "https://github.com/owner/repo.git")
     wrong = mod("shell_policy").approval_value("owner/repo", "bash other.sh")
     assert record(root, env={"SIGMA_TRUSTED_VERIFY_SHA256": wrong}).returncode == 2 and rows(root) == []
     good = mod("shell_policy").approval_value("owner/repo", COMMAND)
@@ -556,7 +556,7 @@ def affected_record(tmp_path):
     (root / "tests/test_mapped.py").write_text("def test_m():\n    assert True\n")
     commit(root, "mapped")
     git(root, "branch", "feature/u")
-    git(root, "remote", "add", "origin", "git@github.com:owner/repo.git")
+    git(root, "remote", "add", "origin", "https://github.com/owner/repo.git")
     git(root, "update-ref", "refs/remotes/origin/feature/u", "HEAD")
     work_record(root, "feature/u", "main", remote="origin")
     (root / f".sdlc/plans/{STEM}.md").write_text("# Plan\n\n## Test map\n- AC-1: tests/test_mapped.py::test_m\n")

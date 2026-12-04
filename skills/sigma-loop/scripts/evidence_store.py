@@ -175,7 +175,7 @@ def _candidate_revs(sdlc_dir, goal):
 
 
 def branch_copy(sdlc_dir, goal, name):
-    """#2320: the goal branch's copy of evidence file `name`, digest verified, or None. Writes NOTHING, and reads
+    """#2320: the goal branch's copy of evidence file `name` (hash checked), or None. Writes NOTHING, and reads
     the branch even when the local file is non-empty (which `restore` leaves alone). Raises when git cannot run."""
     stem = _stem(goal)
     if shadow_reason(sdlc_dir):
