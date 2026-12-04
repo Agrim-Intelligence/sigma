@@ -19,6 +19,8 @@ import shlex
 import subprocess
 import sys
 
+import resource_mode
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "skills" / "sigma-loop" / "scripts"
 HOLD_PATH = ROOT / "skills" / "sigma-loop" / "references" / "verify-hold.md"
@@ -58,7 +60,8 @@ def test_exit_5_without_the_prefix_keeps_its_unverified_meaning():
 
 
 def test_the_wait_gesture_is_given_with_the_fallback_and_it_runs():
-    """The documented gesture, copied out of the reference and run: it parses and exits 0 on an empty state folder."""
+    """The documented gesture, copied out of the reference and run: it parses and exits 0 on an empty state folder.
+    The guard mode is the test session's (off): under `enforce` the exit code is the live host's (10 when busy)."""
     flat = _flat(HOLD)
     assert WAIT in flat, "the reference must give the verify-kind wait"
     assert "retry_after, else 540" in flat, "the wait bound is retry_after, else 540"
@@ -67,8 +70,7 @@ def test_the_wait_gesture_is_given_with_the_fallback_and_it_runs():
     gesture = [sys.executable, str(SCRIPTS / m.group(1))] + shlex.split(m.group(2)) + ["0"]
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, SIGMA_RESOURCE_DIR=tmp)
-        env.pop("SIGMA_RESOURCE_MODE", None)
+        env = resource_mode.carry(dict(os.environ, SIGMA_RESOURCE_DIR=tmp))
         done = subprocess.run(gesture, env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, (gesture, done.stdout, done.stderr)
 
