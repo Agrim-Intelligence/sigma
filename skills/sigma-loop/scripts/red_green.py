@@ -599,10 +599,11 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None):
     #2084: `runners` must be the CURRENT config's map. Each runner command is re-rendered from the current plan and
     config; the proof's `runners` hashes and the red row's `bound:` detail must both equal them, so editing a template
     or pattern after a red voids both."""
+    restore_reason = ''
     try:
-        _sibling('evidence_store').restore(sdlc_dir, goal)     # #2294: a fresh container's journal, from the goal branch
-    except Exception:                                          # noqa: BLE001 - nothing restored -> judged as before
-        pass
+        restore_reason = _sibling('evidence_store').restore(sdlc_dir, goal)[1]   # #2294: journal from the goal branch
+    except Exception as exc:                                   # noqa: BLE001 - nothing restored -> judged as before
+        restore_reason = str(exc)
     try:
         scope = selectors(plan, runners)
         if not isinstance(proof, dict) or proof.get('provenance') != PROVENANCE or proof.get('passed') is not True:
@@ -644,7 +645,12 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None):
                         else:
                             missing.remove(node)
         except FileNotFoundError:
-            pass
+            # #2313: no journal AT ALL is a lost record (a relaunch), not a partly red plan. Typed, so the operator is
+            # not pushed toward recreating reds by mutating finished production code.
+            return ('red_record_lost: this goal has no red journal on this machine and none was restored from the '
+                    'goal branch (%s). Do not recreate reds by editing production code: re-run `loop.py red` on '
+                    'the final tests only if they still fail against base content, else ask for `--no-tests <reason>`'
+                    % (restore_reason or 'restore found nothing to do'))
         if missing & rebound:
             return 'runner command changed since observed: ' + ', '.join(sorted(missing & rebound))
         if missing:

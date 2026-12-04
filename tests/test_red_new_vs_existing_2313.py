@@ -141,3 +141,18 @@ def test_no_remote_or_base_makes_no_git_call_and_is_strict(tmp_path):
     assert work.goal_added_files({"worktree": str(tmp_path), "remote": "origin"},
                                  run=lambda *a: calls.append(a) or "") is None
     assert calls == []
+
+
+def test_missing_journal_is_a_typed_red_record_lost_not_partial(tmp_path):
+    sdlc, plan = project(tmp_path)
+    proof = green(tmp_path, sdlc, plan)                       # observe wrote no reds: no journal file exists
+    out = rg.refusal(sdlc, "9", tmp_path, plan, proof, new_files={"tests/test_new.py"})
+    assert out.startswith("red_record_lost") and "production code" in out
+
+
+def test_present_journal_missing_a_node_is_not_red_record_lost(tmp_path):
+    sdlc, plan = project(tmp_path)
+    proof = green(tmp_path, sdlc, plan)
+    record_red(sdlc, proof, {"tests/test_old.py"})
+    out = rg.refusal(sdlc, "9", tmp_path, plan, proof, new_files={"tests/test_new.py"})
+    assert out.startswith("no matching assertion red")
