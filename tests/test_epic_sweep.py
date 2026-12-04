@@ -133,8 +133,8 @@ def test_second_sweep_with_no_change_posts_nothing_new():
     h = FakeHost([_epic()], {10: _closed(), 11: _closed(state_reason="not_planned")}, {1: [10, 11]},
                  judge=lambda p: gap)
     _sweep(h)
-    _sweep(h)
-    assert len(h.posted) == 1 and len(h.followups) == 1
+    again = _sweep(h)
+    assert len(h.posted) == 1 and len(h.followups) == 1 and again["flagged"] == []
 
 
 def test_changed_gaps_comment_again_but_never_refile_a_known_followup():
@@ -200,3 +200,54 @@ def test_unconfigured_alias_is_not_an_epic():
     h = FakeHost([_epic(labels=("type:epic",))], {10: _closed()}, {1: [10]}, judge=_met)
     _sweep(h)
     assert h.closed == [] and h.posted == []
+
+
+def test_shrinking_gap_set_comments_once_then_stays_silent():
+    state = {"v": {"met": False, "gaps": [{"ref": 11, "item": "a"}, {"ref": 12, "item": "b"}]}}
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed()}, {1: [10, 11]}, judge=lambda p: state["v"])
+    _sweep(h)
+    state["v"] = {"met": False, "gaps": [{"ref": 12, "item": "b"}]}
+    for _ in range(4):
+        _sweep(h)
+    assert len(h.posted) == 2
+
+
+def test_failed_followup_is_retried_and_flag_markers_do_not_block_close_mode():
+    gap = {"met": False, "gaps": [{"ref": 11, "item": "a"}]}
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed()}, {1: [10, 11]}, judge=lambda p: gap)
+    _sweep(h, mode="flag")
+    assert h.followups == []
+    real, calls = h.file_followup, {"n": 0}
+
+    def flaky(epic, g):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        real(epic, g)
+    h.file_followup = flaky
+    _sweep(h)
+    _sweep(h)
+    _sweep(h)
+    assert len(h.followups) == 1 and calls["n"] == 2
+
+
+def test_reworded_judge_gap_without_ref_does_not_recomment_or_refile():
+    n = {"i": 0}
+
+    def judge(p):
+        n["i"] += 1
+        return {"met": False, "gaps": [{"ref": None, "item": "wording %d" % n["i"]}]}
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=judge)
+    for _ in range(3):
+        _sweep(h)
+    assert len(h.posted) == 1 and len(h.followups) == 1
+
+
+def test_a_raising_judge_is_no_verdict_and_other_epics_still_run():
+    def judge(p):
+        if p["epic"] == 1:
+            raise RuntimeError("down")
+        return {"met": True, "gaps": []}
+    h = FakeHost([_epic(1), _epic(2)], {10: _closed(), 20: _closed()}, {1: [10], 2: [20]}, judge=judge)
+    r = _sweep(h)
+    assert r["closed"] == [2] and r["skipped"] == {1: "no_judge"}

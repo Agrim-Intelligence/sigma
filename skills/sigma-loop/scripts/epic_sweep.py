@@ -41,7 +41,7 @@ MET_MARKER = "sigma:epic-met"
 EPIC_LABEL = "epic"
 
 _REF = re.compile(r"(?<![\w/&])#(\d+)\b")
-_GAPS_RE = re.compile(r"<!--\s*%s keys=([^>]*?)\s*-->" % re.escape(GAPS_MARKER))
+_GAPS_RE = re.compile(r"<!--\s*%s keys=([^ >]*)(?: filed=([^ >]*))?\s*-->" % re.escape(GAPS_MARKER))
 
 
 def _block(config):
@@ -68,7 +68,9 @@ def referenced(body, exclude):
 
 
 def _gap(kind, ref, item):
-    return {"key": "%s:%s" % (kind, ref if ref is not None else hashlib.sha1(item.encode()).hexdigest()[:8]),
+    # A judge gap with no ref shares ONE key: reviewer wording is not stable between runs, and a key built from it
+    # would re-comment and re-file on every sweep.
+    return {"key": "%s:%s" % (kind, ref if ref is not None else "unnamed"),
             "kind": kind, "ref": ref, "item": item}
 
 
@@ -88,20 +90,25 @@ def _deterministic_gaps(host, epic_n, body, child_numbers):
     return gaps, refs
 
 
-def _prior_keys(comments):
-    keys = set()
+def _split(text):
+    return {k for k in (text or "").split(",") if k}
+
+
+def _last_marker(comments):
+    """(keys, filed) of the most recent gap marker, or (empty, empty). Only the latest counts for silence."""
+    found = (set(), set())
     for body in comments:
         for m in _GAPS_RE.finditer(body or ""):
-            keys.update(k for k in m.group(1).split(",") if k)
-    return keys
+            found = (_split(m.group(1)), _split(m.group(2)))
+    return found
 
 
-def _gap_comment(gaps):
+def _gap_comment(gaps, filed):
     lines = ["Not closing this epic yet; %d item(s) are unmet:" % len(gaps)]
     lines += ["- %s" % g["item"] for g in gaps]
     lines.append("It is re-checked on every sweep and closes once these are done.")
     keys = ",".join(sorted(g["key"] for g in gaps))
-    return "\n".join(lines) + "\n\n<!-- %s keys=%s -->" % (GAPS_MARKER, keys)
+    return "\n".join(lines) + "\n\n<!-- %s keys=%s filed=%s -->" % (GAPS_MARKER, keys, ",".join(sorted(filed)))
 
 
 def _met_comment(children, flag_only):
@@ -136,8 +143,11 @@ def sweep(host, config, apply=False):
             continue
         children = [{"number": k["number"], "reason": k.get("state_reason") or "completed"} for k in kids]
         gaps, refs = _deterministic_gaps(host, n, body, [c["number"] for c in children])
-        verdict = host.judge({"epic": n, "body": body, "children": children,
-                              "references": {r: (i or {}).get("state") for r, i in refs.items()}})
+        try:
+            verdict = host.judge({"epic": n, "body": body, "children": children,
+                                  "references": {r: (i or {}).get("state") for r, i in refs.items()}})
+        except Exception:                                 # noqa: BLE001 - a judge failure is "no verdict"
+            verdict = None
         if not isinstance(verdict, dict) or not isinstance(verdict.get("met"), bool):
             if not gaps:                              # done-when unchecked and nothing else known: do nothing
                 out["skipped"][n] = "no_judge"
@@ -150,20 +160,26 @@ def sweep(host, config, apply=False):
             if not verdict["met"] and not gaps:
                 gaps.append(_gap("judge", None, "the reviewer judged the done-when unmet without naming an item"))
         if gaps:
-            prior = _prior_keys(comments)
-            if {g["key"] for g in gaps} == prior:
+            seen, filed = _last_marker(comments)
+            keys = {g["key"] for g in gaps}
+            owed = [g for g in gaps if m == "close" and g["kind"] != "moved" and g["key"] not in filed]
+            if keys == seen and not owed:
                 continue                                  # nothing changed since the last comment: silent
             if not apply:
                 out["flagged"].append(n)
                 continue
-            host.comment(n, _gap_comment(gaps))
+            filed = set(filed) & keys
+            for g in owed:                                # follow-ups BEFORE the marker: a failure retries next sweep
+                try:
+                    host.file_followup(n, g)
+                except Exception:                         # noqa: BLE001
+                    continue
+                filed.add(g["key"])
+                out["followups"].append((n, g["key"]))
+            if keys != seen or filed != _last_marker(comments)[1]:
+                host.comment(n, _gap_comment(gaps, filed))
+                host.record(n, "epic sweep flagged #%d: %s" % (n, "; ".join(sorted(keys))))
             out["flagged"].append(n)
-            host.record(n, "epic sweep flagged #%d: %s" % (n, "; ".join(g["key"] for g in gaps)))
-            if m == "close":
-                for g in gaps:
-                    if g["kind"] != "moved" and g["key"] not in prior:
-                        host.file_followup(n, g)
-                        out["followups"].append((n, g["key"]))
             continue
         if m == "close":
             out["would_close"].append(n)
