@@ -250,8 +250,7 @@ def _before_run_refusal(sdlc_dir, goal):
     before = _load("before_run")
     try:
         _load("evidence_store").restore(sdlc_dir, goal)   # a fresh container's records come back from the branch
-        if any(r.get("kind") == "phase" and r.get("phase") == "implement" and r.get("state") == "start"
-               for r in _rows(sdlc_dir, goal)):
+        if _implement_started(sdlc_dir, goal):
             return None
         why = before.problem(sdlc_dir, goal)
     except Exception as exc:                  # noqa: BLE001 - an unreadable record is a refusal, never a pass
@@ -261,6 +260,24 @@ def _before_run_refusal(sdlc_dir, goal):
     return (f"implement may not start: {why}. Run the affected tests on the unchanged code first, then start "
             f"implement again: `{before.command(sdlc_dir, goal)}` (the same switch as the other phase gates: "
             "`gates.phase_record.enabled`)")
+
+
+def _implement_started(sdlc_dir, goal):
+    """Whether an implement start is on record, locally or on the goal branch. The branch is read even when the local
+    log has rows: a fresh container writes `claimed` before the gate runs, so nothing is restored over it."""
+    def started(rows):
+        return any(isinstance(r, dict) and r.get("kind") == "phase" and r.get("phase") == "implement"
+                   and r.get("state") == "start" for r in rows)
+    if started(_rows(sdlc_dir, goal)):
+        return True
+    data = _load("evidence_store").branch_copy(sdlc_dir, goal, "phase-log.jsonl")
+    rows = []
+    for line in (data or b"").decode("utf-8", "replace").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return started(rows)
 
 
 def _red_before_review(sdlc_dir, goal):

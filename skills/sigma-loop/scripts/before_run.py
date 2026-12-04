@@ -35,6 +35,7 @@ HOST-AGNOSTIC: Sigma's own Python and git; no host hook.
 import collections
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -126,12 +127,18 @@ def production_changes(root, sdlc_name, base_sha):
     return sorted(set(bad))
 
 
-def _require_unchanged(root, sdlc_name, base_sha):
+def _require_unchanged(root, sdlc_name, base_sha, after_run=False):
     bad = production_changes(root, sdlc_name, base_sha)
-    if bad:
-        raise Refused("files changed from base %s, so this is not a before run: %s. Set the change aside (commit it "
-                      "to another branch or move it out), record, then bring it back"
-                      % (base_sha[:12], ", ".join(bad[:5])))
+    if not bad:
+        return
+    names = ", ".join(bad[:5])
+    if after_run:
+        raise Refused("the test run itself created or changed %s, so files changed from base %s and nothing was "
+                      "recorded. If it is test output (such as coverage.xml), add it to .gitignore or delete it, "
+                      "then record again" % (names, base_sha[:12]))
+    raise Refused("files changed from base %s, so this is not a before run: %s. If it is test output (such as "
+                  "coverage.xml), add it to .gitignore or delete it; otherwise set the change aside (commit it to "
+                  "another branch or move it out), record, then bring it back" % (base_sha[:12], names))
 
 
 def _granted(root):
@@ -141,25 +148,38 @@ def _granted(root):
 
 
 def run_tests(root, files, config):
-    """-> (exit code, {node: passed|failed|error|xfail|xpass|not-reported}). Raises RunFailed."""
+    """-> (exit code, {node: passed|failed|error|xfail|xpass|not-reported}, [files that hold no test]). A helper,
+    `__init__.py` or `conftest.py` is returned as holding no test instead of failing the selection. The inherited
+    PYTEST_ADDOPTS is dropped: it could break or narrow the run. Raises RunFailed."""
     bounded, rg = _load("bounded_run"), _load("red_green")
     minutes = ((config or {}).get("verify") or {}).get("timeout_minutes")
     budget = (minutes if isinstance(minutes, int) and not isinstance(minutes, bool) and 1 <= minutes <= 1440
               else 60) * 60
+    env = {**os.environ, "COLUMNS": rg.WIDE_COLUMNS}
+    env.pop("PYTEST_ADDOPTS", None)
 
-    def run(cwd, argv):
-        done = bounded.run_group(argv, cwd, min(budget, bounded.MAX_SECONDS), shell=False, merge=True,
-                                 tail_bytes=_OUTPUT_BYTES,
-                                 env=bounded.unattended_env({**__import__("os").environ, "COLUMNS": rg.WIDE_COLUMNS}))
+    def run(argv):
+        done = bounded.run_group(argv, root, min(budget, bounded.MAX_SECONDS), shell=False, merge=True,
+                                 tail_bytes=_OUTPUT_BYTES, env=bounded.unattended_env(env))
         if done.outcome not in ("ok", "failed") or done.code is None:
             raise RunFailed("%s: %s" % (done.outcome, done.detail or "no exit status"))
         return _Proc(done.code, done.out or "")
 
+    nodes, tested = [], []
     try:
         python = _load("goal_python").resolve(root, budget=budget).path
-        nodes = rg.collect(root, files, run, python)
-        proc = run(root, [python, "-m", "pytest", "-q", "-rA", "--tb=no", "--color=no",
-                          "--rootdir=" + str(root), *files])
+        pytest = [python, "-m", "pytest", "--color=no", "--rootdir=" + str(root)]
+        found = run(pytest + ["--collect-only", "-q", *files])
+        if found.returncode not in (0, 5):
+            raise RunFailed("pytest collection exited %s: %s" % (found.returncode, found.stdout[-400:]))
+        nodes = sorted({x.strip() for x in found.stdout.splitlines() if "::" in x and rg._selected(x.strip(), files)})
+        if found.returncode == 0 and not nodes:      # e.g. an ini `-q` that turns the ids into counts
+            raise RunFailed("pytest collected tests but printed no node ids: %s" % found.stdout[-400:])
+        tested = [f for f in files if any(rg._selected(n, [f]) for n in nodes)]
+        empty = sorted(set(files) - set(tested))
+        if not tested:
+            return 0, {}, empty
+        proc = run(pytest + ["-q", "-rA", "--tb=no", *tested])
     except (OSError, ValueError) as exc:
         raise RunFailed(str(exc)) from None
     if proc.returncode not in (0, 1):
@@ -173,7 +193,7 @@ def run_tests(root, files, config):
             node = rest if rest in outcomes else rest.partition(" - ")[0].strip()
             if node in outcomes and outcomes[node] != "failed":
                 outcomes[node] = words[word]
-    return proc.returncode, outcomes
+    return proc.returncode, outcomes, empty
 
 
 def _context(sdlc_dir, goal):
@@ -220,14 +240,20 @@ def record(sdlc_dir, goal, cannot_run=None):
         row.update(status="not-applicable", kind="no-operator-grant", reason=cannot_run.strip(), error=refusal)
         return _append(sdlc_dir, stem, row)
     try:
-        code, outcomes = run_tests(root, row["selection"], config)
+        code, outcomes, empty = run_tests(root, row["selection"], config)
     except RunFailed as exc:
         if not str(cannot_run or "").strip():
             raise
-        _require_unchanged(root, sdlc_name, base_sha)
+        _require_unchanged(root, sdlc_name, base_sha, after_run=True)
         row.update(status="not-applicable", kind="run-failed", reason=cannot_run.strip(), error=str(exc)[:2000])
         return _append(sdlc_dir, stem, row)
-    _require_unchanged(root, sdlc_name, base_sha)              # a run that edits the tree proves nothing
+    _require_unchanged(root, sdlc_name, base_sha, after_run=True)   # a run that edits the tree proves nothing
+    row["selection"] = [n for n in row["selection"] if n not in empty]
+    row["not_run"] = sorted(row["not_run"] + empty)
+    if not row["selection"]:
+        row.update(status="not-applicable", kind="no-existing-tests",
+                   reason="the planned existing files hold no test")
+        return _append(sdlc_dir, stem, row)
     row.update(status="ran", exit=code, outcomes=outcomes)
     return _append(sdlc_dir, stem, row)
 

@@ -174,6 +174,27 @@ def _candidate_revs(sdlc_dir, goal):
     return revs
 
 
+def branch_copy(sdlc_dir, goal, name):
+    """#2320: the goal branch's copy of evidence file `name`, digest verified, or None. Writes NOTHING, and reads
+    the branch even when the local file is non-empty (which `restore` leaves alone). Raises when git cannot run."""
+    stem = _stem(goal)
+    if shadow_reason(sdlc_dir):
+        return None
+    root = pathlib.Path(sdlc_dir).resolve().parent
+    for rev in _candidate_revs(sdlc_dir, stem):
+        base = f"{rev}:{EVIDENCE_DIR}/{stem}"
+        rc, raw = _git(root, "show", f"{base}/{MANIFEST}")
+        if rc:
+            continue
+        entry = (json.loads(raw.decode("utf-8")).get("files") or {}).get(name)
+        if not isinstance(entry, dict):
+            continue
+        rc, data = _git(root, "show", f"{base}/{name}")
+        if not rc and _sha(data) == entry.get("sha256") and len(data) <= MAX_BYTES:
+            return data
+    return None
+
+
 def restore(sdlc_dir, goal, revs=None):
     """Restore absent local evidence from the goal branch. -> (restored_names, reason).
 

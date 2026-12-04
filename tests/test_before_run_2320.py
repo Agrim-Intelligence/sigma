@@ -343,3 +343,118 @@ def test_a_change_is_rejected_even_when_there_is_nothing_to_run(tmp_path):
     (root / "app.py").write_text("VALUE = 2\n")
     r = record(root)
     assert r.returncode == 2 and "changed from base" in r.stderr and rows(root) == []
+
+
+def in_flight(tmp_path, tamper=False):
+    """A goal that started implement with no before run (before this gate existed): its branch carries the phase
+    log; the fresh container's local log already holds a `claimed` row, so restore leaves it alone."""
+    root = ready(tmp_path, gate=False)
+    assert start(root).returncode == 0
+    note, refusal = mod("evidence_store").persist(root / ".sdlc", STEM, root)
+    assert not refusal and "phase-log.jsonl" in note
+    if tamper:
+        f = root / f".sdlc/evidence/goals/{STEM}/phase-log.jsonl"
+        f.write_text(f.read_text() + "\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "evidence")
+    git(root, "branch", "sdlc/" + STEM)
+    (root / ".sdlc/config.json").write_text(json.dumps(
+        {"action_log": {"enabled": True}, "gates": {"phase_record": {"enabled": True}}}))
+    (root / f".sdlc/state/log/{STEM}.jsonl").write_text(json.dumps({"kind": "claimed", "goal": STEM}) + "\n")
+    approve_plan(root)
+    (root / "app.py").write_text("VALUE = 2\n")
+    return root
+
+
+def test_an_in_flight_goal_resumes_when_the_branch_shows_implement_started(tmp_path):
+    r = start(in_flight(tmp_path))
+    assert r.returncode == 0, r.stderr
+
+
+def test_an_in_flight_goal_resumes_after_the_plan_changed_during_implement(tmp_path):
+    root = in_flight(tmp_path)
+    (root / f".sdlc/plans/{STEM}.md").write_text("# Plan v2\n\n## Tests\n- `tests/test_old.py`\n")
+    approve_plan(root)
+    r = start(root)
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_branch_phase_log_with_a_wrong_digest_does_not_open_the_gate(tmp_path):
+    r = start(in_flight(tmp_path, tamper=True))
+    assert r.returncode == 2 and "no before run" in r.stderr, r.stderr
+
+
+def test_a_branch_log_without_an_implement_start_does_not_open_the_gate(tmp_path):
+    root = ready(tmp_path)
+    assert mod("evidence_store").persist(root / ".sdlc", STEM, root)[1] == ""
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "evidence")
+    git(root, "branch", "sdlc/" + STEM)
+    assert start(root).returncode == 2
+
+
+def test_planned_files_with_no_tests_are_listed_as_not_run_and_the_rest_run(tmp_path):
+    plan = "- `tests/test_old.py`\n- `tests/helpers.py`\n- `tests/__init__.py`\n- `tests/conftest.py`\n"
+    root = project(tmp_path, tests=plan)
+    for name, body in (("helpers", "X = 1\n"), ("__init__", ""), ("conftest", "")):
+        (root / f"tests/{name}.py").write_text(body)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "helpers")
+    approve_plan(root)
+    r = record(root, "--cannot-run", "x")
+    assert r.returncode == 0, r.stderr
+    row = rows(root)[-1]
+    assert row["status"] == "ran" and row["selection"] == ["tests/test_old.py"]
+    assert row["not_run"] == ["tests/__init__.py", "tests/conftest.py", "tests/helpers.py"]
+    assert len(row["outcomes"]) == 2
+    c = cli(root, "before_run.py", "compare", ".sdlc", GOAL)
+    assert c.returncode == 0, c.stdout + c.stderr
+
+
+def test_only_files_with_no_tests_is_not_applicable_not_a_failed_run(tmp_path):
+    root = project(tmp_path, tests="- `tests/helpers.py`\n")
+    (root / "tests/helpers.py").write_text("X = 1\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "helpers")
+    approve_plan(root)
+    r = record(root)
+    assert r.returncode == 0, r.stderr
+    row = rows(root)[-1]
+    assert (row["kind"], row["selection"], row["not_run"]) == ("no-existing-tests", [], ["tests/helpers.py"])
+    assert start(root).returncode == 0
+
+
+def test_inherited_pytest_addopts_cannot_break_or_narrow_the_run(tmp_path):
+    root = ready(tmp_path)
+    r = subprocess.run([sys.executable, str(S / "before_run.py"), "record", ".sdlc", GOAL, "--cannot-run", "x"],
+                       cwd=root, capture_output=True, text=True,
+                       env={**ENV, "PYTEST_ADDOPTS": "--no-such-option-2320"})
+    assert r.returncode == 0, r.stderr
+    assert rows(root)[-1]["status"] == "ran" and len(rows(root)[-1]["outcomes"]) == 2
+
+
+def test_an_artifact_left_by_the_run_says_what_to_do(tmp_path):
+    root = project(tmp_path)
+    (root / "tests/test_old.py").write_text(
+        "import pathlib\n\ndef test_ok():\n    pathlib.Path('coverage.xml').write_text('x')\n")
+    git(root, "commit", "-qam", "artifact")
+    approve_plan(root)
+    during = record(root).stderr
+    assert "the test run itself created or changed coverage.xml" in during, during
+    assert "add it to .gitignore or delete it" in during
+    left = record(root).stderr
+    assert "coverage.xml" in left and "add it to .gitignore or delete it" in left, left
+    assert "the test run itself" not in left
+    (root / ".gitignore").write_text(".sdlc/state/\n__pycache__/\n.pytest_cache/\ncoverage.xml\n")
+    r = record(root)
+    assert r.returncode == 0, r.stderr
+
+
+def test_ids_hidden_by_an_ini_option_are_a_failed_run_not_no_tests(tmp_path):
+    root = project(tmp_path)
+    (root / "pytest.ini").write_text("[pytest]\naddopts = -q\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "ini")
+    approve_plan(root)
+    r = record(root)
+    assert r.returncode == 2 and "no node ids" in r.stderr and rows(root) == [], r.stderr
