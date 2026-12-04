@@ -270,6 +270,10 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/evidence_store.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-loop/scripts/rulebook_cfg.py",
       "role": "library"
     },
