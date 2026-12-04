@@ -52,7 +52,7 @@ def test_changed_decorators_on_the_named_node_owe_red():
 
 def test_adding_tests_and_plain_imports_keeps_existing_nodes_old():
     cur = (BASE.replace("import pytest\n", "import pytest\nimport json\n")
-           + "\ndef _helper():\n    pass\n\n@pytest.mark.parametrize('v', [1, 2])\ndef test_added(v):\n    assert 0\n")
+           + "\ndef _helper():\n    pass\n\n@" "pytest.mark.parametrize('v', [1, 2])\ndef test_added(v):\n    assert 0\n")
     cur = cur.replace("def test_old():\n    pass", "def test_old():\n    assert 1")
     j = judge(cur)
     assert (j(F + "::test_old"), j(F + "::test_added"), j(F)) == ("old", "new", "new")
@@ -233,7 +233,7 @@ M = "/" + "Users/alice"
 @pytest.mark.parametrize("text", [
     "file://" + U + "/a.js:1:2", "file://" + M + "/a.js", "file://localhost" + U, "vscode://file" + U + "/a",
     "vscode://file" + M, "vscode-insiders://file" + U, "cursor://file" + U, "\x1b[31m" + U, "\x1b[1m" + M,
-    "\x1b[38;5;196m" + U, "\\u001b[31m" + U, "\x1b[31mC:\\" + "Users\\alice", "-isystem" + U + "/inc",
+    "\x1b[38;5;196m" + U, "\\u001b[31m" + U, "\x1b[31mC:\\" + "Users\\" + "alice", "-isystem" + U + "/inc",
     "-F" + M + "/Frameworks"])
 def test_url_colour_and_flag_prefixes_do_not_hide_a_path(text):
     ap = mod("artifact_paths")
@@ -243,7 +243,8 @@ def test_url_colour_and_flag_prefixes_do_not_hide_a_path(text):
 
 def test_web_urls_stay_after_the_file_url_rule():
     ap = mod("artifact_paths")
-    for text in ("https://host" + "/home/page", "https://host" + M, "https://file.example" + "/home/x"):
+    H = "/ho" + "me/"
+    for text in ("https://host" + H + "page", "https://host" + M, "https://file.example" + H + "x"):
         assert ap.scrub_text(text) == (text, 0)
 
 

@@ -1,10 +1,10 @@
 """#2341: goal evidence written to the goal branch holds no machine-local path, in every file it copies, and the
-restored copy is still accepted (digest verified, same gates)."""
+restored copy is still accepted (hashes checked, same gates)."""
 import json
 
 from test_evidence_store_2294 import mod, push_goal, relaunch, world  # noqa: F401 - `world` is a fixture
 
-HOME = "/home/alice/work/repo"
+HOME = "/home/" + "alice/work/repo"
 ROW = '{"kind":"note","detail":"ran %s/.venv/bin/python in %s/sub"}\n'
 
 

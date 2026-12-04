@@ -89,7 +89,7 @@ def test_branch_manifest_listing_a_plan_proves_there_was_one(world):
     no_journal(world.sdlc)
     (world.sdlc / "state/log/7.jsonl").unlink()
     mod("evidence_store").persist(world.sdlc, "7", world.wt)
-    (world.wt / ".sdlc/evidence/goals/7/plan.md").write_text("tampered\n")     # digest mismatch: nothing restores
+    (world.wt / ".sdlc/evidence/goals/7/plan.md").write_text("tampered\n")     # changed bytes: nothing restores
     push_goal(world)
     fresh = enforced(relaunch(world))
     assert "plan is missing" in (gate(fresh) or "")

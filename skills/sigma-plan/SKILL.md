@@ -16,7 +16,7 @@ Detailed selection triggers: [selection](references/selection.md).
 ## Context-efficient inspection
 
 Locate first: `rg --files` for paths, `rg -n` for symbols or claims. Read only the
-relevant lines; never dump whole files or broad search output. Save bulky test or diagnostic output to a
+relevant lines in a bounded range, widening only when the boundary is unclear; never dump whole files or broad search output. Save bulky test or diagnostic output to a
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
@@ -42,7 +42,7 @@ Write `## Tests`: 1–25 backticked pytest selectors (or `runner: path > suite >
 
 A file selector covers every collected test. Else `work.py pr --no-tests <reason>`.
 
-Write `## Test map` (`- AC-<n>: <file>::<test>`), or affected-only runs all; `sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan` prints it.
+Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`), or all tests run.
 
 After step 5, run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`: exit 2 fails Plan; fix what it names.
 
