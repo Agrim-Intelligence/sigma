@@ -633,6 +633,62 @@
       "risk": "low"
     },
     {
+      "path": "skills/sigma-loop/scripts/epic_host.py",
+      "function": "_run_reviewer",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "writes the reviewer brief into a TemporaryDirectory this call creates and removes; reached only from the CLI (`sweep --apply` or `sweep --judge`), never the periodic tick, with review.independent not false and a process or command route (a command also needs the operator's git-local shell opt-in)",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/epic_host.py",
+      "function": "_save",
+      "rule": "fs-remove",
+      "count": 1,
+      "gate": "writes only .sdlc/state/epic-sweep.json (last tick, stored reviewer answers, filed follow-ups), a temp file beside it then os.replace; reached only by the periodic tick (epics.auto_close explicitly flag or close, GitHub source) or `epic_sweep.py sweep --apply`; a dry run writes nothing; no user data is deleted",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/epic_host.py",
+      "function": "_save",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "writes only .sdlc/state/epic-sweep.json (last tick, stored reviewer answers, filed follow-ups), a temp file beside it then os.replace; reached only by the periodic tick (epics.auto_close explicitly flag or close, GitHub source) or `epic_sweep.py sweep --apply`; a dry run writes nothing; no user data is deleted",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/epic_host.py",
+      "function": "close",
+      "rule": "gh-api-write",
+      "count": 1,
+      "gate": "closes an epic as completed, only when epics.auto_close is exactly close and applying (tick or `sweep --apply`), with a met reviewer verdict, no gaps, every sub-issue closed, not reopened, not closed before and no keep-open; the epic, its comments and sub-issues are re-read just before the write and any change or read error skips it",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/epic_host.py",
+      "function": "comment",
+      "rule": "gh-api-write",
+      "count": 1,
+      "gate": "comments on an epic, only when epics.auto_close is explicitly flag or close and applying (tick or `sweep --apply`), once per changed gap set or ready-to-close state; the epic, its comments and sub-issues are re-read just before the write and any change or read error skips it",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/epic_host.py",
+      "function": "file_followup",
+      "rule": "gh-api-write",
+      "count": 1,
+      "gate": "parents a filed follow-up to its epic (POST sub_issues via gh_api.add_sub_issue), only from `epic_sweep.py sweep --apply` with epics.auto_close exactly close (never the periodic tick), after a reviewer verdict and a re-read of the epic; the issue is filed first through handoff.create_tracked_issue and recorded in state before the link, so a retry links the same issue",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/epic_host.py",
+      "function": "lock",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "opens .sdlc/state/epic-sweep.lock in append mode for a non-blocking flock; never truncated or removed; reached only by the opted-in tick or `sweep --apply`",
+      "risk": "low"
+    },
+    {
       "path": "skills/sigma-loop/scripts/evidence_store.py",
       "function": "_restore",
       "rule": "fs-write",

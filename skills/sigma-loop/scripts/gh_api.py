@@ -1158,6 +1158,50 @@ def remove_assignees(run, number, assignees, repo=None, *, fallback_run=None, en
                   sdlc_dir, now)
 
 
+def repo_full_name(run, repo=None):
+    """#2274: `owner/name` as GitHub spells it. One GET; a reply without it raises."""
+    got = _json(run, ["api", "repos/%s" % (repo or "{owner}/{repo}"), "--method", "GET"])
+    name = got.get("full_name") if isinstance(got, dict) else None
+    if not isinstance(name, str) or "/" not in name:
+        raise GhApiError("malformed REST repository reply: no full_name")
+    return name
+
+
+def list_sub_issues(run, number, repo=None, page_cap=10):
+    """#2274: every sub-issue (raw REST rows). A non-list page, a non-object row or a full page at the cap
+    raises: a truncated child list must never read as "all closed"."""
+    got = []
+    for page in range(1, page_cap + 1):
+        rows = _json(run, ["api", _endpoint(repo, "issues/%d/sub_issues" % number), "--method", "GET",
+                           "-f", "per_page=100", "-f", "page=%d" % page])
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise GhApiError("malformed REST sub-issues page %d for #%d" % (page, number))
+        got.extend(rows)
+        if len(rows) < 100:
+            return got
+    raise GhApiError("#%d has more sub-issues than the cap (%d pages x 100)" % (number, page_cap))
+
+
+def parent_issue(run, number, repo=None):
+    """#2274: the parent issue (raw REST), or None on a 404 (no parent). Anything else raises."""
+    try:
+        return _json(run, ["api", _endpoint(repo, "issues/%d/parent" % number), "--method", "GET"])
+    except GhApiError as exc:
+        if _hint_404(exc):
+            return None
+        raise
+
+
+def add_sub_issue(run, parent, child, repo=None):
+    """#2274: make `child` a sub-issue of `parent`. REST takes the child's database id, not its number."""
+    got = view_issue(run, child, repo, comments="none")
+    cid = got.get("id")
+    if not isinstance(cid, int) or isinstance(cid, bool):
+        raise GhApiError("malformed REST issue #%d: no id" % child)
+    _json(run, ["api", _endpoint(repo, "issues/%d/sub_issues" % parent), "--method", "POST",
+                "-F", "sub_issue_id=%d" % cid])
+
+
 def create_pr(run, title, body, head, base, repo=None):
     return _json(run, ["api", _endpoint(repo, "pulls"), "--method", "POST", "-f", "title=%s" % title,
                        "-f", "body=%s" % body, "-f", "head=%s" % head, "-f", "base=%s" % base])

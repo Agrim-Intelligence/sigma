@@ -88,7 +88,7 @@ For an environment where every session starts from a fresh clone, an operator
 can instead approve the verify command once per environment (#2066):
 `SIGMA_TRUSTED_VERIFY_SHA256` set to the value
 `doctor.py verify-approval` prints, which is a hash of the repository's `origin`
-`owner/name` and the exact command. It grants `loop.py verify` and `loop.py red`
+`owner/name` and the exact command. It grants `loop.py verify`, `loop.py red` and the before run (`before_run.py`)
 only, while every command they are about to run matches; no other sink above
 reads it.
 

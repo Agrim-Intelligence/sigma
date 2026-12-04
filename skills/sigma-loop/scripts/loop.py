@@ -1410,6 +1410,18 @@ def _auto_unpark_sweep(sdlc_dir, config, run=None, session_pid=None):
         return frozenset()
 
 
+def _epic_sweep_tick(sdlc_dir, source, config):
+    """#2274: the throttled epic sweep (`epic_host.tick`: `epics.auto_close`, default off; its own interval, quota
+    deferral, lock and time budget; starts no reviewer). GitHub sources only. FAIL-OPEN like `_auto_unpark_sweep`."""
+    try:
+        if not isinstance(source, sources.GitHubSource):
+            return
+        with gh_calls.component("epic_sweep"):
+            _load("epic_host").tick(sdlc_dir, config, source)
+    except Exception as exc:                        # noqa: BLE001 - a sweep must never stop a pick
+        print(f"loop.py: epic sweep failed non-fatally ({exc}) — continuing", file=sys.stderr)
+
+
 def _release_dependents_after_done(sdlc_dir, source, goal, run=None, config=None, release_module=None):
     """#2223: the goal just closed, so release the open `sdlc:blocked` goals that were waiting on it
     (`release_dependents.py`: removes only `sdlc:blocked`, never resumes a park, any failed read releases
@@ -3071,6 +3083,7 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
         _dag_order_pick(sdlc_dir, config, source)
         if land is None:
             _reconcile_sweep(sdlc_dir, config)
+            _epic_sweep_tick(sdlc_dir, source, config)
     rec.mark("auto_unpark")
     if land is not None:
         just_unparked = frozenset()
@@ -3467,6 +3480,7 @@ def next_batch(sdlc_dir, source, config, max_concurrent=None, extra_skip=(), ses
     batch = {"map": {}, "unparked": None}          # #1621: one map load, one unpark sweep per batch
     _dag_order_pick(sdlc_dir, config, source, cache=batch["map"])
     _reconcile_sweep(sdlc_dir, config)
+    _epic_sweep_tick(sdlc_dir, source, config)
     capped_by_config = max_concurrent is None      # #1531: free slots count only against the configured cap
     if max_concurrent is None:
         enabled, cap = goals_parallel(config)
@@ -7233,32 +7247,13 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     affected_run = bool(selection and not selection["full"])
     run_commands = [selection["command"]] if affected_run else list(commands)
     start = time.perf_counter()
-    outputs = []
-    if _resource_verify_on(config):
-        # #1601: admitted, in its own process group, with a derived worker count; exit 5 RESOURCE-HOLD
-        # runs nothing and writes no evidence, so `record done` still refuses.
-        guarded = _load("resource_guard").run(
-            "verify", list(run_commands), root, _verify_timeout_seconds(config), goal,
-            config=dict(config.get("resource") or {}, mode=_load("resource_guard").resolve_mode(config)),
-            repo=root)                                  # #1804: the one resolver, env > config > default
-        if guarded.hold is not None:
-            _what = ("the verify group Sigma started was stopped; no evidence, the goal is not failed; rerun when "
-                     "admission reopens" if getattr(guarded, "shed", False)
-                     else "the proving command was not run; nothing was killed")
-            print(f"RESOURCE-HOLD exit=5 -- {guarded.hold.reason}; retry_after={max(HOLD_RETRY_FLOOR, guarded.hold.retry_after):g}s "
-                  f"({_what})", file=sys.stderr)
-            ledger.safe_append(sdlc_dir, "verify", goal, config=config, stream=ledger.EVENTS, exit=5)
-            actionlog.safe_append(sdlc_dir, goal, "verify_run", exit=5)
-            guard.hold = True
-            return 5
-        outputs.extend(guarded.outputs)
-        proc = subprocess.CompletedProcess(commands, guarded.returncode, "\n".join(guarded.outputs), "")
-    else:
-        for command in run_commands:
-            proc = subprocess.run(command, shell=True, capture_output=True, text=True, cwd=root)
-            outputs.append(proc.stdout + proc.stderr)
-            if proc.returncode != 0:
-                break
+    proc, outputs, guarded = _execute_proving(config, commands, run_commands, root, goal)
+    if proc is None:
+        print("RESOURCE-HOLD exit=5 -- " + _hold_text(guarded), file=sys.stderr)
+        ledger.safe_append(sdlc_dir, "verify", goal, config=config, stream=ledger.EVENTS, exit=5)
+        actionlog.safe_append(sdlc_dir, goal, "verify_run", exit=5)
+        guard.hold = True
+        return 5
     # #267: an explicit per-node run proves planned tests actually executed, even when the
     # configured shell command only prints success. Missing scope remains advisory at verify;
     # work.pr fails closed unless the operator supplies the published exception reason.
@@ -7417,12 +7412,84 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     return 0 if proc.returncode == 0 else 1
 
 
+def _execute_proving(config, commands, run_commands, root, goal):
+    """Run the proving commands the one way `verify` runs them (also the #2320 before run). -> (proc, outputs,
+    guarded): `proc` None on a resource hold (`guarded` says why); `guarded` None when the resource guard is off."""
+    import subprocess
+    if _resource_verify_on(config):
+        # #1601: admitted, in its own process group, with a derived worker count; exit 5 RESOURCE-HOLD
+        # runs nothing and writes no evidence, so `record done` still refuses.
+        guarded = _load("resource_guard").run(
+            "verify", list(run_commands), root, _verify_timeout_seconds(config), goal,
+            config=dict(config.get("resource") or {}, mode=_load("resource_guard").resolve_mode(config)),
+            repo=root)                                  # #1804: the one resolver, env > config > default
+        if guarded.hold is not None:
+            return None, [], guarded
+        outputs = list(guarded.outputs)
+        return subprocess.CompletedProcess(commands, guarded.returncode, "\n".join(guarded.outputs), ""), outputs, guarded
+    outputs = []
+    for command in run_commands:
+        proc = subprocess.run(command, shell=True, capture_output=True, text=True, cwd=root)
+        outputs.append(proc.stdout + proc.stderr)
+        if proc.returncode != 0:
+            break
+    return proc, outputs, None
+
+
+def _hold_text(guarded):
+    what = ("the verify group Sigma started was stopped; no evidence, the goal is not failed; rerun when "
+            "admission reopens" if getattr(guarded, "shed", False)
+            else "the proving command was not run; nothing was killed")
+    return (f"{guarded.hold.reason}; retry_after={max(HOLD_RETRY_FLOOR, guarded.hold.retry_after):g}s ({what})")
+
+
+def before_run_proving(sdlc_dir, goal, root, files=None):
+    """#2320: run on `root` what `verify` would run for this goal, through the same trust decision, affected
+    selection and execution. No evidence, ledger or feature-group write: it cannot make a goal look verified.
+    `files` None picks the selection as verify does (over the files that exist); a list (`compare`) re-runs that
+    recorded selection, the command string always coming from config. Raises ValueError when nothing ran.
+    -> {commands, trust, selection, proc, outputs, guarded}."""
+    stem = pathlib.Path(str(goal)).stem if str(goal).endswith(".md") else str(goal)
+    config = state.load_config(sdlc_dir)
+    commands = state.declared_verify_commands(goal, config, sdlc_dir)
+    trust = shell_policy.verify_decision(root, commands, roots=(pathlib.Path(sdlc_dir).resolve().parent,),
+                                         repository_commands=state.repository_verify_commands(config))
+    if trust.source is None:
+        raise ValueError(_verify_trust_text(trust, sdlc_dir, goal))
+    wrec = work._record(sdlc_dir, stem) or {}
+    base_ref = (f"{wrec['remote']}/{wrec['base']}" if wrec.get("remote") and wrec.get("base") else None)
+    run_commands, selection = list(commands), None
+    if files is None:
+        try:
+            plan = work.verification_plan(sdlc_dir, goal, root)
+        except (OSError, ValueError):
+            plan = None
+        picked = _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref,
+                                     trust.source, missing_ok=True)
+        if picked and not picked["full"]:
+            run_commands, selection = [picked["command"]], picked["files"]
+    else:
+        mod = _load("affected_tests")
+        conf = mod.settings(config) or {}
+        if "command" not in conf or trust.source != "git-local":
+            raise ValueError("the before run used verify.affected, which no longer applies here")
+        if any(f.startswith(("-", "/")) or not (pathlib.Path(root) / f).is_file() for f in files):
+            raise ValueError("a file of the before run's selection is gone or is not a plain repository path")
+        run_commands, selection = [conf["command"].replace("{files}", shlex.join(files))], list(files)
+    _renew_goal_lease(sdlc_dir, goal, config)                  # #2076: a long run must not let the claim lapse
+    proc, outputs, guarded = _execute_proving(config, commands, run_commands, root, goal)
+    if proc is None:
+        raise ValueError("RESOURCE-HOLD: " + _hold_text(guarded))
+    return {"commands": commands, "trust": trust.source, "selection": selection, "proc": proc,
+            "outputs": outputs, "guarded": guarded}
+
+
 def _git_out(argv, cwd):
     proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
     return proc.returncode, proc.stdout
 
 
-def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, trust_source):
+def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, trust_source, missing_ok=False):
     """#2321: -> None when `verify.affected` is off (verify is exactly as before), else `affected_tests.select`'s dict.
     Only the repository's single `verify.command` can be narrowed; a goal that declares its own command runs it all."""
     mod = _load("affected_tests")
@@ -7435,7 +7502,8 @@ def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, 
         changed = mod.changed_paths(root, base_ref, _git_out)
     except (OSError, ValueError, TypeError) as exc:
         return mod._full("the plan or changed paths could not be read (%s)" % type(exc).__name__)
-    return mod.select(config, text, root, pathlib.Path(sdlc_dir).name, (wrec or {}).get("base"), changed, trust_source)
+    return mod.select(config, text, root, pathlib.Path(sdlc_dir).name, (wrec or {}).get("base"), changed, trust_source,
+                      missing_ok=missing_ok)
 
 
 def _affected_report(selection, ms, root, sdlc_dir, goal, passed):

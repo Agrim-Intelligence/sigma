@@ -37,7 +37,7 @@ doctor, which an agent may run, prints the value. So the rule is procedural: no 
 by `tests/test_verify_env_trust_prose.py`), and every verify records in its evidence which source granted it
 (`"trust": "git-local"` or `"environment"`).
 
-**What it grants:** `loop.py verify` and `loop.py red` only, in a checkout whose one local `origin` URL names that
+**What it grants:** `loop.py verify`, `loop.py red` and the before run (`before_run.py`, which runs the same verify command on the unchanged code) only, in a checkout whose one local `origin` URL names that
 `owner/name`, and only while every command they are about to run is the approved string.
 - A goal's own `verify_command` (in its acceptance record or its frontmatter) is not covered: the value is the hash
   of exactly one command, so it can approve the repository's `verify.command` and never a second one as well. In one

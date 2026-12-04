@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The "before" run (#2320): the affected tests run on the UNCHANGED code, recorded before implement starts.
+"""The "before" run (#2320): the project's verify command on the UNCHANGED code, recorded before implement starts.
 
     before_run.py record  <sdlc> <goal> [--cannot-run "<why>"]
     before_run.py compare <sdlc> <goal>
@@ -7,35 +7,32 @@
 `phase_report.py start implement` refuses without this record when `gates.phase_record` and `action_log.enabled` are
 on (`phase_gate.start_refusal`), so a skipped before run is found before code is written, not at review.
 
-SELECTION (`affected_tests.planned_files`, #2321's own map reading and feature group): the files the plan's `## Tests`
-and `## Test map` name, plus the unit's group, that exist at the base commit. Whole files run, not the named nodes: a
-planned node may not exist yet. Base is the merge base with the goal's recorded base, else HEAD with no work record.
+WHAT RUNS: what `loop.py verify` would run for the goal (`loop.before_run_proving`): the declared verify command(s),
+the `verify.affected` selection where that is on (over the planned files that already exist), the same trust (the
+git-local grant, or the operator's environment approval of exactly these commands; nothing new), the same resource
+guard and timeout. A RED run is a valid baseline: the exit status and, where pytest's summary can be read, the failing
+ids are recorded. A run that did not finish (timeout, guard refusal, stop, exit 126/127, a signal) is not one.
 
 REJECTED, nothing recorded: any change from the base, before or after the run, other than `.sdlc/`, `.gitignore`,
-documentation and NEWLY ADDED test files; the git-local operator grant is missing (unless recorded, below).
+documentation and NEWLY ADDED test files; no trust; a resource hold.
 
-TYPED not-applicable kinds, decided here, never by the caller: `no-git`, `no-existing-tests`, `unsupported-runner`
-(only non-pytest test files exist), and `run-failed` (`--cannot-run "<why>"`, accepted only after the run was
-attempted and failed; the error is stored beside the reason), and `no-operator-grant` (`--cannot-run`, accepted only
-when the git-local grant is absent; no test ran). The environment approval of the verify command does NOT cover
-this run, so a cloud container holding only that approval records `no-operator-grant`, not a before run.
+TYPED not-applicable kinds, decided here, never by the caller: `no-git`, `no-verify-command`, and `run-failed`
+(`--cannot-run "<why>"`, accepted only after the run was attempted and did not finish; what happened is stored).
 
 The record is `<sdlc>/state/before/<goal>.jsonl`, one row per run; `evidence_store` (#2294) carries it on the goal
 branch, so it survives a fresh container once `work.py commit` has been run AND pushed, not before.
 
-LIMITS. The selection is what the plan declares, not computed from imports: a plan naming only new test files records
-`no-existing-tests`. Runner (non-pytest) tests are listed as `not_run`. `compare` is a command to run, not a gate.
-Documentation is judged by `red_green.docs_only` (a `.md` file counts as documentation even where it is product). With
-no work record, a change already COMMITTED is not seen (the base is HEAD), and an earlier goal's uncommitted work
-refuses the run until it is committed. The row is a local file an agent could
-write by hand, like every other phase record. The run does not go through the resource guard (nor does `loop.py red`).
+LIMITS. Documentation is judged by `red_green.docs_only` (a `.md` file counts as documentation even where it is
+product). With no work record the base is HEAD, so a run taken after a change was COMMITTED is accepted, and an earlier
+goal's uncommitted work refuses the run until it is committed. Unlike verify it does not rebase a stale worktree first,
+keeps no `wait-call` receipt, and (like verify) has no timeout when the resource guard is off. Failing ids are read
+from the retained output tail. `compare` is a command to run, not a gate. The row is a local file an agent could write
+by hand, like every other phase record.
 
 HOST-AGNOSTIC: Sigma's own Python and git; no host hook.
 """
-import collections
 import importlib.util
 import json
-import os
 import pathlib
 import subprocess
 import sys
@@ -43,9 +40,7 @@ import time
 
 _HERE = pathlib.Path(__file__).resolve().parent
 
-NOT_APPLICABLE = ("no-git", "no-existing-tests", "unsupported-runner", "run-failed", "no-operator-grant")
-_OUTPUT_BYTES = 4 * 1024 * 1024
-_Proc = collections.namedtuple("_Proc", "returncode stdout")
+NOT_APPLICABLE = ("no-git", "no-verify-command", "run-failed")
 
 
 def _load(name):
@@ -57,10 +52,6 @@ def _load(name):
 
 class Refused(Exception):
     """Nothing was recorded; the message says why."""
-
-
-class RunFailed(Exception):
-    """The tests could not be run at all (as opposed to running and failing)."""
 
 
 def stem_of(goal):
@@ -141,59 +132,34 @@ def _require_unchanged(root, sdlc_name, base_sha, after_run=False):
                   "another branch or move it out), record, then bring it back" % (base_sha[:12], names))
 
 
-def _granted(root):
-    """The operator's git-local grant only. The environment approval is documented to cover `loop.py verify` and
-    `loop.py red` and nothing else, so this module never asks it (widening it is the owner's decision)."""
-    return _load("shell_policy").repository_shell_commands_allowed(root)
+def unfinished(returncode, guarded):
+    """'' when the run is a baseline (it finished, green or red), else what stopped it from being one."""
+    result = getattr(guarded, "result", None)
+    outcome = getattr(result, "outcome", None)
+    if outcome is not None and outcome not in ("ok", "failed"):
+        return "the verify command did not finish (%s)" % outcome
+    if returncode in (126, 127) or returncode < 0:
+        return "the verify command did not run to completion (exit %s)" % returncode
+    return ""
 
 
-def run_tests(root, files, config):
-    """-> (exit code, {node: passed|failed|error|xfail|xpass|not-reported}, [files that hold no test]). A helper,
-    `__init__.py` or `conftest.py` is returned as holding no test instead of failing the selection. The inherited
-    PYTEST_ADDOPTS is dropped: it could break or narrow the run. Raises RunFailed."""
-    bounded, rg = _load("bounded_run"), _load("red_green")
-    minutes = ((config or {}).get("verify") or {}).get("timeout_minutes")
-    budget = (minutes if isinstance(minutes, int) and not isinstance(minutes, bool) and 1 <= minutes <= 1440
-              else 60) * 60
-    env = {**os.environ, "COLUMNS": rg.WIDE_COLUMNS}
-    env.pop("PYTEST_ADDOPTS", None)
-
-    def run(argv):
-        done = bounded.run_group(argv, root, min(budget, bounded.MAX_SECONDS), shell=False, merge=True,
-                                 tail_bytes=_OUTPUT_BYTES, env=bounded.unattended_env(env))
-        if done.outcome not in ("ok", "failed") or done.code is None:
-            raise RunFailed("%s: %s" % (done.outcome, done.detail or "no exit status"))
-        return _Proc(done.code, done.out or "")
-
-    nodes, tested = [], []
+def _prove(sdlc_dir, goal, root, files=None):
     try:
-        python = _load("goal_python").resolve(root, budget=budget).path
-        pytest = [python, "-m", "pytest", "--color=no", "--rootdir=" + str(root)]
-        found = run(pytest + ["--collect-only", "-q", *files])
-        if found.returncode not in (0, 5):
-            raise RunFailed("pytest collection exited %s: %s" % (found.returncode, found.stdout[-400:]))
-        nodes = sorted({x.strip() for x in found.stdout.splitlines() if "::" in x and rg._selected(x.strip(), files)})
-        if found.returncode == 0 and not nodes:      # e.g. an ini `-q` that turns the ids into counts
-            raise RunFailed("pytest collected tests but printed no node ids: %s" % found.stdout[-400:])
-        tested = [f for f in files if any(rg._selected(n, [f]) for n in nodes)]
-        empty = sorted(set(files) - set(tested))
-        if not tested:
-            return 0, {}, empty
-        proc = run(pytest + ["-q", "-rA", "--tb=no", *tested])
+        return _load("loop").before_run_proving(sdlc_dir, goal, str(root), files)
     except (OSError, ValueError) as exc:
-        raise RunFailed(str(exc)) from None
-    if proc.returncode not in (0, 1):
-        raise RunFailed("pytest exited %s: %s" % (proc.returncode, proc.stdout[-400:]))
-    summary = proc.stdout.rsplit("short test summary info", 1)[-1]
-    outcomes = {n: "not-reported" for n in nodes}             # a skipped node has no node id in the summary
-    words = {"PASSED": "passed", "FAILED": "failed", "ERROR": "error", "XFAIL": "xfail", "XPASS": "xpass"}
-    for line in summary.splitlines():
-        word, _, rest = line.partition(" ")
-        if word in words:
-            node = rest if rest in outcomes else rest.partition(" - ")[0].strip()
-            if node in outcomes and outcomes[node] != "failed":
-                outcomes[node] = words[word]
-    return proc.returncode, outcomes, empty
+        raise Refused(str(exc)) from None
+
+
+def _failing(done):
+    ids, why = _load("known_flakes").parse_failures("\n".join(done["outputs"]))
+    if done["proc"].returncode == 0:
+        return [], True
+    return ids, why is None
+
+
+def _declared(sdlc_dir, goal):
+    state = _load("state")
+    return state.declared_verify_commands(goal, state.load_config(sdlc_dir), sdlc_dir)
 
 
 def _context(sdlc_dir, goal):
@@ -202,59 +168,43 @@ def _context(sdlc_dir, goal):
     return stem, root, work._record(sdlc_dir, stem), work
 
 
+def _plan_sha(sdlc_dir, stem, root, work):
+    plan = work.verification_plan(sdlc_dir, stem, root)
+    return None if plan is None else _load("red_green").digest(plan)
+
+
 def record(sdlc_dir, goal, cannot_run=None):
-    """Run (or classify) and append one row. -> the row. Raises Refused / RunFailed; nothing is written then."""
+    """Run (or classify) and append one row. -> the row. Raises Refused; nothing is written then."""
     stem, root, rec, work = _context(sdlc_dir, goal)
-    config = _load("state").load_config(sdlc_dir)
     sdlc_name = pathlib.Path(sdlc_dir).name
-    try:
-        plan = work.verification_plan(sdlc_dir, stem, root)
-    except ValueError as exc:
-        raise Refused(str(exc)) from None
-    if plan is None:
-        raise Refused(f"no plan for goal {stem}; the selection comes from its `## Tests` / `## Test map`")
     base_sha = _base(root, rec)
-    row = {"goal": stem, "at": time.time(), "base_sha": base_sha,
-           "plan_sha256": _load("red_green").digest(plan), "selection": [], "not_run": []}
+    row = {"goal": stem, "at": time.time(), "base_sha": base_sha}
     if base_sha is None:
         row.update(status="not-applicable", kind="no-git", reason="no git history to pin a base commit")
         return _append(sdlc_dir, stem, row)
     _require_unchanged(root, sdlc_name, base_sha)
-    affected = _load("affected_tests")
-    named = affected.planned_files(pathlib.Path(plan).read_text(encoding="utf-8"), root, sdlc_name,
-                                   (rec or {}).get("base"))
-    existing = [n for n in named if _git(root, "cat-file", "-e", f"{base_sha}:{n}")[0] == 0]
-    row["selection"] = [n for n in existing if n.endswith(".py")]
-    row["not_run"] = [n for n in existing if not n.endswith(".py")]
-    if not row["selection"]:
-        kind = "unsupported-runner" if row["not_run"] else "no-existing-tests"
-        row.update(status="not-applicable", kind=kind,
-                   reason="no existing %s test file is named by the plan or its feature group"
-                          % ("pytest" if row["not_run"] else "pytest or runner"))
-        return _append(sdlc_dir, stem, row)
-    if not _granted(root):
-        refusal = _load("shell_policy").refusal_message()
-        if not str(cannot_run or "").strip():
-            raise Refused(refusal + '. If this environment cannot have that grant, record it with `--cannot-run '
-                          '"<why>"` (kept as `no-operator-grant`: no test ran)')
-        row.update(status="not-applicable", kind="no-operator-grant", reason=cannot_run.strip(), error=refusal)
-        return _append(sdlc_dir, stem, row)
     try:
-        code, outcomes, empty = run_tests(root, row["selection"], config)
-    except RunFailed as exc:
-        if not str(cannot_run or "").strip():
-            raise
-        _require_unchanged(root, sdlc_name, base_sha, after_run=True)
-        row.update(status="not-applicable", kind="run-failed", reason=cannot_run.strip(), error=str(exc)[:2000])
+        commands = _declared(sdlc_dir, goal)
+        row["plan_sha256"] = _plan_sha(sdlc_dir, stem, root, work)
+    except (OSError, ValueError) as exc:
+        raise Refused(str(exc)) from None
+    row["commands"] = commands
+    if not commands:
+        row.update(status="not-applicable", kind="no-verify-command", reason="no verify command is declared")
         return _append(sdlc_dir, stem, row)
+    done = _prove(sdlc_dir, goal, root)
     _require_unchanged(root, sdlc_name, base_sha, after_run=True)   # a run that edits the tree proves nothing
-    row["selection"] = [n for n in row["selection"] if n not in empty]
-    row["not_run"] = sorted(row["not_run"] + empty)
-    if not row["selection"]:
-        row.update(status="not-applicable", kind="no-existing-tests",
-                   reason="the planned existing files hold no test")
+    code = done["proc"].returncode
+    row.update(trust=done["trust"], selection=done["selection"], exit=code)
+    why = unfinished(code, done["guarded"])
+    if why:
+        if not str(cannot_run or "").strip():
+            raise Refused(why + '. Fix that, or if it cannot be fixed here record why with `--cannot-run "<why>"`')
+        row.update(status="not-applicable", kind="run-failed", reason=cannot_run.strip(), error=why)
         return _append(sdlc_dir, stem, row)
-    row.update(status="ran", exit=code, outcomes=outcomes)
+    ids, complete = _failing(done)
+    row.update(status="ran", failing=ids, failing_complete=complete,
+               tail="\n".join(done["outputs"]).strip().splitlines()[-5:])
     return _append(sdlc_dir, stem, row)
 
 
@@ -281,25 +231,26 @@ def problem(sdlc_dir, goal):
     row = latest(sdlc_dir, stem)
     if row is None:
         return "no before run is recorded"
-    status = row.get("status")
+    status, kind = row.get("status"), row.get("kind")
     if row.get("goal") != stem or not (
-            (status == "ran" and isinstance(row.get("outcomes"), dict) and row["outcomes"])
-            or (status == "not-applicable" and row.get("kind") in NOT_APPLICABLE)):
+            (status == "ran" and isinstance(row.get("exit"), int))
+            or (status == "not-applicable" and kind in NOT_APPLICABLE)):
         return "the recorded before run is malformed or belongs to another goal"
-    if row.get("kind") != "no-git":
-        sha = row.get("base_sha")
-        if not isinstance(sha, str) or _git(root, "merge-base", "--is-ancestor", sha, "HEAD")[0]:
-            return "the recorded base commit is not in this branch's history"
-    elif _git(root, "rev-parse", "--verify", "-q", "HEAD")[0] == 0:
-        return "the record says there is no git history, but there is"
-    plan = work.verification_plan(sdlc_dir, stem, root)
-    if plan is None or _load("red_green").digest(plan) != row.get("plan_sha256"):
-        return "the plan changed since the before run, so its selection may be stale"
+    if kind == "no-git":
+        return "the record says there is no git history, but there is" \
+            if _git(root, "rev-parse", "--verify", "-q", "HEAD")[0] == 0 else ""
+    sha = row.get("base_sha")
+    if not isinstance(sha, str) or _git(root, "merge-base", "--is-ancestor", sha, "HEAD")[0]:
+        return "the recorded base commit is not in this branch's history"
+    if row.get("commands") != _declared(sdlc_dir, goal):      # also the end of a true `no-verify-command`
+        return "the verify command changed since the before run"
+    if row.get("selection") and _plan_sha(sdlc_dir, stem, root, work) != row.get("plan_sha256"):
+        return "the plan changed since the before run, so its affected selection may be stale"
     return ""
 
 
 def compare(sdlc_dir, goal):
-    """Re-run the before run's selection. -> (exit code, lines): 1 when a test that passed before no longer does."""
+    """Re-run what the before run ran. -> (exit code, lines): 1 newly failing, 3 cannot tell, 0 no new failure."""
     stem, root, _rec, _work = _context(sdlc_dir, goal)
     _load("evidence_store").restore(sdlc_dir, stem)
     row = latest(sdlc_dir, stem)
@@ -307,22 +258,29 @@ def compare(sdlc_dir, goal):
         raise Refused(f"no before run is recorded for goal {stem}")
     if row.get("status") != "ran":
         return 0, [f"nothing to compare: the before run is not applicable ({row.get('kind')}: {row.get('reason')})"]
-    config = _load("state").load_config(sdlc_dir)
-    if not _granted(root):
-        raise Refused(_load("shell_policy").refusal_message())
-    present = [n for n in row["selection"] if (root / n).is_file()]
-    after = run_tests(root, present, config)[1] if present else {}
-    before, good = row["outcomes"], ("passed", "xfail", "xpass")
-    regressed, fixed = [], []
-    for node, was in sorted(before.items()):
-        now = after.get(node, "missing")
-        if was in good and now not in good:
-            regressed.append(f"regressed: {node} ({was} -> {now})")
-        elif was in ("failed", "error") and now in good:
-            fixed.append(f"fixed: {node} ({was} -> {now})")
-    head = "compared %d test(s) with the before run at %s: %d regressed, %d fixed, %d added" % (
-        len(before), str(row.get("base_sha"))[:12], len(regressed), len(fixed), len(set(after) - set(before)))
-    return (1 if regressed else 0), [head] + regressed + fixed
+    if row.get("commands") != _declared(sdlc_dir, goal):
+        raise Refused("the verify command changed since the before run, so the two runs are not comparable")
+    done = _prove(sdlc_dir, goal, root, row.get("selection"))
+    code = done["proc"].returncode
+    head = "compared with the before run at %s: exit %s before, %s now" % (
+        str(row.get("base_sha"))[:12], row.get("exit"), code)
+    why = unfinished(code, done["guarded"])
+    if why:
+        return 3, [head, "cannot tell: " + why]
+    now, complete = _failing(done)
+    before = row.get("failing") or []
+    if code and row.get("exit") == 0:
+        return 1, [head, "regressed: the command was green before"] + ["newly failing: " + n for n in now]
+    both = complete and row.get("failing_complete")
+    new = sorted(set(now) - set(before)) if row.get("failing_complete") else []
+    fixed = sorted(set(before) - set(now)) if complete else []
+    head += ", %d newly failing, %d fixed" % (len(new), len(fixed))
+    lines = [head] + ["newly failing: " + n for n in new] + ["fixed: " + n for n in fixed]
+    if new:
+        return 1, lines
+    if code and not both:
+        return 3, lines + ["cannot tell: both runs are red and the failing ids could not all be read"]
+    return 0, lines
 
 
 _USAGE = ('usage: before_run.py record <sdlc_dir> <goal> [--cannot-run "<why>"]\n'
@@ -351,17 +309,13 @@ def main(argv):
     except Refused as exc:
         print(f"before_run.py: REFUSED: {exc}", file=sys.stderr)
         return 2
-    except RunFailed as exc:
-        print(f"before_run.py: REFUSED: the tests could not be run on the base: {exc}\nbefore_run.py: fix that, or if "
-              'it cannot be fixed here record why with `--cannot-run "<why>"`', file=sys.stderr)
-        return 2
     if row["status"] != "ran":
         print(f"BEFORE-RUN not applicable ({row['kind']}): {row['reason']}")
         return 0
-    counts = collections.Counter(row["outcomes"].values())
-    print("BEFORE-RUN recorded at %s: %d file(s), %s%s" % (
-        row["base_sha"][:12], len(row["selection"]), ", ".join(f"{v} {k}" for k, v in sorted(counts.items())),
-        "; not run: " + ", ".join(row["not_run"]) if row["not_run"] else ""))
+    print("BEFORE-RUN recorded at %s: exit %s, %d failing id(s)%s%s" % (
+        row["base_sha"][:12], row["exit"], len(row["failing"]),
+        "" if row["failing_complete"] else " (not all could be read)",
+        ", affected selection of %d file(s)" % len(row["selection"]) if row["selection"] else ""))
     return 0
 
 
