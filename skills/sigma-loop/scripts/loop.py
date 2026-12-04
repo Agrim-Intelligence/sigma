@@ -7447,7 +7447,7 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
     """#2320: run on `root` what `verify` would run for this goal, through the same trust decision, affected
     selection and execution. No evidence, ledger or feature-group write: it cannot make a goal look verified.
     `files` None picks the selection as verify does (over the files that exist); a list (`compare`) re-runs that
-    recorded selection, the command string always coming from config. Raises ValueError when nothing ran.
+    recorded selection, the command string always coming from config, and an empty list the full commands. Raises ValueError when nothing ran.
     -> {commands, trust, selection, proc, outputs, guarded}."""
     stem = pathlib.Path(str(goal)).stem if str(goal).endswith(".md") else str(goal)
     config = state.load_config(sdlc_dir)
@@ -7468,7 +7468,7 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
                                      trust.source, missing_ok=True)
         if picked and not picked["full"]:
             run_commands, selection = [picked["command"]], picked["files"]
-    else:
+    elif files:                                                # [] (compare of a full run): the full commands
         mod = _load("affected_tests")
         conf = mod.settings(config) or {}
         if "command" not in conf or trust.source != "git-local":
@@ -7490,10 +7490,10 @@ def _git_out(argv, cwd):
 
 
 def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, trust_source, missing_ok=False):
-    """#2321: -> None when `verify.affected` is off (verify is exactly as before), else `affected_tests.select`'s dict.
+    """#2321: -> None when `verify.affected` does not apply (verify is exactly as before), else `affected_tests.select`'s dict.
     Only the repository's single `verify.command` can be narrowed; a goal that declares its own command runs it all."""
     mod = _load("affected_tests")
-    if mod.settings(config) is None:
+    if mod.applies(config, (wrec or {}).get("base")) is None:
         return None
     try:
         if list(commands) != state.repository_verify_commands(config):
