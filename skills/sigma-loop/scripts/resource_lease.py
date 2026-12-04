@@ -44,6 +44,7 @@ OUTLIER_FACTOR = 4
 PERCENTILE = 0.9
 LOCK_WAIT = 5.0  # seconds a caller waits for admit.lock before it is told to hold
 DEFAULT_TTL = 6 * 3600.0  # seconds; callers pass the verify timeout or session hold
+DEFAULT_HOLD_MINUTES = 10  # mirrors resource_liveness.DEFAULT_ALERT_MINUTES (not imported: no cycle)
 WAIT_TTL = 600.0  # seconds a held verify keeps blocking new goal starts
 EVENTS_MAX = 262144  # events.jsonl is rotated once past this size
 POLL = 0.5
@@ -344,6 +345,7 @@ def _finish(directory, path, record, why):
             record_observation(directory, kind, [peak // unit or 1])
             if kind == "verify":
                 record_observation(directory, "verify_run", [peak])
+                record_observation(directory, "verify_run_w", [unit])   # #2297: the worker count behind each run
         log_event(directory, {"event": why, "id": record.get("id", os.path.basename(path)[:-len(".json")]),
                               "kind": record.get("kind", "unknown"), "peak": peak})
     try:
@@ -386,6 +388,19 @@ def _waiting(directory, now):
         if isinstance(data, dict) else {}
 
 
+def _run_cap(runs, workers, cost):
+    """Most workers a verify may be granted from its whole-run peaks (#1858), growing as runs prove it (#2297).
+    A run of w workers allows at least 2*w next time: a 1-worker run's peak is ~1x cost, so the margin alone pinned
+    n at 1 for ever. `workers` aligns with the tail of `runs`; a run with no recorded count adds no growth term."""
+    counts = [0] * (len(runs) - len(workers)) + [w if guard._number(w) and w > 0 else 0 for w in workers][-len(runs):]
+    return max(max(int(RUN_MARGIN * v // max(cost, 1)), 2 * int(w)) for v, w in zip(runs, counts))
+
+
+def _unsatisfiable(ring_cost, limits):
+    """True when one learned verify unit plus the reserve can never fit under the share cap on this machine."""
+    return ring_cost + limits.reserve > limits.share_cap
+
+
 def _decide(kind, want, goal, limits, live, observed, waiting, now):
     """(n, est_mem) or a Hold: the one admission decision, shared by admit and wait. Pure over its inputs."""
     ring = observed.get(kind, [])
@@ -424,11 +439,21 @@ def _decide(kind, want, goal, limits, live, observed, waiting, now):
     if kind == "verify" and limits.max_verify_workers:
         n = min(n, limits.max_verify_workers)
     if n < 1:
-        return Hold("memory: headroom %d below one %s unit (%d)" % (max(room, 0), kind, cost), _retry())
+        return Hold("memory: headroom %d below one %s unit (%d); reserve %d" % (max(room, 0), kind, cost, limits.reserve),
+                    _retry())
     runs = [v for v in observed.get("verify_run", []) if guard._number(v) and v > 0] if kind == "verify" else []
     if runs:  # the unit may be skewed by a count mismatch: never reserve more than the biggest whole run, plus margin
-        n = max(1, min(n, int(RUN_MARGIN * max(runs) // max(cost, 1))))
+        n = max(1, min(n, _run_cap(runs, observed.get("verify_run_w", []), cost)))
     return n, n * cost
+
+
+def _fall_back_cold(choice, limits, observed, previous, now):
+    if not choice.reason.startswith("memory: headroom"):
+        return False
+    cost = learned_cost(observed.get("verify", []))
+    since = previous.get("since") if previous.get("state") == "hold" and previous.get("kind") == "verify" else None
+    bound = (limits.hold_alert_minutes or DEFAULT_HOLD_MINUTES) * 60
+    return (cost is not None and _unsatisfiable(cost, limits) and guard._number(since) and now - since >= bound)
 
 
 def admit(kind, want, repo, goal, pid=None, ttl=None, config=None, now=None, env=None):
@@ -448,6 +473,11 @@ def admit(kind, want, repo, goal, pid=None, ttl=None, config=None, now=None, env
         waiting = _waiting(directory, now)
         choice = _decide(kind, want, goal, limits, live, observed, waiting, now)
         previous = _read_json(os.path.join(directory, "last.json"), {})
+        if isinstance(choice, Hold) and kind == "verify" and _fall_back_cold(choice, limits, observed, previous, now):
+            # #2297: held past the bound on a ring this machine can never satisfy, and a hold runs nothing, so the ring
+            # can never heal: admit on the cold estimate, whose run then teaches the ring
+            log_event(directory, {"event": "cold_fallback", "goal": goal, "reason": choice.reason, "at": now})
+            choice = _decide(kind, want, goal, limits, live, dict(observed, verify=[]), waiting, now)
         if isinstance(choice, Hold):
             if limits.mode != "enforce":
                 log_event(directory, {"event": "would_hold", "kind": kind, "goal": goal, "reason": choice.reason})
@@ -591,6 +621,29 @@ def status(env=None, config=None, now=None):
             "uncalibrated": True}
 
 
+RESET_KEYS = {"verify": ("verify", "verify_run", "verify_run_w")}
+
+
+def reset(kind, env=None):
+    """#2297: drop a poisoned learned-cost ring without hand-editing observed.json. Returns the keys removed."""
+    directory = state_dir(env)
+    keys = RESET_KEYS.get(kind, (kind,))
+    with _locked(directory) as got:
+        if not got:
+            raise RuntimeError("admit lock busy; try again")
+        path = os.path.join(directory, "observed.json")
+        data = _read_json(path, {})
+        if not isinstance(data, dict):
+            data = {}
+        dropped = [k for k in keys if k in data]
+        for k in dropped:
+            del data[k]
+        if dropped:
+            _atomic_write(path, data)
+            log_event(directory, {"event": "reset", "kind": kind, "keys": dropped})
+    return dropped
+
+
 def wait(max_s, kind="goal", env=None, config=None):
     """0 as soon as a unit of `kind` would be admitted, 10 at the cap after max_s. Never blocks past max_s + 1."""
     max_s = float(max_s)
@@ -635,6 +688,8 @@ def _parser():
     r.add_argument("id")
     s = sub.add_parser("status", help="leases, p90 per kind, headroom, hold age, swap-out rate")
     s.add_argument("--json", action="store_true")
+    z = sub.add_parser("reset", help="drop a kind's learned-cost ring (a poisoned ring, #2297)")
+    z.add_argument("--kind", required=True, choices=("verify", "session", "goal"))
     w = sub.add_parser("wait", help="exit 0 when open, 10 at the cap, within --max N (+1) seconds")
     w.add_argument("--max", type=_seconds, default=0, dest="max_s")
     w.add_argument("--kind", default="goal", choices=("verify", "session", "goal"))
@@ -672,6 +727,10 @@ def main(argv=None):
                 return 0
             sys.stderr.write("resource_lease: no such lease, or the lock stayed busy\n")
             return 1
+        if args.cmd == "reset":
+            dropped = reset(args.kind)
+            sys.stdout.write("reset %s: dropped %s\n" % (args.kind, ", ".join(dropped) or "nothing"))
+            return 0
         if args.cmd == "status":
             snap = status(config=config)
             if args.json:
