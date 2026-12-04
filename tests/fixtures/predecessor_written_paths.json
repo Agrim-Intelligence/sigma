@@ -481,11 +481,13 @@
   {
    "compatible": true,
    "pattern": ".sdlc/plans",
-   "reason": "Directory creation only; the files inside carry their own entries.",
+   "reason": "Directory creation only; the files inside carry their own entries. Vetted #2333: evidence_store.py::restore (and ::_restore) write only .sdlc/plans/<goal>.md, and only when no plan of that goal exists locally, from the goal branch's digest-checked copy; the predecessor never writes it.",
    "verdict": "directory",
    "vetted_writers": [
     "skills/sigma-scope/scripts/assign.py::execute",
-    "skills/sigma-scope/scripts/assign.py::main"
+    "skills/sigma-scope/scripts/assign.py::main",
+    "skills/sigma-loop/scripts/evidence_store.py::_restore",
+    "skills/sigma-loop/scripts/evidence_store.py::restore"
    ]
   },
   {
@@ -496,7 +498,9 @@
    "verdict": "unsampled",
    "vetted_writers": [
     "skills/sigma-scope/scripts/assign.py::execute",
-    "skills/sigma-scope/scripts/assign.py::main"
+    "skills/sigma-scope/scripts/assign.py::main",
+    "skills/sigma-loop/scripts/evidence_store.py::_restore",
+    "skills/sigma-loop/scripts/evidence_store.py::restore"
    ]
   },
   {

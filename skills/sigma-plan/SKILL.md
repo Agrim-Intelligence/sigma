@@ -11,13 +11,12 @@ empty path. Claude keeps its provided value.
 
 # sigma-plan
 
-Detailed selection triggers: [selection](references/selection.md).
+Selection triggers: [selection](references/selection.md).
 
 ## Context-efficient inspection
 
 Locate first: `rg --files` for paths, `rg -n` for symbols or claims. Read only the
-relevant lines in a bounded range, widening only when the boundary is unclear; never
-dump whole files or broad search output. Save bulky test or diagnostic output to a
+relevant lines in a bounded range, widening only when the boundary is unclear; never dump whole files or broad search output. Save bulky test or diagnostic output to a
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
@@ -33,7 +32,7 @@ extend it by sprout or wrap at one seam, sending dropped improvements to retro's
 State these when a plan creates or reshapes a module ([design principles](references/design-principles.md), [sources](references/design-principles-sources.md)): each new module's owning actor, split no finer (P1); one deep module over a thin chain, naming what it hides; role-shaped interfaces business code declares and receives by constructor, never instantiating DB/HTTP/LLM clients (P5, P4); retry/cache/logging as wrappers, not subclasses (P9); "tell" methods, not getters (P8); an extension point only for a recorded real variant or plan-review force (P2); one named home per new rule; a merge says why duplicates are one piece of knowledge (P10).
 
 ## 3. Tasks — right-sized + bite-sized
-- A **task** is the smallest unit with its own test cycle worth a reviewer's gate, ending in an **independently testable deliverable**. Fold setup/config/docs into the task that needs them; split only where a reviewer could reject one and approve its neighbor.
+- A **task** is the smallest unit with its own test cycle worth a reviewer's gate, ending in an **independently testable deliverable**; fold setup/config/docs into the task needing them. Split only where a reviewer could reject one and approve its neighbor.
 - Each **step** is one action (~2–5 min): *write the failing test → run it, watch it fail → minimal code to pass → run, green.* Steps never end in a literal commit: `sigma-loop` step 6's `work.py commit` is the ONLY commit for this goal, made once by the orchestrator, and a step that runs `git commit` defeats its secret scan (`sigma-loop`'s no-phase-commits rule); leave the worktree uncommitted.
 
 ## 4. Definition of done
@@ -42,6 +41,8 @@ State each task's proof: command, expected output, the goal's `done_when`.
 Write `## Tests`: 1–25 backticked pytest selectors (or `runner: path > suite > test`), one per bullet, or `none: <reason>` (docs-only).
 
 A file selector covers every collected test. Else `work.py pr --no-tests <reason>`.
+
+Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`); else all run.
 
 After step 5, run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`: exit 2 fails Plan; fix what it names.
 
@@ -53,4 +54,4 @@ The plan is an **artifact**, not a message: save it under `.sdlc/plans/`, named 
 - **The PR reviewer** checks the change against it, so the plan must reach the goal's BRANCH too (`work.py pr` refuses a push missing it — #1548).
 
 ## Hand off
-The finished plan goes to **`sigma-plan-review`** (never skipped) before any edit: it verifies each claim against real code and stress-tests what breaks after it ships.
+The finished plan goes to **`sigma-plan-review`** (never skipped) before any edit.

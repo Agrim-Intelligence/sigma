@@ -42,9 +42,15 @@ def _reuse():
 _FLAG = re.compile(r"--?[A-Za-z][A-Za-z0-9_=.,:+/-]*")
 
 
+#: Options whose value is the NEXT word, with the only shape that value may take. A value that could be a path would
+#: change what pytest collects (`-n auto tests` runs `tests`), so each is closed to a plugin name or a worker count.
+_VALUE_FLAGS = {"-p": re.compile(r"(no:)?[A-Za-z_][A-Za-z0-9_.]*"), "-n": re.compile(r"auto|logical|[0-9]+")}
+
+
 def derive(command):
     """-> `<command> {files}` when `command` is `pytest` or `python[3] -m pytest` followed only by self-contained
-    flags, else None. A separate flag value (`-n auto`) reads like a path, so it is not derived either."""
+    flags, else None. `-p <plugin>` and `-n <workers>` take their value as the next word, accepted only in the shape
+    in `_VALUE_FLAGS`; any other separate value reads like a path, so it is not derived (#2336)."""
     if not isinstance(command, str) or "\n" in command or "\r" in command:
         return None
     words = command.split()
@@ -54,9 +60,18 @@ def derive(command):
         flags = words[3:]
     else:
         return None
-    if not all(_FLAG.fullmatch(flag.replace("{workers}", "1")) for flag in flags):
-        return None
-    return command.strip() + " {files}"
+    pending = None
+    for flag in flags:
+        flag = flag.replace("{workers}", "1")
+        if pending is not None:
+            if not pending.fullmatch(flag):
+                return None
+            pending = None
+        elif flag in _VALUE_FLAGS:
+            pending = _VALUE_FLAGS[flag]
+        elif not _FLAG.fullmatch(flag):
+            return None
+    return None if pending is not None else command.strip() + " {files}"
 
 
 def settings(config):
@@ -88,6 +103,13 @@ def applies(config, base):
         return conf
     block = config["verify"].get("affected")
     return conf if isinstance(block, dict) and block.get("enabled") is True else None
+
+
+def not_applicable_reason(config, base):
+    """Why `applies` said nothing (#2337): the line a before run prints when it did not select."""
+    if settings(config) is None:
+        return "verify.affected is off (enabled: false, or no verify block)"
+    return "the goal's base is not a feature branch (base: %s)" % (base or "none")
 
 
 def _full(reason):

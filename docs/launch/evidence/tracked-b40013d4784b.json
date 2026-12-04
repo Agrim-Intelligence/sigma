@@ -1,0 +1,19 @@
+{
+  "allowlist": {
+    "blob": "ea7d36939f75dbc251fd631c70866613cfc440ed",
+    "covered_findings": 74,
+    "entries": 74,
+    "source": "HEAD"
+  },
+  "counts": {
+    "legacy_issue_references": 12250
+  },
+  "findings": [],
+  "mode": "tracked",
+  "schema": "sigma.launch-exposure/v1",
+  "skipped": {
+    "binary": 0,
+    "oversized": 0
+  },
+  "stale_allowlist": []
+}

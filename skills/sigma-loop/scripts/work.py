@@ -4531,6 +4531,33 @@ def goal_added_files(rec, run=None):
         return None
 
 
+def goal_node_judge(rec, run=None):
+    """#2333: `red_green.node_judge` over this goal's real base (`remote/base`, read with `git show`) and its
+    worktree. A record with no worktree, remote or base judges every node `unknown` (it owes a red): the base cannot
+    be read, so nothing is called old."""
+    rg = _load("red_green")
+    run = run or _run
+    try:
+        wt, remote, base = rec["worktree"], rec.get("remote"), rec.get("base")
+    except Exception:                       # noqa: BLE001 - no record -> nothing is judged
+        return lambda node: rg.UNKNOWN
+    if not remote or not base:
+        return lambda node: rg.UNKNOWN
+
+    def read_base(file):
+        if file.startswith(("/", "-")) or ".." in pathlib.PurePosixPath(file).parts:
+            return None
+        fork = run(wt, ["git", "merge-base", f"{remote}/{base}", "HEAD"])     # the same point goal_added_files diffs from
+        if not fork:
+            return None
+        out = run(wt, ["git", "show", f"{fork}:{file}"])
+        return out if isinstance(out, str) and out else None
+
+    def read_cur(file):
+        return (pathlib.Path(wt) / file).read_text(encoding="utf-8")
+    return rg.node_judge(read_base, read_cur)
+
+
 def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=None, base=None):
     """#267: gate only proof/exemption, leaving #258 and acceptance checks independent."""
     if no_tests is not None and (not isinstance(no_tests, str) or not no_tests.strip()):
@@ -4555,7 +4582,8 @@ def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=
                 refused = _load("red_green").refusal(sdlc_dir, goal, rec["worktree"],
                                                       branch or main, evidence.get("test_first"),
                                                       state.test_runners(config),
-                                                      new_files=goal_added_files(rec, run))
+                                                      new_files=goal_added_files(rec, run),
+                                                      judge=goal_node_judge(rec, run))
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             refused = "planned test proof is unavailable: " + str(exc)
     if refused:
@@ -10960,6 +10988,22 @@ def _flag(argv, name):
     return argv[argv.index(name) + 1] if name in argv and len(argv) > argv.index(name) + 1 else ""
 
 
+def _commit_message(argv):
+    """-> (message, error) for `work.py commit`. `-m` and `--message` are the same option (#2340); one given with no
+    value, or both given with different values, is refused rather than silently committing under the default."""
+    given = []
+    for name in ("--message", "-m"):
+        for i, word in enumerate(argv):
+            if word == name:
+                value = argv[i + 1] if i + 1 < len(argv) else ""
+                if not value.strip() or value in ("-m", "--message"):
+                    return "", f"{name} needs the commit message text after it; nothing was committed"
+                given.append(value)
+    if len(set(given)) > 1:
+        return "", "--message and -m were both given with different text; pass one; nothing was committed"
+    return (given[0] if given else ""), ""
+
+
 def _looks_like_a_pid(text):
     """True iff `text` is something `_calling_session_pids` will actually use — a positive integer.
 
@@ -11298,7 +11342,10 @@ def main(argv):
         if argv[1] == "start" and "--land" in argv:
             kwargs["land"] = True               # #2161: a `--land` pick resumes from the goal's checkpoint branch
         if argv[1] == "commit":
-            kwargs["message"] = _flag(argv, "--message")
+            kwargs["message"], bad = _commit_message(argv)         # #2340: `-m` is `--message`, never ignored
+            if bad:
+                print(f"work: {bad}", file=sys.stderr)
+                return 2
         if argv[1] == "post-review":
             kwargs["verdict"] = _flag(argv, "--verdict")
             kwargs["reason"] = _flag(argv, "--reason")
@@ -11342,7 +11389,7 @@ def main(argv):
             return 4
         return 0
     print("usage: work.py start|commit|pr|checkpoint|rebase|post-review|merge|finish <sdlc_dir> <goal>\n"
-          "         start [--session-pid <pid>] [--land]   checkpoint   commit --message \"<text>\"   finish [--force]\n"
+          "         start [--session-pid <pid>] [--land]   checkpoint   commit --message|-m \"<text>\"   finish [--force]\n"
           "         post-review --verdict approve|block|unblock --evidence <path> [--reason \"<changes>\"]\n"
           "       work.py record-plan-review <sdlc_dir> <goal> --verdict SOUND|SOUND-WITH-REFINEMENTS|FIX-FIRST "
           "--plan-sha256 <hex> [--reason \"<text>\"]\n"

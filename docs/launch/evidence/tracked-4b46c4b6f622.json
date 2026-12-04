@@ -1,0 +1,48 @@
+{
+  "allowlist": {
+    "blob": "ea7d36939f75dbc251fd631c70866613cfc440ed",
+    "covered_findings": 74,
+    "entries": 74,
+    "source": "HEAD"
+  },
+  "counts": {
+    "legacy_issue_references": 12250
+  },
+  "findings": [
+    {
+      "blob": "974375e15f24a17817dd25529649a12275e04f26",
+      "commits": [
+        "4b46c4b6f6225d9cf4ddec57e9501b14e62bc72e"
+      ],
+      "line": 70,
+      "matches": 1,
+      "path": "tests/test_evidence_paths_2341.py",
+      "paths": [
+        "tests/test_evidence_paths_2341.py"
+      ],
+      "preview": "    (world.sdlc / \"state/log/7.jsonl\").write_bytes(b\"\\xff\\xfe [REDACTED:absolute-home-path]x\\n\")",
+      "rule": "absolute-home-path"
+    },
+    {
+      "blob": "25d22a0b66aa7cd630e258107ff93e1e75c432a5",
+      "commits": [
+        "4b46c4b6f6225d9cf4ddec57e9501b14e62bc72e"
+      ],
+      "line": 289,
+      "matches": 2,
+      "path": "tests/test_gate_review_fixes.py",
+      "paths": [
+        "tests/test_gate_review_fixes.py"
+      ],
+      "preview": "    text = \"import pytest\\n%s\\n\\[REDACTED:email-address]('v', CASES)\\ndef test_p(v):\\n    pass\\n\" % values",
+      "rule": "email-address"
+    }
+  ],
+  "mode": "tracked",
+  "schema": "sigma.launch-exposure/v1",
+  "skipped": {
+    "binary": 0,
+    "oversized": 0
+  },
+  "stale_allowlist": []
+}

@@ -34,9 +34,11 @@ by hand, like every other phase record.
 
 HOST-AGNOSTIC: Sigma's own Python and git; no host hook.
 """
+import hashlib
 import importlib.util
 import json
 import pathlib
+import shlex
 import signal
 import subprocess
 import sys
@@ -71,7 +73,10 @@ def path(sdlc_dir, goal):
 
 
 def command(sdlc_dir, goal):
-    return f'python3 "${{CLAUDE_SKILL_DIR}}/scripts/before_run.py" record {sdlc_dir} {goal}'
+    """The command as printed at the implement refusal, runnable from the project root as it stands (#2338): the
+    absolute path of this script, not a `${CLAUDE_SKILL_DIR}` that only a skill's own text can expand."""
+    return f'python3 {shlex.quote(str(pathlib.Path(__file__).resolve()))} record {shlex.quote(str(sdlc_dir))} ' \
+           f'{shlex.quote(str(goal))}'
 
 
 def _git(root, *args):
@@ -163,6 +168,18 @@ def _declared(sdlc_dir, goal):
     return state.declared_verify_commands(goal, state.load_config(sdlc_dir), sdlc_dir)
 
 
+def _same_commands(sdlc_dir, root, recorded, declared):
+    """#2341: whether the recorded verify commands are the declared ones. The copy that travels on the goal branch has
+    its machine-local paths scrubbed, so two lists that differ only in such a path count as the same command; any other
+    difference does not."""
+    if recorded == declared:
+        return True
+    ap = _load("artifact_paths")
+    roots = (root, pathlib.Path(sdlc_dir).resolve().parent)
+    canon = lambda v: ap.scrub_text(json.dumps(v, sort_keys=True), roots)[0]      # noqa: E731
+    return canon(recorded) == canon(declared)
+
+
 def _context(sdlc_dir, goal):
     stem, work = stem_of(goal), _load("work")
     root = pathlib.Path(work.root(sdlc_dir, stem))
@@ -170,8 +187,22 @@ def _context(sdlc_dir, goal):
 
 
 def _plan_sha(sdlc_dir, stem, root, work):
+    """The plan's digest AFTER the evidence scrub (#2341): the copy that comes back from the goal branch is scrubbed,
+    and scrubbing is idempotent, so both give the same value."""
     plan = work.verification_plan(sdlc_dir, stem, root)
-    return None if plan is None else _load("red_green").digest(plan)
+    if plan is None:
+        return None
+    text = pathlib.Path(plan).read_bytes().decode("utf-8")
+    scrubbed = _load("artifact_paths").scrub_text(text, (pathlib.Path(sdlc_dir).resolve().parent, root))[0]
+    return hashlib.sha256(scrubbed.encode("utf-8")).hexdigest()
+
+
+def _same_plan(sdlc_dir, root, stem, work, recorded):
+    """Whether the plan is the one the before run saw. A row written before the scrubbed digest holds the raw one."""
+    if _plan_sha(sdlc_dir, stem, root, work) == recorded:
+        return True
+    plan = work.verification_plan(sdlc_dir, stem, root)
+    return plan is not None and _load("red_green").digest(plan) == recorded
 
 
 def record(sdlc_dir, goal, cannot_run=None):
@@ -196,7 +227,7 @@ def record(sdlc_dir, goal, cannot_run=None):
     done = _prove(sdlc_dir, goal, root)
     code = done["proc"].returncode
     # The tree was clean at base just above, so every change seen now is the run's own. Computed here, never passed in.
-    row.update(trust=done["trust"], selection=done["selection"], exit=code,
+    row.update(trust=done["trust"], selection=done["selection"], selection_reason=done.get("selection_reason"), exit=code,
                touched=production_changes(root, sdlc_name, base_sha))
     why = unfinished(code, done["guarded"])
     if why:
@@ -244,9 +275,9 @@ def problem(sdlc_dir, goal):
     sha = row.get("base_sha")
     if not isinstance(sha, str) or _git(root, "merge-base", "--is-ancestor", sha, "HEAD")[0]:
         return "the recorded base commit is not in this branch's history"
-    if row.get("commands") != _declared(sdlc_dir, goal):      # also the end of a true `no-verify-command`
+    if not _same_commands(sdlc_dir, root, row.get("commands"), _declared(sdlc_dir, goal)):   # also the end of a true `no-verify-command`
         return "the verify command changed since the before run"
-    if row.get("selection") and _plan_sha(sdlc_dir, stem, root, work) != row.get("plan_sha256"):
+    if row.get("selection") and not _same_plan(sdlc_dir, root, stem, work, row.get("plan_sha256")):
         return "the plan changed since the before run, so its affected selection may be stale"
     return ""
 
@@ -260,7 +291,7 @@ def compare(sdlc_dir, goal):
         raise Refused(f"no before run is recorded for goal {stem}")
     if row.get("status") != "ran":
         return 0, [f"nothing to compare: the before run is not applicable ({row.get('kind')}: {row.get('reason')})"]
-    if row.get("commands") != _declared(sdlc_dir, goal):
+    if not _same_commands(sdlc_dir, root, row.get("commands"), _declared(sdlc_dir, goal)):
         raise Refused("the verify command changed since the before run, so the two runs are not comparable")
     done = _prove(sdlc_dir, goal, root, row.get("selection") or [])
     code = done["proc"].returncode
@@ -318,6 +349,8 @@ def main(argv):
         row["base_sha"][:12], row["exit"], len(row["failing"]),
         "" if row["failing_complete"] else " (not all could be read)",
         ", affected selection of %d file(s)" % len(row["selection"]) if row["selection"] else ""))
+    if not row["selection"] and row.get("selection_reason"):
+        print("BEFORE-RUN ran the full verify command, not a selection: %s" % row["selection_reason"])
     if row["touched"]:
         print("BEFORE-RUN the verify command itself created or changed: %s. They are not your change: restore a "
               "tracked file with `git checkout -- <file>`, delete or .gitignore the rest" % ", ".join(row["touched"]))
