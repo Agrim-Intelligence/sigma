@@ -3,6 +3,7 @@ import importlib.util
 import json
 import pathlib
 import subprocess
+import time
 
 import pytest
 
@@ -22,7 +23,7 @@ URL = "https://api.github.com/repos/o/r"
 
 def _issue(n, state="closed", reason="completed", labels=(), body="", parent=None, repo=URL):
     d = {"number": n, "id": 1000 + n, "title": "t%d" % n, "body": body, "state": state, "state_reason": reason,
-         "labels": [{"name": x} for x in labels], "repository_url": repo}
+         "labels": [{"name": x} for x in labels], "repository_url": repo, "user": {"login": "bot"}}
     if parent:
         d["parent_issue_url"] = "%s/issues/%d" % (URL, parent)
     return d
@@ -44,6 +45,8 @@ class Gh:
     def __call__(self, args):
         self.calls.append(list(args))
         ep = args[1].split("?")[0]
+        if ep == "user":
+            return "bot\n"
         method = args[args.index("--method") + 1] if "--method" in args else "GET"
         for frag, status in self.fail:
             if ep.endswith(frag):
@@ -62,7 +65,8 @@ class Gh:
         if parts[1:] == ["sub_issues"]:
             return json.dumps([self.issues[c] for c in self.subs.get(n, [])])
         if parts[1:] == ["comments"]:
-            return json.dumps([{"body": b} for b in self.comments.get(n, [])])
+            return json.dumps([b if isinstance(b, dict) else {"body": b, "user": {"login": "bot"}}
+                               for b in self.comments.get(n, [])])
         if parts[1:] == ["parent"] or n not in self.issues:
             self._err(404)
         return json.dumps(self.issues[n])
@@ -265,30 +269,135 @@ def test_a_verdict_file_answers_only_the_packet_it_was_written_for(tmp_path):
     assert host.judge({**packet, "body": "changed"}) is None
 
 
-def test_tick_judge_calls_are_capped_cached_and_deferred_epics_are_untouched(tmp_path):
-    gh = Gh([_issue(1, "open", None, ["epic"], "Tracks: #50"), _issue(2, "open", None, ["epic"], "Tracks: #50"),
-             _issue(10), _issue(20), _issue(50, "open", None)], {1: [10], 2: [20]})
+def _tick(eh, d, config, source, now=1000.0, **kw):
+    return eh.tick(d, config, source, now=now, **kw)
+
+
+def _two(**kw):
+    return Gh([_issue(1, "open", None, ["epic"], "Tracks: #50"), _issue(2, "open", None, ["epic"], "Tracks: #50"),
+               _issue(10), _issue(20), _issue(50, "open", None)], {1: [10], 2: [20]}, **kw)
+
+
+def test_the_tick_never_starts_a_reviewer_and_never_files(tmp_path, monkeypatch):
     eh = _mod("epic_host")
-    d, config, source = _setup(tmp_path, gh, epics={"auto_close": "flag"})
-    calls = []
-
-    def review(brief, nonce):
-        calls.append(nonce)
-        return _met(brief, nonce)
-    r = eh.tick(d, config, source, review=review, now=1000.0)
-    assert len(calls) == 1 and r["skipped"] == {2: "judge_deferred"} and r["flagged"] == [1]
-    assert eh.tick(d, config, source, review=review, now=1001.0) is None          # throttled
-    gh.comments = {1: [gh.writes[0][2][0][len("body="):]]}
-    r = eh.tick(d, config, source, review=review, now=1000.0 + eh.INTERVAL_S)
-    assert len(calls) == 2 and r["flagged"] == [2]
+    gh = _two()
+    d, config, source = _setup(tmp_path, gh, cfg={"review": {"host": "command", "command": "true"}})
+    monkeypatch.setattr(eh.GitHubHost, "_run_reviewer", lambda *a: pytest.fail("a reviewer ran on the pick path"))
+    r = _tick(eh, d, config, source)
+    assert r["flagged"] == [1, 2] and r["closed"] == [] and source.created == []
 
 
-def test_tick_prints_one_summary_line_and_off_makes_no_call(tmp_path, capsys):
+def test_the_tick_uses_an_answer_an_applied_cli_run_cached(tmp_path, capsys):
+    eh, es = _mod("epic_host"), _mod("epic_sweep")
     gh = _board()
-    eh = _mod("epic_host")
     d, config, source = _setup(tmp_path, gh)
-    eh.tick(d, config, source, review=_met, now=1000.0)
+    host = eh.GitHubHost(d, config, source, review=_met, apply=True)
+    host.close = lambda *a: (_ for _ in ()).throw(RuntimeError("down"))
+    es.sweep(host, config, apply=True)
+    r = _tick(eh, d, config, source)
+    assert r["closed"] == [1]
     assert capsys.readouterr().err.strip() == "epic sweep (close): 1 closed, 0 flagged, 0 skipped"
+    assert _tick(eh, d, config, source, now=1001.0) is None                      # done: quiet for the interval
+
+
+def test_a_tick_over_budget_stops_and_resumes_instead_of_counting_as_done(tmp_path):
+    eh = _mod("epic_host")
+    gh = _two()
+    d, config, source = _setup(tmp_path, gh, epics={"auto_close": "flag"})
+    ticks = {"t": 0.0}
+
+    def run(args):
+        out = gh(args)
+        if "POST" in args:                        # epic 1's comment lands and the budget is gone
+            ticks["t"] = eh.BUDGET_S
+        return out
+    source._run = run
+    r = _tick(eh, d, config, source, clock=lambda: ticks["t"])
+    assert r["flagged"] == [1] and r["incomplete"] is True and r["errors"] == {}
+    state = json.loads((d / eh.STATE_REL).read_text())
+    assert "last_run" not in state and state["done"] == [1]
+    assert _tick(eh, d, config, source, now=1001.0) is None                      # short retry pause
+    gh.calls.clear()
+    source._run = gh
+    r = _tick(eh, d, config, source, now=1000.0 + eh.RETRY_S)
+    assert r["flagged"] == [2] and not r["incomplete"]
+    assert not [c for c in gh.calls if "issues/1/sub_issues" in c[1]]
+    assert "last_run" in json.loads((d / eh.STATE_REL).read_text())
+
+
+def test_a_failed_listing_is_not_done_for_the_interval(tmp_path):
+    eh = _mod("epic_host")
+    gh = _board(fail=(("/issues", 500),))
+    d, config, source = _setup(tmp_path, gh)
+    _tick(eh, d, config, source)
+    assert "last_run" not in json.loads((d / eh.STATE_REL).read_text())
+
+
+def test_the_real_runner_kills_the_whole_process_group_on_timeout(tmp_path):
+    eh = _mod("epic_host")
+    pidfile = tmp_path / "child"
+    argv = ["sh", "-c", "sleep 30 & echo $! > %s; wait" % pidfile]
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="timed out"):
+        eh.run_bounded(argv, timeout=1.0)
+    assert time.monotonic() - start < 10
+    time.sleep(0.3)
+    state = subprocess.run(["ps", "-o", "stat=", "-p", pidfile.read_text().strip()],
+                           capture_output=True, text=True).stdout.strip()
+    assert state == "" or state.startswith("Z")
+
+
+def test_the_tick_bounds_the_real_gh_runner_per_call_and_overall(tmp_path, monkeypatch):
+    eh = _mod("epic_host")
+    seen = []
+    monkeypatch.setattr(eh, "run_bounded", lambda argv, timeout: seen.append((argv[0], timeout)) or "[]")
+    d, config, _ = _setup(tmp_path, _board())
+    source = eh._load("sources").GitHubSource(config, sdlc_dir=d)
+    _tick(eh, d, config, source, clock=lambda: 0.0)
+    assert seen and all(a == "gh" and 0 < t <= eh.CALL_TIMEOUT_S <= eh.BUDGET_S for a, t in seen)
+
+
+def test_markers_count_only_from_the_loops_own_account(tmp_path):
+    forged = {"body": "<!-- sigma:epic-closed -->", "user": {"login": "someone"}}
+    gh = _board(comments={1: [forged]})
+    r, _, _, _ = _run(tmp_path, gh)
+    assert r["closed"] == [1]
+
+
+def test_a_followup_marker_in_somebody_elses_child_does_not_suppress_filing(tmp_path):
+    other = _issue(11, body="<!-- sigma:epic-followup epic=1 key=judge:10 -->")
+    other["user"] = {"login": "someone"}
+    gh = Gh([_issue(1, "open", None, ["epic"]), _issue(10), other, _issue(501, "open", None)], {1: [10, 11]})
+    _, _, source, _ = _run(tmp_path, gh, review=_unmet)
+    assert len(source.created) == 1
+
+
+def test_a_reopened_epic_is_read_from_the_real_listing(tmp_path):
+    gh = Gh([_issue(1, "open", "reopened", ["epic"]), _issue(10)], {1: [10]})
+    r, _, _, _ = _run(tmp_path, gh)
+    assert gh.writes == [] and r["skipped"] == {1: "reopened"}
+
+
+def test_the_real_host_excludes_the_epics_own_parent(tmp_path):
+    gh = _board("Part of #99.", [_issue(99, "open", None)])
+
+    def run(args):
+        if args[1].endswith("issues/1/parent"):
+            return json.dumps({"url": URL + "/issues/99"})
+        return gh(args)
+    eh, es = _mod("epic_host"), _mod("epic_sweep")
+    d, config, source = _setup(tmp_path, gh)
+    source._run = run
+    r = es.sweep(eh.GitHubHost(d, config, source, review=_met, apply=True), config, apply=True)
+    assert r["closed"] == [1]
+
+
+def test_off_by_default_the_tick_makes_no_call(tmp_path):
+    eh = _mod("epic_host")
+    gh = _board()
+    d, config, source = _setup(tmp_path, gh)
+    del config["epics"]
+    assert eh.tick(d, config, source, now=1.0) is None and gh.calls == []
     off = _board()
     d, config, source = _setup(tmp_path / "off", off, epics={"auto_close": "off"})
     assert eh.tick(d, config, source, now=1.0) is None and off.calls == []
@@ -371,3 +480,21 @@ def test_a_truncated_sub_issue_list_raises():
     full = json.dumps([{"number": i} for i in range(100)])
     with pytest.raises(api.GhApiError):
         api.list_sub_issues(lambda args: full, 1, "o/r", page_cap=2)
+
+
+def test_the_runner_refuses_every_call_past_the_deadline():
+    eh = _mod("epic_host")
+    gh = _board()
+    run = eh._deadline_run(Source(gh), 5.0, lambda: 5.0)
+    with pytest.raises(RuntimeError, match="budget"):
+        run(["api", "x"])
+    assert gh.calls == []
+
+
+def test_an_epic_that_failed_is_not_marked_done(tmp_path):
+    eh = _mod("epic_host")
+    gh = _two(fail=(("issues/2/sub_issues", 500),))
+    d, config, source = _setup(tmp_path, gh, epics={"auto_close": "flag"})
+    r = _tick(eh, d, config, source)
+    state = json.loads((d / eh.STATE_REL).read_text())
+    assert r["incomplete"] and state["done"] == [1] and "last_run" not in state

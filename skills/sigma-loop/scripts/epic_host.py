@@ -6,18 +6,19 @@ close and no filing.
 
 THE JUDGE is the review mechanism `reviewer.py` already resolves; nothing here picks its own model.
 - `review.independent: false`, or no route: no judge, so nothing is closed.
-- `process` / `command` routes: `reviewer.run_review` (leak check, shell opt-in, timeout, process group).
+- `process` / `command` routes: `reviewer.run_review` (leak check, shell opt-in, timeout, process group), from
+  the CLI only.
 - the `subagent` route (Claude Code): Python cannot dispatch a subagent. `epic_sweep.py brief <dir> <N>` prints
-  the brief, a fresh subagent answers it, and `epic_sweep.py sweep <dir> --verdict-file F` reads the answer. So the
-  unattended tick has no judge on that route and never closes there.
+  the brief, a fresh subagent answers it, and `epic_sweep.py sweep <dir> --verdict-file F` reads the answer.
 An answer counts only as ONE `EPIC-VERDICT <nonce> {json}` line, where the nonce is a digest of the packet: an
 answer written for an older body, child set or reference state is ignored.
 
-THE TICK runs from `loop.py`'s pick paths at most once per `INTERVAL_S`, spends at most `TICK_JUDGE_CALLS` new
-reviewer runs (an epic over that is left untouched until a later tick) and reuses an answer for an unchanged
-packet. Cost: per epic one sub-issue read, and for a candidate its comments plus one read per referenced issue;
-unmeasured at scale. A reviewer run on a `process`/`command` route blocks that pick for up to
-`review.timeout_seconds`. All three constants are provisional.
+THE TICK runs from `loop.py`'s pick paths, only when `epics.auto_close` is explicitly `flag` or `close`. It NEVER
+starts a reviewer and never files a follow-up: it acts on what it can read, plus an answer an earlier
+`sweep --apply` stored for an unchanged packet. All its reads and writes share `BUDGET_S`; each `gh` call also has
+`CALL_TIMEOUT_S`, in its own process group, killed whole on overrun. Epics not finished in budget are resumed after
+`RETRY_S`; only a cycle that finished every epic waits `INTERVAL_S`. A single epic needing more than the budget is
+never finished by the tick (run the CLI). The constants are provisional, and cost at scale is unmeasured.
 
 State, `<sdlc_dir>/state/epic-sweep.json`: last tick, answers, and each follow-up filed (written before the parent
 link and the comment, so a retry never files twice on this machine). An unreadable file stops all filing; delete it
@@ -31,6 +32,8 @@ import json
 import os
 import pathlib
 import re
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -45,7 +48,9 @@ _HERE = pathlib.Path(__file__).resolve().parent
 STATE_REL = "state/epic-sweep.json"
 LOCK_REL = "state/epic-sweep.lock"
 INTERVAL_S = 6 * 3600
-TICK_JUDGE_CALLS = 1
+RETRY_S = 600
+BUDGET_S = 20.0
+CALL_TIMEOUT_S = 10.0
 ANSWER_TTL_S = 7 * 24 * 3600
 NO_ANSWER_TTL_S = 24 * 3600
 LIST_CAP = 500
@@ -79,6 +84,7 @@ def brief_of(packet):
         "* Read the epic body: its done-when, exit criteria, scope, Tracks and goal lists.\n"
         "* A child closed as not_planned or duplicate did not deliver its item unless something else did.\n"
         "* Work named in the body but still open, or moved to another epic and still open, is unmet.\n"
+        "* The numbers listed as upstream are where the epic came from, never unmet work.\n"
         "* When you cannot tell, it is NOT met.\n\n"
         "End your answer with exactly one line that starts with EPIC-VERDICT, then a space, the nonce above, a\n"
         "space, and one JSON object: {\"met\": true|false, \"gaps\": [{\"ref\": issue number or null, "
@@ -113,15 +119,15 @@ class GitHubHost:
     """The `host` `epic_sweep.sweep` takes. `apply=False` never writes a file or an issue."""
 
     def __init__(self, sdlc_dir, config, source, *, review=None, verdicts=(), apply=False, spawn=True,
-                 judge_calls=None, now=None):
+                 can_file=True, run=None, now=None):
         self.sdlc_dir = pathlib.Path(sdlc_dir)
         self.config, self.source, self.apply, self.spawn = config, source, apply, spawn
-        self.review, self.verdicts, self.judge_calls = review, list(verdicts), judge_calls
+        self.review, self.verdicts, self.can_file = review, list(verdicts), can_file
         self.now = time.time() if now is None else now
         self.gh_api = _load("gh_api")
-        self.run = source._run
+        self.run = run or source._run
         self.repo_arg = source.repo or None
-        self._full, self._child_bodies = None, {}
+        self._full, self._me, self._child_bodies, self._rows = None, None, {}, {}
 
     # ------------------------------------------------------------ reads
 
@@ -131,13 +137,26 @@ class GitHubHost:
             self._full = self.gh_api.repo_full_name(self.run, self.repo_arg)
         return self._full
 
+    @property
+    def me(self):
+        """The account this loop writes as. Unreadable raises: no marker can be judged."""
+        if self._me is None:
+            login = str(self.run(["api", "user", "-q", ".login"]) or "").strip().lower()
+            if not re.fullmatch(r"[a-z0-9-]+(\[bot\])?", login):
+                raise RuntimeError("could not read the loop's own account")
+            self._me = login
+        return self._me
+
+    def _mine(self, row):
+        return str((row.get("user") or {}).get("login") or "").lower() == self.me
+
     def _labels(self):
         return sorted(_load("epic_sweep").epic_labels(self.config))
 
     def list_epics(self):
         found = {}
         for label in self._labels():
-            for row in self.gh_api.list_issues_gh(self.run, ["number", "title", "body", "labels"],
+            for row in self.gh_api.list_issues_gh(self.run, ["number", "title", "body", "labels", "stateReason"],
                                                   repo=self.repo_arg, labels=[label], state="open", cap=LIST_CAP):
                 found[row["number"]] = row
         return [found[n] for n in sorted(found)]
@@ -157,7 +176,7 @@ class GitHubHost:
         for row in rows:
             if not self._same_repo(row.get("repository_url")):
                 raise RuntimeError("#%d has a sub-issue in another repository; this sweep cannot judge it" % n)
-        self._child_bodies[n] = [str(r.get("body") or "") for r in rows]
+        self._child_bodies[n] = [r for r in rows if "sigma:epic-followup" in str(r.get("body") or "")]
         return [{"number": r["number"], "title": r.get("title") or "", "state": r.get("state"),
                  "state_reason": r.get("state_reason"), "labels": r.get("labels") or []} for r in rows]
 
@@ -174,7 +193,16 @@ class GitHubHost:
         return {"state": got.get("state"), "title": got.get("title") or "", "parent": parent}
 
     def comments(self, n):
-        return [str(c.get("body") or "") for c in self.gh_api.pr_comments(self.run, n, self.repo_arg)]
+        self._rows[n] = self.gh_api.pr_comments(self.run, n, self.repo_arg)
+        return [str(c.get("body") or "") for c in self._rows[n]]
+
+    def own_comments(self, n):
+        if n not in self._rows:
+            self.comments(n)
+        return [str(c.get("body") or "") for c in self._rows[n] if self._mine(c)]
+
+    def parent_of(self, n):
+        return self._parent((self.gh_api.parent_issue(self.run, n, self.repo_arg) or {}).get("url"))
 
     # ------------------------------------------------------------ writes
 
@@ -185,12 +213,13 @@ class GitHubHost:
         self.gh_api.close_issue(self.run, n, self.repo_arg, reason=reason, sdlc_dir=self.sdlc_dir)
 
     def record(self, epic, text):
-        _load("ledger").append(self.sdlc_dir, self.config, "note", str(epic), why=text, issue=str(epic))
+        _load("ledger").append(self.sdlc_dir, self.config, "note", str(epic), run=self.run, why=text,
+                               issue=str(epic))
 
     def file_followup(self, epic, gap):
         """-> True when a new issue was filed, False when this gap already has one."""
         marker = _marker(epic, gap["key"])
-        if any(marker in body for body in self._child_bodies.get(epic, ())):
+        if any(marker in str(r.get("body")) and self._mine(r) for r in self._child_bodies.get(epic, ())):
             return False
         state = self._state()
         slot = "%d|%s" % (epic, gap["key"])
@@ -254,21 +283,17 @@ class GitHubHost:
             got = parse_answer(text, nonce)
             if got is not None:
                 return got
-        if not self.spawn:
-            return None
         state = self._state()
         kept = state["answers"].get(nonce)
         if kept and self.now - kept["at"] < (ANSWER_TTL_S if kept["v"] else NO_ANSWER_TTL_S):
             return kept["v"]
+        if not self.spawn:
+            return None
         run = self.review
         if run is None:
             if reviewer.resolve(str(self.sdlc_dir))["mechanism"] not in ("process", "command"):
                 return None
             run = lambda brief, _nonce: self._run_reviewer(reviewer, brief)   # noqa: E731
-        if self.judge_calls is not None:
-            if self.judge_calls <= 0:
-                return {"deferred": True}
-            self.judge_calls -= 1
         got = parse_answer(run(brief_of(packet), nonce), nonce)
         if self.apply:
             state["answers"] = {k: v for k, v in state["answers"].items() if self.now - v["at"] < ANSWER_TTL_S}
@@ -310,7 +335,54 @@ def make_source(sdlc_dir, config):
     return source
 
 
-def tick(sdlc_dir, config, source, *, review=None, now=None, run_sweep=True):
+def _fail(text):
+    err = RuntimeError(text)
+    err.hint = text
+    return err
+
+
+def run_bounded(argv, timeout):
+    """-> stdout. Its own process group, killed whole on overrun or interrupt, so nothing outlives the call."""
+    posix = os.name == "posix"
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=posix)
+
+    def kill():
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL) if posix else proc.kill()
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.communicate(timeout=2)
+        raise _fail("gh timed out after %.1fs" % timeout) from None
+    except BaseException:
+        kill()
+        raise
+    if proc.returncode != 0:
+        raise _fail((err or "").strip() or "gh exited %d" % proc.returncode)
+    return out
+
+
+def _deadline_run(source, deadline, clock):
+    """The tick's runner: refuses past the deadline; the real `gh` is also killed at the per-call timeout."""
+    real = getattr(getattr(source, "_raw_run", None), "__name__", "") == "_run_gh"
+    gh_api, guard, calls = _load("gh_api"), _load("post_guard"), _load("gh_calls")
+
+    def run(args):
+        left = deadline - clock()
+        if left <= 0:
+            raise _fail("epic sweep: time budget spent")
+        if not real:
+            return source._run(args)
+        guard.check(args)
+        calls.count(args)
+        return run_bounded(gh_api.gh_argv(args), timeout=min(CALL_TIMEOUT_S, left))
+    return run
+
+
+def tick(sdlc_dir, config, source, *, now=None, clock=time.monotonic):
     """The periodic sweep, applying. -> the sweep result, or None when it did not run. Prints one summary line."""
     es = _load("epic_sweep")
     if es.mode(config) == "off":
@@ -319,21 +391,54 @@ def tick(sdlc_dir, config, source, *, review=None, now=None, run_sweep=True):
     with lock(sdlc_dir) as held:
         if not held:
             return None
-        host = GitHubHost(sdlc_dir, config, source, review=review, apply=True, judge_calls=TICK_JUDGE_CALLS, now=now)
+        deadline = clock() + BUDGET_S
+        host = GitHubHost(sdlc_dir, config, source, apply=True, spawn=False, can_file=False,
+                          run=_deadline_run(source, deadline, clock), now=now)
         try:
             state = host._state()
         except ValueError:
             print("epic sweep: %s is unreadable; delete it to resume" % STATE_REL, file=sys.stderr)
             return None
-        if "last_run" in state and 0 <= now - state["last_run"] < INTERVAL_S:
-            return None
+        for key, wait in (("last_run", INTERVAL_S), ("last_try", RETRY_S)):
+            if key in state and 0 <= now - state[key] < wait:
+                return None
         why = _load("gh_quota").rest_deferral(config)
         if why:
             print("epic sweep deferred: %s" % why, file=sys.stderr)
             return None
-        state["last_run"] = now               # before the work: a hung or failing sweep is not retried next pick
+        state["last_try"] = now               # before the work: a hung or failing run is not retried next pick
         _save(sdlc_dir, state)
-        result = es.sweep(host, config, apply=True)
+        try:
+            epics = host.list_epics()
+        except Exception as exc:                          # noqa: BLE001 - not done: retried after RETRY_S
+            print("epic sweep: could not list epics: %s" % exc, file=sys.stderr)
+            return None
+        done = set(state.get("done") or [])
+        result = {"mode": es.mode(config), "closed": [], "would_close": [], "flagged": [], "skipped": {},
+                  "followups": [], "errors": {}, "gaps": {}, "would_file": []}
+        for epic in epics:
+            if epic["number"] in done:
+                continue
+            if clock() >= deadline:
+                break
+            host.list_epics = lambda one=epic: [one]
+            got = es.sweep(host, config, apply=True)
+            for key, value in got.items():
+                if isinstance(value, list):
+                    result[key] += value
+                elif isinstance(value, dict):
+                    result[key].update(value)
+            if not got["errors"]:
+                done.add(epic["number"])
+        result["incomplete"] = any(e["number"] not in done for e in epics)
+        state = host._state()
+        if result["incomplete"]:
+            state["done"] = sorted(done)
+        else:
+            state.pop("done", None)
+            state.pop("last_try", None)
+            state["last_run"] = now
+        _save(sdlc_dir, state)
     if result["closed"] or result["flagged"] or result["errors"]:
         print(es.summary(result), file=sys.stderr)
     return result

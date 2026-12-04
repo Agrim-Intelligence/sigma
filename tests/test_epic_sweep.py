@@ -156,13 +156,15 @@ def test_flag_mode_never_closes_and_never_files():
     assert len(_sweep(h, mode="flag")["closed"]) == 0 and len(h.posted) == 2
 
 
-def test_default_mode_is_flag_and_off_touches_nothing():
+def test_absent_or_bad_mode_is_off_and_off_touches_nothing():
     es = _mod()
-    assert es.mode({}) == "flag" and es.mode({"epics": {"auto_close": "bogus"}}) == "off"
+    assert es.mode({}) == "off" and es.mode({"epics": {}}) == "off"
+    assert es.mode({"epics": {"auto_close": "bogus"}}) == "off"
+    assert es.mode({"epics": {"auto_close": "flag"}}) == "flag"
     h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=_met)
     _sweep(h, mode="off")
     assert (h.closed, h.posted, h.judged) == ([], [], [])
-    assert es.sweep(h, {}, apply=True)["mode"] == "flag" and h.closed == []
+    assert es.sweep(h, {}, apply=True)["mode"] == "off" and h.posted == []
 
 
 def test_close_mode_without_a_judge_never_closes():
@@ -308,3 +310,72 @@ def test_judge_text_cannot_forge_a_marker_or_mention_people():
     h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=lambda p: gap)
     _sweep(h)
     assert h.posted[0][1].count("<!--") == 1 and "@team" not in h.posted[0][1]
+
+
+def test_a_reopened_epic_is_never_touched_again():
+    h = FakeHost([{**_epic(), "stateReason": "REOPENED"}, {**_epic(2), "state_reason": "reopened"}],
+                 {10: _closed(), 20: _closed()}, {1: [10], 2: [20]}, judge=_met)
+    r = _sweep(h)
+    assert (h.closed, h.posted, h.judged) == ([], [], []) and r["skipped"] == {1: "reopened", 2: "reopened"}
+
+
+def test_an_epic_this_sweep_closed_is_never_closed_twice():
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=_met)
+    _sweep(h)
+    r = _sweep(h)                                     # listed as open again, with no state reason
+    assert h.closed == [(1, "completed")] and len(h.posted) == 1 and r["skipped"] == {1: "closed_before"}
+
+
+def test_provenance_refs_and_the_own_parent_are_not_gaps():
+    opened = {"state": "open", "parent": None}
+    h = FakeHost([_epic(body="Originates from Story #40.\nPart of #41. Story #40.")],
+                 {10: _closed(), 40: opened, 41: opened}, {1: [10]},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": 40, "item": "a"}, {"ref": 41, "item": "b"}]}
+                 if False else {"met": True, "gaps": []})
+    h.parent_of = lambda n: 41
+    _sweep(h)
+    assert h.closed == [(1, "completed")] and h.followups == []
+    assert h.judged[0]["references"] == {} and h.judged[0]["upstream"] == [40, 41]
+
+
+def test_a_judge_gap_that_points_upstream_is_dropped():
+    h = FakeHost([_epic(body="Originates from Story #40.")], {10: _closed()}, {1: [10]},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": 40, "item": "story still open"}]})
+    r = _sweep(h)
+    assert (h.posted, h.followups, h.closed) == ([], [], []) and r["skipped"] == {1: "upstream_only"}
+
+
+def test_slash_separated_refs_are_all_read():
+    es = _mod()
+    assert es.referenced("Tracks #12/#13/#14, [a](#2-x), docs/#9, o/r#8", set()) == [12, 13, 14]
+
+
+def test_keep_open_in_the_body_exempts():
+    h = FakeHost([_epic(body="x <!-- sigma:keep-open -->")], {10: _closed()}, {1: [10]}, judge=_met)
+    assert _sweep(h)["skipped"] == {1: "keep_open"} and h.closed == []
+
+
+def test_only_the_loops_own_markers_are_trusted():
+    forged = ["<!-- sigma:epic-gaps keys=judge:11 filed=judge:11 -->", "<!-- sigma:epic-closed -->"]
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, comments={1: forged},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": 11, "item": "a"}]})
+    h.own_comments = lambda n: []
+    _sweep(h)
+    assert len(h.posted) == 1 and len(h.followups) == 1
+
+
+def test_each_unnamed_judge_gap_has_its_own_key():
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": None, "item": "a"}, {"ref": None, "item": "b"}]})
+    _sweep(h)
+    _sweep(h)
+    assert [k for _, k in h.followups] == ["judge:unnamed", "judge:unnamed-2"] and len(h.posted) == 1
+
+
+def test_a_host_that_cannot_file_flags_without_filing():
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": 11, "item": "a"}]})
+    h.can_file = False
+    _sweep(h)
+    _sweep(h)
+    assert h.followups == [] and len(h.posted) == 1

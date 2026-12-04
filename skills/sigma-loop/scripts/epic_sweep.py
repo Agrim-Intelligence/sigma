@@ -5,8 +5,8 @@ them. All sub-issues closed is necessary, not sufficient: the body can name work
 never filed under the epic, was re-parented to another epic, or closed `not_planned`. Per the product-lead ruling on
 #2274, an epic whose leftover work moved to another epic stays open until that work closes.
 
-Config `epics.auto_close`: `off` | `flag` (comment only, never close; the default) | `close`. An unknown value reads
-as `off`. `epics.labels` lists extra epic labels beside `epic`.
+Config `epics.auto_close`: `off` | `flag` (comment only, never close) | `close`. Opt-in: an absent or unknown value
+reads as `off`. `epics.labels` lists extra epic labels beside `epic`.
 
 Candidates: open, epic-labelled, at least one sub-issue, every sub-issue closed. Skipped, with a reason:
 `no_children`, `open_children`, `open_child_epic` (a child that is itself an open epic), `keep_open` (the comment
@@ -39,10 +39,11 @@ import sys
 _HERE = pathlib.Path(__file__).resolve().parent
 
 MODES = ("off", "flag", "close")
-DEFAULT_MODE = "flag"
+DEFAULT_MODE = "off"
 KEEP_OPEN_MARKER = "sigma:keep-open"
 GAPS_MARKER = "sigma:epic-gaps"
 MET_MARKER = "sigma:epic-met"
+CLOSED_MARKER = "sigma:epic-closed"
 EPIC_LABEL = "epic"
 
 # No leading zero (`#000000` is a colour), nothing glued on with `-letter` (a heading anchor); `\b` drops `#1e90ff`.
@@ -61,7 +62,7 @@ def _block(config):
 
 def mode(config):
     v = _block(config).get("auto_close", DEFAULT_MODE)
-    return v if v in MODES else "off"
+    return v if v in MODES else DEFAULT_MODE
 
 
 def epic_labels(config):
@@ -73,6 +74,16 @@ def _names(labels):
     return {(l.get("name") if isinstance(l, dict) else l) for l in (labels or [])}
 
 
+#: Where an epic came from is not work it still owes (docs/dossier-pipeline.md writes this exact line).
+_PROVENANCE = re.compile(r"\boriginat(?:es|ed)\s+from\s+(?:the\s+)?(?:(?:story|dossier)\s+)?#([1-9]\d*)", re.I)
+#: `#12/#13/#14`: the slash would otherwise read as part of a path.
+_SLASHED = re.compile(r"(#\d+)/(?=#\d)")
+
+
+def provenance(body):
+    return {int(n) for n in _PROVENANCE.findall(body or "")}
+
+
 def referenced(body, exclude, repo=None):
     """Issue numbers the body names: `#N`, and full issue/PR URLs of `repo` when it is known."""
     body = body or ""
@@ -80,7 +91,7 @@ def referenced(body, exclude, repo=None):
     if repo:
         url = r"github\.com/%s/(?:issues|pull)/([1-9]\d*)" % re.escape(repo)
         found |= {int(n) for n in re.findall(url, body, re.I)}
-    found |= {int(n) for n in _REF.findall(_NOT_REFS.sub(" ", body))}
+    found |= {int(n) for n in _REF.findall(_SLASHED.sub(r"\1 ", _NOT_REFS.sub(" ", body)))}
     return sorted(found - set(exclude))
 
 
@@ -91,9 +102,9 @@ def _gap(kind, ref, item):
             "kind": kind, "ref": ref, "item": item}
 
 
-def _deterministic_gaps(host, epic_n, body, child_numbers):
+def _deterministic_gaps(host, epic_n, body, exclude):
     gaps, refs = [], {}
-    for ref in referenced(body, set(child_numbers) | {epic_n}, getattr(host, "repo", None)):
+    for ref in referenced(body, set(exclude) | {epic_n}, getattr(host, "repo", None)):
         info = host.read(ref)
         refs[ref] = info
         if info is None:
@@ -134,7 +145,7 @@ def _met_comment(children, flag_only):
     lead = ("All sub-issues are closed and the done-when is met" if not flag_only else
             "All sub-issues are closed and the done-when looks met; epics.auto_close is `flag`, so it stays open")
     rows = ["- #%d (%s)" % (c["number"], c["reason"]) for c in children]
-    return "%s:\n%s" % (lead, "\n".join(rows)) + ("\n\n<!-- %s -->" % MET_MARKER if flag_only else "")
+    return "%s:\n%s\n\n<!-- %s -->" % (lead, "\n".join(rows), MET_MARKER if flag_only else CLOSED_MARKER)
 
 
 def sweep(host, config, apply=False):
@@ -162,6 +173,10 @@ def _one(host, epic, m, wanted, apply, out):
         n, body = epic["number"], epic.get("body") or ""
         if not (_names(epic.get("labels")) & wanted):
             return
+        why = str(epic.get("stateReason") or epic.get("state_reason") or "")
+        if why.lower() == "reopened":                 # a person reopened it: theirs from now on
+            out["skipped"][n] = "reopened"
+            return
         kids = host.sub_issues(n)
         if not kids:
             out["skipped"][n] = "no_children"
@@ -172,22 +187,30 @@ def _one(host, epic, m, wanted, apply, out):
                 for k in kids) else "open_children")
             return
         comments = host.comments(n)
-        if any(_KEEP_RE.search(c or "") for c in comments) or KEEP_OPEN_MARKER in _names(epic.get("labels")):
+        if any(_KEEP_RE.search(c or "") for c in [body, *comments]) or KEEP_OPEN_MARKER in _names(epic.get("labels")):
             out["skipped"][n] = "keep_open"
+            return
+        # Only the loop's own account can have written a state marker; anyone can type one.
+        comments = getattr(host, "own_comments", host.comments)(n)
+        if any(CLOSED_MARKER in (c or "") for c in comments):
+            out["skipped"][n] = "closed_before"
             return
         children = [{"number": k["number"], "title": k.get("title") or "",
                      "reason": k.get("state_reason") or "completed"} for k in kids]
-        gaps, refs = _deterministic_gaps(host, n, body, [c["number"] for c in children])
+        upstream = provenance(body)
+        parent_of = getattr(host, "parent_of", None)
+        parent = parent_of(n) if parent_of else None
+        if isinstance(parent, int):
+            upstream.add(parent)
+        gaps, refs = _deterministic_gaps(host, n, body, upstream | {c["number"] for c in children})
         try:
             verdict = host.judge({"epic": n, "body": body, "children": children,
+                                  "upstream": sorted(upstream),
                                   "references": {str(r): {"state": (i or {}).get("state"),
                                                          "title": (i or {}).get("title")}
                                                  for r, i in refs.items()}})
         except Exception:                                 # noqa: BLE001 - a judge failure is "no verdict"
             verdict = None
-        if isinstance(verdict, dict) and verdict.get("deferred"):
-            out["skipped"][n] = "judge_deferred"      # a later run asks; commenting now would comment twice
-            return
         judged = isinstance(verdict, dict) and isinstance(verdict.get("met"), bool)
         if not judged:
             # Nothing known: do nothing. A standing comment that had reviewer items is not rewritten without them.
@@ -195,17 +218,30 @@ def _one(host, epic, m, wanted, apply, out):
                 out["skipped"][n] = "no_judge"
                 return
         else:
+            unnamed, dropped = 0, 0
             for g in verdict.get("gaps") or []:
                 item = _inert(str(g.get("item") or ""))
-                if item and not any(g.get("ref") is not None and g.get("ref") == d["ref"] for d in gaps):
-                    gaps.append(_gap("judge", g.get("ref"), item))
+                ref = g.get("ref")
+                if ref is not None and ref in upstream:
+                    dropped += 1
+                    continue
+                if item and not any(ref is not None and ref == d["ref"] for d in gaps):
+                    gap = _gap("judge", ref, item)
+                    if ref is None:                   # keyed by position, not wording: wording changes per run
+                        unnamed += 1
+                        if unnamed > 1:
+                            gap["key"] += "-%d" % unnamed
+                    gaps.append(gap)
+            if not verdict["met"] and not gaps and dropped:
+                out["skipped"][n] = "upstream_only"
+                return
             if not verdict["met"] and not gaps:
                 gaps.append(_gap("judge", None, "the reviewer judged the done-when unmet without naming an item"))
         if gaps:
             seen, filed = _last_marker(comments)
             keys = {g["key"] for g in gaps}
             # No filing without a verdict, nor while any named issue is missing.
-            may_file = m == "close" and judged and not any(g["kind"] == "unreadable" for g in gaps)
+            may_file = m == "close" and judged and getattr(host, "can_file", True) and not any(g["kind"] == "unreadable" for g in gaps)
             owed = [g for g in gaps if may_file and g["kind"] != "moved" and g["key"] not in filed]
             out["gaps"][n] = [g["item"] for g in gaps]
             if keys == seen and not owed:
