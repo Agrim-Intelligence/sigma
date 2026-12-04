@@ -11,10 +11,13 @@ WHAT RUNS: what `loop.py verify` would run for the goal (`loop.before_run_provin
 the `verify.affected` selection where that is on (over the planned files that already exist), the same trust (the
 git-local grant, or the operator's environment approval of exactly these commands; nothing new), the same resource
 guard and timeout. A RED run is a valid baseline: the exit status and, where pytest's summary can be read, the failing
-ids are recorded. A run that did not finish (timeout, guard refusal, stop, exit 126/127, a signal) is not one.
+ids are recorded. A run that did not finish (timeout, guard refusal, stop, exit 126/127, a signal, including
+a shell's 128+N) is not one.
 
-REJECTED, nothing recorded: any change from the base, before or after the run, other than `.sdlc/`, `.gitignore`,
-documentation and NEWLY ADDED test files; no trust; a resource hold.
+REJECTED, nothing recorded: any change from the base BEFORE the run other than `.sdlc/`, `.gitignore`, documentation
+and NEWLY ADDED test files; no trust; a resource hold. What the run itself then creates or changes (a lockfile an
+install rewrites, a snapshot, coverage output) does not reject it: the code lists those paths in the row's `touched`.
+An edit made by someone else while the run is going is indistinguishable and lands in that list too.
 
 TYPED not-applicable kinds, decided here, never by the caller: `no-git`, `no-verify-command`, and `run-failed`
 (`--cannot-run "<why>"`, accepted only after the run was attempted and did not finish; what happened is stored).
@@ -34,6 +37,7 @@ HOST-AGNOSTIC: Sigma's own Python and git; no host hook.
 import importlib.util
 import json
 import pathlib
+import signal
 import subprocess
 import sys
 import time
@@ -118,18 +122,14 @@ def production_changes(root, sdlc_name, base_sha):
     return sorted(set(bad))
 
 
-def _require_unchanged(root, sdlc_name, base_sha, after_run=False):
+def _require_unchanged(root, sdlc_name, base_sha):
     bad = production_changes(root, sdlc_name, base_sha)
     if not bad:
         return
-    names = ", ".join(bad[:5])
-    if after_run:
-        raise Refused("the test run itself created or changed %s, so files changed from base %s and nothing was "
-                      "recorded. If it is test output (such as coverage.xml), add it to .gitignore or delete it, "
-                      "then record again" % (names, base_sha[:12]))
-    raise Refused("files changed from base %s, so this is not a before run: %s. If it is test output (such as "
-                  "coverage.xml), add it to .gitignore or delete it; otherwise set the change aside (commit it to "
-                  "another branch or move it out), record, then bring it back" % (base_sha[:12], names))
+    raise Refused("files changed from base %s, so this is not a before run: %s. If a verify run rewrote a tracked "
+                  "file, `git checkout -- <file>` restores it; if a file is test output (such as coverage.xml), add it "
+                  "to .gitignore or delete it; otherwise set the change aside (commit it to another branch or move it "
+                  "out), record, then bring it back" % (base_sha[:12], ", ".join(bad[:5])))
 
 
 def unfinished(returncode, guarded):
@@ -138,7 +138,8 @@ def unfinished(returncode, guarded):
     outcome = getattr(result, "outcome", None)
     if outcome is not None and outcome not in ("ok", "failed"):
         return "the verify command did not finish (%s)" % outcome
-    if returncode in (126, 127) or returncode < 0:
+    # a shell reports a child killed by signal N as 128+N; 128 itself and codes past the last signal are ordinary
+    if returncode in (126, 127) or returncode < 0 or 128 < returncode < 128 + signal.NSIG:
         return "the verify command did not run to completion (exit %s)" % returncode
     return ""
 
@@ -193,9 +194,10 @@ def record(sdlc_dir, goal, cannot_run=None):
         row.update(status="not-applicable", kind="no-verify-command", reason="no verify command is declared")
         return _append(sdlc_dir, stem, row)
     done = _prove(sdlc_dir, goal, root)
-    _require_unchanged(root, sdlc_name, base_sha, after_run=True)   # a run that edits the tree proves nothing
     code = done["proc"].returncode
-    row.update(trust=done["trust"], selection=done["selection"], exit=code)
+    # The tree was clean at base just above, so every change seen now is the run's own. Computed here, never passed in.
+    row.update(trust=done["trust"], selection=done["selection"], exit=code,
+               touched=production_changes(root, sdlc_name, base_sha))
     why = unfinished(code, done["guarded"])
     if why:
         if not str(cannot_run or "").strip():
@@ -316,6 +318,9 @@ def main(argv):
         row["base_sha"][:12], row["exit"], len(row["failing"]),
         "" if row["failing_complete"] else " (not all could be read)",
         ", affected selection of %d file(s)" % len(row["selection"]) if row["selection"] else ""))
+    if row["touched"]:
+        print("BEFORE-RUN the verify command itself created or changed: %s. They are not your change: restore a "
+              "tracked file with `git checkout -- <file>`, delete or .gitignore the rest" % ", ".join(row["touched"]))
     return 0
 
 

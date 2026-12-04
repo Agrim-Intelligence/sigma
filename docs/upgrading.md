@@ -109,6 +109,12 @@ What tells you it is missing:
 which is why a fresh adoption never meets the refusal. The policy itself (Git-local, default no) is unchanged; see
 [the threat model](threat-model.md#repository-configured-shell-commands).
 
+**Implement start now needs this trust too (#2320).** With `gates.phase_record` and `action_log.enabled` on, a
+repository that declares a verify command but has no trust grant (neither the per-checkout grant nor the operator's
+environment approval) is refused at `phase_report.py start … implement`: the before run cannot be recorded. Grant the
+trust before the next goal, or switch the gate off with `gates.phase_record.enabled: false`. A repository with no
+verify command records `no-verify-command` and is not refused.
+
 ## What changes when you switch
 
 A repository that carries its own `.sdlc/config.json` keeps every value in it, so a carried-over repository does not change

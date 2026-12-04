@@ -189,17 +189,58 @@ def test_new_test_files_and_docs_do_not_count_as_a_production_change(tmp_path):
     assert record(root).returncode == 0
 
 
-def test_a_run_that_writes_into_the_tree_records_nothing_and_says_what_to_do(tmp_path):
+def rewriting(tmp_path, body):
+    """A project with a tracked lockfile whose verify command is `body`."""
     root = project(tmp_path)
-    script(root, "echo x > coverage.xml\n")
+    (root / "package-lock.json").write_text("{}\n")
+    script(root, body)
     approve_plan(root)
-    during = record(root).stderr
-    assert "the test run itself created or changed coverage.xml" in during, during
-    assert "add it to .gitignore or delete it" in during and rows(root) == []
-    left = record(root).stderr
-    assert "coverage.xml" in left and "the test run itself" not in left
-    (root / ".gitignore").write_text(".sdlc/state/\ncoverage.xml\n")
+    return root
+
+
+def test_a_verify_that_rewrites_a_tracked_file_is_recorded_with_what_it_touched(tmp_path):
+    root = rewriting(tmp_path, "echo new > package-lock.json\necho x > coverage.xml\necho n > NOTES.md\n")
+    r = record(root)
+    assert r.returncode == 0, r.stderr
+    row = rows(root)[-1]
+    assert (row["status"], row["exit"]) == ("ran", 0)
+    assert row["touched"] == ["coverage.xml", "package-lock.json"]
+    assert "package-lock.json" in r.stdout and "git checkout --" in r.stdout
+    assert start(root).returncode == 0
+
+
+def test_a_tree_changed_before_the_run_still_refuses_and_says_how_to_restore(tmp_path):
+    root = rewriting(tmp_path, "echo new > package-lock.json\n")
     assert record(root).returncode == 0
+    again = record(root)
+    assert again.returncode == 2 and "changed from base" in again.stderr, again.stderr
+    assert "git checkout -- <file>" in again.stderr and len(rows(root)) == 1
+    git(root, "checkout", "--", "package-lock.json")
+    assert record(root).returncode == 0 and len(rows(root)) == 2
+
+
+def test_a_run_that_touches_nothing_records_an_empty_list(tmp_path):
+    root = ready(tmp_path)
+    assert record(root).returncode == 0
+    assert rows(root)[-1]["touched"] == []
+
+
+def test_an_unfinished_run_that_rewrote_a_file_is_excused_only_with_what_it_touched(tmp_path):
+    root = rewriting(tmp_path, "echo new > package-lock.json\nnosuchcommand_2320\n")
+    assert record(root).returncode == 2 and rows(root) == []
+    git(root, "checkout", "--", "package-lock.json")
+    r = record(root, "--cannot-run", "tool missing")
+    assert r.returncode == 0, r.stderr
+    row = rows(root)[-1]
+    assert row["kind"] == "run-failed" and row["touched"] == ["package-lock.json"]
+
+
+def test_a_command_killed_by_a_signal_is_not_a_baseline(tmp_path):
+    root = project(tmp_path)
+    script(root, "bash -c 'kill -TERM $$'\n")
+    approve_plan(root)
+    r = record(root)
+    assert r.returncode == 2 and "143" in r.stderr and rows(root) == [], r.stderr
 
 
 def test_a_change_is_rejected_even_without_a_verify_command(tmp_path):
@@ -278,6 +319,7 @@ class _Done:
 @pytest.mark.parametrize("returncode,guarded,done", [
     (0, None, True), (1, None, True), (2, _Done("failed", 2), True),
     (126, None, False), (127, None, False), (-9, None, False),
+    (128, None, True), (129, None, False), (137, None, False), (143, None, False), (255, None, True),
     (1, _Done("timeout", None), False), (1, _Done("refused", None), False), (1, _Done("error", None), False),
     (1, _Done("stopped", None), False),
 ])
