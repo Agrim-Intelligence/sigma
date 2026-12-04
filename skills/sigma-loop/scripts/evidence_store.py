@@ -95,6 +95,52 @@ def _git(cwd, *args):
     return p.returncode, p.stdout
 
 
+class Unreadable(RuntimeError):
+    """Git could not say what a goal branch holds. Never the same thing as "it holds nothing"."""
+
+
+def _commit_of(root, rev):
+    """The sha of candidate branch `rev`, or None when there is no such ref (or no repository at all)."""
+    if not any((p / ".git").exists() for p in (root, *root.parents)):
+        return None
+    ref = ("refs/remotes/" if rev.startswith("origin/") else "refs/heads/") + rev
+    rc, out = _git(root, "for-each-ref", "--format=%(refname) %(objectname)", ref)
+    if rc:
+        raise Unreadable("git for-each-ref %s failed (exit %s)" % (ref, rc))
+    for line in out.decode("utf-8", "replace").splitlines():
+        name, _, sha = line.partition(" ")
+        if name == ref:
+            return sha
+    if (root / ".git" / ref).is_file():             # a broken ref is skipped by for-each-ref with exit 0
+        raise Unreadable("%s exists but git cannot read it" % ref)
+    return None
+
+
+def _listed(root, sha, path):
+    """The names `git ls-tree` gives for `path` at `sha` ([] when the commit does not carry it)."""
+    rc, out = _git(root, "ls-tree", "--name-only", sha, path)
+    if rc:
+        raise Unreadable("git ls-tree %s %s failed (exit %s)" % (sha[:12], path, rc))
+    return out.decode("utf-8", "replace").splitlines()
+
+
+def _show(root, sha, path):
+    rc, data = _git(root, "show", "%s:%s" % (sha, path))
+    if rc:
+        raise Unreadable("git show %s:%s failed (exit %s)" % (sha[:12], path, rc))
+    return data
+
+
+def _branch_manifests(sdlc_dir, stem):
+    """(root, sha, directory, manifest bytes) for each candidate branch that carries one. Raises Unreadable."""
+    root = pathlib.Path(sdlc_dir).resolve().parent
+    base = "%s/%s" % (EVIDENCE_DIR, stem)
+    for rev in _candidate_revs(sdlc_dir, stem):
+        sha = _commit_of(root, rev)
+        if sha and _listed(root, sha, "%s/%s" % (base, MANIFEST)):
+            yield root, sha, base, _show(root, sha, "%s/%s" % (base, MANIFEST))
+
+
 def shadow_reason(sdlc_dir):
     """`worktree_sdlc: ...` when `sdlc_dir` sits inside a linked worktree, else ''. Unknown (not a repo, git
     missing) reads as not shadowed: this guard names a known hazard, it does not demand a repository."""
@@ -117,10 +163,11 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _scrubbed(ap, raw, roots):
+def _scrubbed(ap, raw, roots, name="plan.md"):
     """(text without a machine-local path, number of rewrites). ValueError when the bytes are not UTF-8."""
     try:
-        return ap.scrub_text(raw.decode("utf-8"), roots)
+        scrub = ap.scrub_jsonl if name.endswith(".jsonl") else ap.scrub_text
+        return scrub(raw.decode("utf-8"), roots)
     except UnicodeDecodeError as exc:
         raise ValueError("not UTF-8, so it cannot be checked for local paths (%s)" % exc)
 
@@ -141,14 +188,25 @@ def _compose(sdlc_dir, stem, name, kept, ap, roots):
     mine = local.read_bytes() if local.exists() else b""
     if not mine and not kept:
         return None, ""
-    have = _scrubbed(ap, kept, roots)[0].encode("utf-8").splitlines()
+    have = _scrubbed(ap, kept, roots, name)[0].encode("utf-8").splitlines()
     seen = set(have)
     lines = list(have)
-    for line in _scrubbed(ap, mine, roots)[0].encode("utf-8").splitlines():
+    for line in _scrubbed(ap, mine, roots, name)[0].encode("utf-8").splitlines():
         if line.strip() and line not in seen:
             seen.add(line)
             lines.append(line)
     return b"\n".join(lines) + b"\n", ""
+
+
+def _unclean(ap, dest, name, roots):
+    """Why the file at `dest` is not safe to commit, or '' (absent or holding no local path)."""
+    if not dest.exists():
+        return ""
+    try:
+        count = _scrubbed(ap, dest.read_bytes(), roots, name)[1]
+    except (OSError, ValueError):
+        return "cannot be checked for local paths"
+    return "holds %d local path(s)" % count if count else ""
 
 
 def persist(sdlc_dir, goal, worktree):
@@ -191,6 +249,13 @@ def persist(sdlc_dir, goal, worktree):
             notes.append("%s not copied: %s" % (name, exc))
             continue
         files[name] = {"sha256": _sha(data), "bytes": len(data), "lines": len(data.splitlines())}
+    for name in FILES:                          # #2341: a copy this run did not rewrite may be from an older version
+        why = _unclean(ap, target / name, name, roots)
+        if why:
+            return "; ".join(notes), ("the evidence copy %s/%s/%s %s, so it may not be committed; `git rm` it in the "
+                                      "goal worktree (or edit the path out), then commit again%s" % (
+                                          EVIDENCE_DIR, stem, name, why,
+                                          " (%s)" % "; ".join(notes) if notes else ""))
     if not files:
         return "; ".join(notes), ""
     try:
@@ -223,37 +288,29 @@ def _candidate_revs(sdlc_dir, goal):
 
 
 def branch_copy(sdlc_dir, goal, name):
-    """#2320: the goal branch's copy of evidence file `name` (hash checked), or None. Writes NOTHING, and reads
-    the branch even when the local file is non-empty (which `restore` leaves alone). Raises when git cannot run."""
+    """#2320: the goal branch's copy of evidence file `name` (hash checked), or None when no branch has one. Writes
+    NOTHING, and reads the branch even when the local file is non-empty (which `restore` leaves alone). Raises when the
+    branch cannot be read: that is not "absent"."""
     stem = _stem(goal)
     if shadow_reason(sdlc_dir):
         return None
-    root = pathlib.Path(sdlc_dir).resolve().parent
-    for rev in _candidate_revs(sdlc_dir, stem):
-        base = f"{rev}:{EVIDENCE_DIR}/{stem}"
-        rc, raw = _git(root, "show", f"{base}/{MANIFEST}")
-        if rc:
-            continue
+    for root, sha, base, raw in _branch_manifests(sdlc_dir, stem):
         entry = (json.loads(raw.decode("utf-8")).get("files") or {}).get(name)
         if not isinstance(entry, dict):
             continue
-        rc, data = _git(root, "show", f"{base}/{name}")
-        if not rc and _sha(data) == entry.get("sha256") and len(data) <= MAX_BYTES:
+        data = _show(root, sha, "%s/%s" % (base, name))
+        if _sha(data) == entry.get("sha256") and len(data) <= MAX_BYTES:
             return data
     return None
 
 
 def branch_lists(sdlc_dir, goal, name):
     """#2333: whether a goal branch's manifest NAMES evidence file `name` (digest not checked: a damaged copy still
-    proves the file existed). False when no branch carries a manifest. Raises when git cannot run."""
+    proves the file existed). False when no branch carries a manifest. Raises when a branch cannot be read."""
     stem = _stem(goal)
     if shadow_reason(sdlc_dir):
         return False
-    root = pathlib.Path(sdlc_dir).resolve().parent
-    for rev in _candidate_revs(sdlc_dir, stem):
-        rc, raw = _git(root, "show", f"{rev}:{EVIDENCE_DIR}/{stem}/{MANIFEST}")
-        if rc:
-            continue
+    for _root, _commit, _base, raw in _branch_manifests(sdlc_dir, stem):
         try:
             if name in (json.loads(raw.decode("utf-8")).get("files") or {}):
                 return True
@@ -264,16 +321,14 @@ def branch_lists(sdlc_dir, goal, name):
 
 def branch_tracks_plan(sdlc_dir, goal):
     """#2333: whether the goal branch tracks a plan file of this goal under `.sdlc/plans/`, by the one naming rule
-    `review_context.phase_doc_file` uses. Raises when git cannot run."""
+    `review_context.phase_doc_file` uses. Raises when a branch cannot be read."""
     stem = _stem(goal)
     root = pathlib.Path(sdlc_dir).resolve().parent
     exact, pattern = _load("review_context")._artifact_names(stem)
     import fnmatch
     for rev in _candidate_revs(sdlc_dir, stem):
-        rc, out = _git(root, "ls-tree", "--name-only", rev, ".sdlc/plans/")
-        if rc:
-            continue
-        for line in out.decode("utf-8", "replace").splitlines():
+        sha = _commit_of(root, rev)
+        for line in _listed(root, sha, ".sdlc/plans/") if sha else []:
             base = line.rsplit("/", 1)[-1]
             if base in exact or (pattern and fnmatch.fnmatch(base, pattern)):
                 return True

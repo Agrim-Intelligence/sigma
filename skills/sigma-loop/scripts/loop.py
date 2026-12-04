@@ -7459,7 +7459,7 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
         raise ValueError(_verify_trust_text(trust, sdlc_dir, goal))
     wrec = work._record(sdlc_dir, stem) or {}
     base_ref = (f"{wrec['remote']}/{wrec['base']}" if wrec.get("remote") and wrec.get("base") else None)
-    run_commands, selection = list(commands), None
+    run_commands, selection, reason = list(commands), None, None
     if files is None:
         try:
             plan = work.verification_plan(sdlc_dir, goal, root)
@@ -7469,6 +7469,9 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
                                      trust.source, missing_ok=True)
         if picked and not picked["full"]:
             run_commands, selection = [picked["command"]], picked["files"]
+        else:                                                  # #2337: the full run says why it is the full run
+            reason = picked["reason"] if picked else _load("affected_tests").not_applicable_reason(
+                config, wrec.get("base"))
     elif files:                                                # [] (compare of a full run): the full commands
         mod = _load("affected_tests")
         conf = mod.settings(config) or {}
@@ -7477,12 +7480,14 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
         if any(f.startswith(("-", "/")) or not (pathlib.Path(root) / f).is_file() for f in files):
             raise ValueError("a file of the before run's selection is gone or is not a plain repository path")
         run_commands, selection = [conf["command"].replace("{files}", shlex.join(files))], list(files)
+    else:
+        reason = "the recorded before run was a full run, so it is re-run in full"
     _renew_goal_lease(sdlc_dir, goal, config)                  # #2076: a long run must not let the claim lapse
     proc, outputs, guarded = _execute_proving(config, commands, run_commands, root, goal)
     if proc is None:
         raise ValueError("RESOURCE-HOLD: " + _hold_text(guarded))
     return {"commands": commands, "trust": trust.source, "selection": selection, "proc": proc,
-            "outputs": outputs, "guarded": guarded}
+            "outputs": outputs, "guarded": guarded, "selection_reason": reason}
 
 
 def _git_out(argv, cwd):

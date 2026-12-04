@@ -341,15 +341,57 @@ def _bindings(tree):
     return out
 
 
+def _mark_only(node):
+    """True when every decorator of `node` is a `pytest.mark.<name>`, which marks that one function and no other."""
+    import ast
+    return all(ast.unparse(d.func if isinstance(d, ast.Call) else d).startswith('pytest.mark.')
+               for d in node.decorator_list)
+
+
+def _skeleton(tree, ignore=()):
+    """The module's test-defining structure as text: its whole AST with the BODIES of `test*` functions (module level
+    or anywhere inside a class or compound statement) removed. Decorators, signatures, bases, class bodies, compound
+    statements, assignments, calls and every other function (which may generate tests) are all kept. `ignore` drops
+    those top-level statements."""
+    import ast
+    import copy
+    module = copy.deepcopy(ast.Module(body=[n for n in tree.body if n not in ignore], type_ignores=[]))
+    for node in ast.walk(module):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test'):
+            node.body = []
+    return ast.dump(module)
+
+
+def _harmless_additions(base, cur):
+    """Top-level statements of `cur` that, newly added, do not change how an EXISTING test is collected or
+    parametrised: a plain `import x`, and a function that is no `pytest_*` hook and carries at most `pytest.mark.*`
+    decorators. Each name must be unbound on the base."""
+    import ast
+    before, out = _bindings(base), []
+    for node in cur.body:
+        if isinstance(node, ast.Import):
+            names = [(a.asname or a.name).split('.')[0] for a in node.names]
+        elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and not node.name.startswith('pytest_') and _mark_only(node)):
+            names = [node.name]
+        else:
+            continue
+        if all(n not in before for n in names):
+            out.append(node)
+    return out
+
+
 def node_judge(read_base, read_cur):
     """#2333: a judge `node -> 'old' | 'new' | 'unknown'` of whether a planned pytest node EXISTED on the base.
 
-    `read_base(file)` is the file's text on the base, `read_cur(file)` its text now. Only two shapes are judged: a
-    plain `file::test_name` (exactly one undecorated top-level function of that name on the base is `old`; a name the
-    base never bound is `new`, a rename included) and a bare file selector (`old` when the file gained no
-    binding and no class method, else `new`). Everything else -- a parametrised id, a class member, an imported or
-    decorated or twice-defined name, a runner node, an unreadable or unparsable base -- is
-    `unknown`, and `unknown` owes a red. The judge never raises."""
+    `read_base(file)` is the file's text on the base, `read_cur(file)` its text now. FAIL CLOSED: `old` only when the
+    test-defining structure (`_skeleton`) is provably unchanged. A bare file selector needs it identical (only test
+    bodies edited); it is `new` when the file gained a name. A `file::test_name` is `old` when the base had exactly one
+    undecorated top-level function of that name and, apart from newly added plain imports and functions
+    (`_harmless_additions`), the structure is identical; a name the base never bound is `new`, a rename included. A
+    rewritten body of an existing test is still `old`. Everything else -- a parametrised id, a class member, an
+    imported, decorated or twice-defined name, a runner node, an unreadable or unparsable file -- is `unknown`, and
+    `unknown` owes a red. The judge never raises."""
     import ast
     cache = {}
 
@@ -358,7 +400,7 @@ def node_judge(read_base, read_cur):
         if key not in cache:
             try:
                 text = reader(file)
-                cache[key] = _bindings(ast.parse(text)) if isinstance(text, str) else None
+                cache[key] = ast.parse(text) if isinstance(text, str) else None
             except Exception:                                  # noqa: BLE001 - unreadable -> unknown
                 cache[key] = None
         return cache[key]
@@ -372,18 +414,22 @@ def node_judge(read_base, read_cur):
             if not file.endswith('.py') or '[' in file:
                 return UNKNOWN
             base, cur = parsed(read_base, file), parsed(read_cur, file)
-            if base is None:
+            if base is None or cur is None:
                 return UNKNOWN
+            names = _bindings(base)
             if not sep:
-                return NEW if cur is None or set(cur) - set(base) else OLD
+                if set(_bindings(cur)) - set(names):
+                    return NEW
+                return OLD if _skeleton(base) == _skeleton(cur) else UNKNOWN
             if '::' in rest or '[' in rest or not rest:
                 return UNKNOWN
-            if rest in base:
-                bound = base[rest]
-                plain = (len(bound) == 1 and not getattr(bound[0], 'decorator_list', [None])
-                         and bound[0].__class__.__name__ in ('FunctionDef', 'AsyncFunctionDef'))
-                return OLD if plain else UNKNOWN
-            return NEW                                          # the base never bound this name
+            if rest not in names:
+                return NEW                                     # the base never bound this name
+            bound = names[rest]
+            plain = (len(bound) == 1 and isinstance(bound[0], (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and not bound[0].decorator_list)
+            same = _skeleton(base) == _skeleton(cur, _harmless_additions(base, cur))
+            return OLD if plain and same else UNKNOWN
         except Exception:                                      # noqa: BLE001 - never a pass by accident
             return UNKNOWN
     return judge
