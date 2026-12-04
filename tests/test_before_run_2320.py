@@ -351,6 +351,17 @@ def test_affected_verify_uses_the_after_runs_selection_over_what_exists(tmp_path
     assert r.returncode == 2 and "plan changed" in r.stderr
 
 
+def test_compare_of_a_full_before_run_runs_the_full_command_again(tmp_path):
+    root = affected_record(tmp_path)
+    rewrite(root, selection=None)
+    done = mod("before_run")
+    seen, real = [], done._prove
+    done._prove = lambda s, g, r, files=None: (seen.append(files), real(s, g, r, files))[1]
+    done.compare(str(root / ".sdlc"), GOAL)
+    assert seen == [[]]
+    assert mod("loop").before_run_proving(str(root / ".sdlc"), GOAL, str(root), [])["selection"] is None
+
+
 def test_a_changed_verify_command_needs_a_new_run(tmp_path):
     root = ready(tmp_path)
     assert record(root).returncode == 0

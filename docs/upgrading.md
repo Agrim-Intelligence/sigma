@@ -115,6 +115,14 @@ environment approval) is refused at `phase_report.py start … implement`: the b
 trust before the next goal, or switch the gate off with `gates.phase_record.enabled: false`. A repository with no
 verify command records `no-verify-command` and is not refused.
 
+**Affected-only verify is now on by default (#2321).** On a goal based on a `feature/` branch, `loop.py verify` and the
+before run now run only the plan's `## Test map` files plus the feature's group when the per-checkout grant exists and
+a command is configured or derivable from a plain pytest `verify.command`; a green run also writes
+`<sdlc>/affected/<unit>/<goal>.txt`, which is committed with the goal. To keep the full command on every goal, set
+`"verify": {"affected": {"enabled": false}}`. The full command still runs when the feature lands. Where only the
+operator's environment approval exists (a cloud session), it still runs in full. The speedup is unmeasured. A before
+run recorded with the full command is compared with the full command.
+
 ## What changes when you switch
 
 A repository that carries its own `.sdlc/config.json` keeps every value in it, so a carried-over repository does not change

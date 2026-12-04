@@ -262,7 +262,7 @@ def compare(sdlc_dir, goal):
         return 0, [f"nothing to compare: the before run is not applicable ({row.get('kind')}: {row.get('reason')})"]
     if row.get("commands") != _declared(sdlc_dir, goal):
         raise Refused("the verify command changed since the before run, so the two runs are not comparable")
-    done = _prove(sdlc_dir, goal, root, row.get("selection"))
+    done = _prove(sdlc_dir, goal, root, row.get("selection") or [])
     code = done["proc"].returncode
     head = "compared with the before run at %s: exit %s before, %s now" % (
         str(row.get("base_sha"))[:12], row.get("exit"), code)

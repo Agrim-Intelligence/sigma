@@ -509,7 +509,7 @@
       "function": "record_group",
       "rule": "fs-write",
       "count": 2,
-      "gate": "runs only after a green affected-only verify on a `feature/<unit>` goal with `verify.affected.enabled` on; writes one `<sdlc>/affected/<unit>/<goal>.txt` in the goal's worktree (never the root checkout), unit and goal names validated against a plain-name pattern",
+      "gate": "runs only after a green affected-only verify on a `feature/<unit>` goal with `verify.affected.enabled` not `false`; writes one `<sdlc>/affected/<unit>/<goal>.txt` in the goal's worktree (never the root checkout), unit and goal names validated against a plain-name pattern",
       "risk": "medium"
     },
     {

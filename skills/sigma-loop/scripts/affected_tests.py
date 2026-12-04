@@ -1,7 +1,8 @@
-"""Affected-only verify on a feature branch (#2321). Default off; every doubt runs the full suite and says why.
+"""Affected-only verify on a feature branch (#2321). On by default; every doubt runs the full suite and says why.
 
-With `verify.affected.enabled: true` and a `verify.affected.command` holding `{files}`, a goal whose base is
-`feature/<unit>` runs that command over a selection instead of the whole `verify.command`:
+Only `verify.affected.enabled: false` turns it off. A goal whose base is `feature/<unit>` runs
+`verify.affected.command` (holding `{files}`) over a selection instead of the whole `verify.command`; with none
+configured the command is derived from a plain pytest `verify.command` (`derive`), else the full command runs:
 
   selection = the test files named by the plan's `## Test map`  +  the per-feature group.
 
@@ -11,7 +12,7 @@ new tests join the group when the goal lands on the feature branch. Nothing is w
 
 FAIL CLOSED: anything this module cannot judge returns `full: True` with a reason. Not a feature base, no plan or
 `## Test map`, a map entry that is UNTESTABLE / runner-form / missing on disk, a change to shared test or build config,
-a command without `{files}`, a trust source other than the git-local grant (the environment approval hashes the
+a command without `{files}`, none configured and none derivable, a trust source other than the git-local grant (the environment approval hashes the
 verify command alone, so it cannot cover this one), or any exception.
 
 LIMITS (stated, not measured). Impact is the plan's declared Test map plus the group, not computed from imports: a
@@ -38,19 +39,55 @@ def _reuse():
     return module
 
 
-def settings(config):
-    """-> None when off (absent, or `enabled` not literally true), else {"command": str} or {"error": str}."""
-    block = ((config or {}).get("verify") or {}).get("affected") if isinstance((config or {}).get("verify"), dict) else None
-    if block is None:
+_FLAG = re.compile(r"--?[A-Za-z][A-Za-z0-9_=.,:+/-]*")
+
+
+def derive(command):
+    """-> `<command> {files}` when `command` is `pytest` or `python[3] -m pytest` followed only by self-contained
+    flags, else None. A separate flag value (`-n auto`) reads like a path, so it is not derived either."""
+    if not isinstance(command, str) or "\n" in command or "\r" in command:
         return None
+    words = command.split()
+    if words[:1] == ["pytest"]:
+        flags = words[1:]
+    elif words[:1] in (["python"], ["python3"]) and words[1:3] == ["-m", "pytest"]:
+        flags = words[3:]
+    else:
+        return None
+    if not all(_FLAG.fullmatch(flag.replace("{workers}", "1")) for flag in flags):
+        return None
+    return command.strip() + " {files}"
+
+
+def settings(config):
+    """-> None when off (`enabled: false`, or `verify` is not an object), else {"command": str} or {"error": str}."""
+    verify = (config or {}).get("verify")
+    if not isinstance(verify, dict):
+        return None
+    block = verify.get("affected", {})
     if not isinstance(block, dict):
         return {"error": "verify.affected is not an object"}
-    if block.get("enabled") is not True:
+    if block.get("enabled") is False:
         return None
+    if block.get("enabled", True) is not True:
+        return {"error": "verify.affected.enabled is neither true nor false"}
     command = block.get("command")
+    if command in (None, ""):
+        command = derive(verify.get("command"))
+        if command is None:
+            return {"error": "no verify.affected.command, and verify.command is not a plain pytest run (flags only)"}
     if not isinstance(command, str) or "{files}" not in command:
         return {"error": "verify.affected.command must be a string containing {files}"}
     return {"command": command}
+
+
+def applies(config, base):
+    """`settings`, but None off a feature base unless `enabled: true` is written: the default says nothing there."""
+    conf = settings(config)
+    if conf is None or unit_of(base) is not None:
+        return conf
+    block = config["verify"].get("affected")
+    return conf if isinstance(block, dict) and block.get("enabled") is True else None
 
 
 def _full(reason):
@@ -105,10 +142,10 @@ def _map_files(plan, root, missing_ok=False):
 
 
 def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False):
-    """-> None when the feature is off; else a dict `{full, files, omitted, command, reason, group}`.
+    """-> None when the feature does not apply (`applies`); else a dict `{full, files, omitted, command, reason, group}`.
     `changed` is the list of paths the goal changed (None when it could not be read); `trust` the verify trust source."""
     try:
-        conf = settings(config)
+        conf = applies(config, base)
         if conf is None:
             return None
         if "error" in conf:

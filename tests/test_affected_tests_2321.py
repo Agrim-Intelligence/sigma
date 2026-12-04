@@ -1,4 +1,4 @@
-"""#2321: affected-only verify on a feature branch. Default off; every doubt runs the full suite.
+"""#2321: affected-only verify on a feature branch. On by default; only `enabled: false` turns it off; every doubt runs the full suite.
 
 Each guard clause was broken on its own and seen red (see the pull request). The selection is the plan's declared
 `## Test map` plus the per-feature group; it is NOT computed from imports, and no speedup is measured here.
@@ -38,10 +38,53 @@ def pick(tree, plan=PLAN, config=CONFIG, base="feature/auth", changed=("tests/te
     return at.select(config, plan, str(tree), ".sdlc", base, None if changed is None else list(changed), trust)
 
 
-def test_off_by_default_and_when_disabled(tree):
-    assert pick(tree, config={"verify": {"command": "pytest"}}) is None
-    off = {"verify": {"affected": {"enabled": False, "command": "pytest {files}"}}}
+@pytest.mark.parametrize("verify", [{"command": "pytest"}, {"command": "pytest", "affected": {}},
+                                    {"command": "pytest", "affected": {"enabled": True}}])
+def test_on_by_default_with_a_command_derived_from_plain_pytest(tree, verify):
+    got = pick(tree, config={"verify": verify})
+    assert got["full"] is False
+    assert got["command"] == "pytest tests/test_a.py tests/test_b.py"
+
+
+def test_only_an_explicit_false_turns_it_off(tree):
+    off = {"verify": {"command": "pytest", "affected": {"enabled": False, "command": "pytest {files}"}}}
     assert pick(tree, config=off) is None
+    for doubt in ("false", 0, None):
+        got = pick(tree, config={"verify": {"command": "pytest", "affected": {"enabled": doubt}}})
+        assert got["full"] is True and "enabled" in got["reason"], doubt
+
+
+@pytest.mark.parametrize("base", ["main", None])
+def test_by_default_it_says_nothing_off_a_feature_base(tree, base):
+    assert pick(tree, config={"verify": {"command": "pytest"}}, base=base) is None
+    assert pick(tree, config={"verify": {"command": "pytest", "affected": {}}}, base=base) is None
+
+
+@pytest.mark.parametrize("command", ["pytest", "pytest -q -x --tb=short", "python -m pytest -rs -nauto",
+                                     "python3 -m pytest -n{workers} -pno:x"])
+def test_a_plain_pytest_command_is_derived(command):
+    assert at.derive(command) == command + " {files}"
+
+
+@pytest.mark.parametrize("command", [
+    "pytest tests", "pytest -q tests/test_a.py", "pytest -k name", "make test", "python -m unittest",
+    "pytest && echo ok", "pytest -q; true", "pytest | tee log", "pytest > log", "pytest -q $EXTRA",
+    "pytest -q `x`", "pytest\nrm x", "pytest\n-q", "pytest\r-q", "FOO=1 pytest", "./pytest", "tox -- -q", "pytest --", "pytest -q #c",
+    "pytest -k'a b'", "pytest --lf=*", "pytest {files}", "", None, ["pytest"],
+])
+def test_anything_else_is_not_derived(command):
+    assert at.derive(command) is None
+
+
+def test_an_underivable_command_runs_full_and_says_why_in_one_line(tree):
+    got = pick(tree, config={"verify": {"command": "make test"}})
+    assert got["full"] is True and "plain pytest" in got["reason"]
+    assert "\n" not in at.describe(got, 1.0)
+
+
+def test_the_default_does_not_widen_the_environment_approval(tree):
+    got = pick(tree, config={"verify": {"command": "pytest"}}, trust="environment")
+    assert got["full"] is True and "git-local" in got["reason"]
 
 
 def test_selects_the_plans_test_map_files(tree):
@@ -166,7 +209,9 @@ def _repo(tmp_path, affected=True, base="feature/auth", marker="full-ran"):
     (sdlc / "state" / "STATE.md").write_text("iteration: 0\nrun_iteration: 0\nlast_run: none\n")
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_a.py").write_text("x = 1\n")
-    config = {"verify": {"command": "echo %s > ran.txt" % marker}}
+    config = {"verify": {"command": "echo %s > ran.txt" % marker, "affected": {"enabled": False}}}
+    if affected is None:
+        del config["verify"]["affected"]
     if affected:
         config["verify"]["affected"] = {"enabled": True, "command": "echo only {files} > ran.txt"}
     (sdlc / "config.json").write_text(json.dumps(config))
@@ -265,3 +310,23 @@ def test_an_affected_run_skips_the_known_flake_exception(monkeypatch, tmp_path):
     monkeypatch.setattr(lp, "_known_flakes_verdict", lambda *a, **k: called.append(1))
     assert lp.verify_goal(sdlc, "42") == 0
     assert called == []
+
+
+@pytest.mark.parametrize("base, own, said", [("feature/auth", False, True), ("main", False, False),
+                                             ("feature/auth", True, True), ("main", True, False)])
+def test_default_verify_that_cannot_narrow_runs_the_full_command(monkeypatch, tmp_path, capsys, base, own, said):
+    lp = _loop()
+    sdlc, plan = _repo(tmp_path, affected=None, base=base)
+    _arm(monkeypatch, lp, tmp_path, plan, base=base)
+    if own:
+        monkeypatch.setattr(lp.state, "declared_verify_commands", lambda *a, **k: ["echo own > ran.txt"])
+        monkeypatch.setattr(lp.shell_policy, "verify_decision",
+                            lambda *a, **k: type("D", (), {"source": "git-local"})())
+    assert lp.verify_goal(sdlc, "42") == 0
+    assert (tmp_path / "ran.txt").read_text().strip() == ("own" if own else "full-ran")
+    assert ("affected-tests: full suite" in capsys.readouterr().err) is said
+
+
+def test_the_shipped_template_leaves_it_on():
+    text = (ROOT / "skills/sigma-init/templates/config.json.tmpl").read_text()
+    assert json.loads(text)["verify"]["affected"] == {"enabled": True}
