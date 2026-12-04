@@ -11,7 +11,7 @@ empty path. Claude keeps its provided value.
 
 # sigma-plan
 
-Detailed selection triggers: [selection](references/selection.md).
+Selection triggers: [selection](references/selection.md).
 
 ## Context-efficient inspection
 
@@ -42,7 +42,7 @@ Write `## Tests`: 1–25 backticked pytest selectors (or `runner: path > suite >
 
 A file selector covers every collected test. Else `work.py pr --no-tests <reason>`.
 
-Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`), else all run.
+Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`); else all run.
 
 After step 5, run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`: exit 2 fails Plan; fix what it names.
 

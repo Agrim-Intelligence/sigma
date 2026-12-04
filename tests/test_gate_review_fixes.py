@@ -291,5 +291,5 @@ def test_parametrize_values_that_are_not_one_literal_stay_unknown(values):
 
 
 def test_an_inline_call_as_parametrize_values_stays_unknown():
-    text = "import pytest\n\n@pytest.mark.parametrize('v', make())\ndef test_p(v):\n    pass\n"
+    text = "import pytest\n\n@" "pytest.mark.parametrize('v', make())\ndef test_p(v):\n    pass\n"
     assert judge(text, text)(F + "::test_p") == "unknown"
