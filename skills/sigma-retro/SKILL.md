@@ -17,7 +17,7 @@ Detailed selection triggers: [selection](references/selection.md).
 The **Retrospective (Learn)** phase executor — Sigma's backward-learning loop, so a goal doesn't just ship, it *teaches*. Runs at the end of a goal, **after Review**, and again on the final diff if a PR repair then changes behaviour. Grade **intent-vs-shipped as an
 independent, project-informed pass** — under `config.review.independent` (default on) the loop runs it as a fresh subagent, so "did we build what the goal asked, and what debt did the narrow fix
 leave?" isn't answered by the context that just argued the work was done. It is **advisory**: it proposes, writes only the audit-trail note and the (gated, opt-in) KG corpus note freely, and **parks**
-any north-star or standing-rule change for your approval, never rewriting standing docs unattended.
+any north-star or standing-rule change for your approval; it never rewrites your standing docs unattended.
 
 ## Executor
 Always Sigma's own. It *complements* the Review phase's `sigma-verify` (which asks "is it correct /
