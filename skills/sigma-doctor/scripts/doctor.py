@@ -1339,6 +1339,26 @@ def _landing_rows(base, cfg, run, which):
         return []
 
 
+def _verify_reads_grant(command, root):
+    """#2297: True when the verify command carries `{workers}` or names SIGMA_VERIFY_WORKERS, directly or in a script
+    file it names (`bash .sdlc/verify.sh`, `./verify.sh`). A script that does neither runs however many workers it likes,
+    and the guard then records the whole peak as one worker. Unreadable scripts read as not reading it."""
+    marks = ("{workers}", "SIGMA_VERIFY_WORKERS")
+    if any(m in command for m in marks):
+        return True
+    for token in command.replace(";", " ").replace("&&", " ").split():
+        path = os.path.join(root, token)
+        if token.endswith((".sh", ".py", ".bash")) and os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    body = fh.read(200000)
+                if any(m in body for m in marks):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def _resource_rows(cfg, sdlc_dir, now=None, sampler=None, env=None):
     """#1604 LIVENESS: seven rows on the resource guard, present only when it is in play (`parallel.goals.enabled`, or
     the resolved resource mode is not off, #1786), so a repo that turned the guard off sees no row. Facts come
@@ -1419,6 +1439,13 @@ def _resource_rows(cfg, sdlc_dir, now=None, sampler=None, env=None):
                 "`resource.verify_cold_mb` sets the estimate). Note: the PYTEST_XDIST_AUTO_NUM_WORKERS lever "
                 "lowers only `-n auto`, never a literal count, and only where the installed xdist reads it."
                 % (pin, workers, workers)))
+            if not _verify_reads_grant(command, os.path.dirname(os.path.abspath(str(sdlc_dir)))):
+                rows.append(_chk("resource verify grant: command does not read the worker grant", False,
+                    "verify.command carries no `{workers}` and neither it nor the script it names mentions "
+                    "SIGMA_VERIFY_WORKERS, so a runner inside it can start more workers than were granted "
+                    "(WORKER-GRANT-IGNORED) and the cost ring learns a wrong per-worker cost. Pass `-n {workers}` or read "
+                    "$SIGMA_VERIFY_WORKERS in the script. Drop a poisoned ring with "
+                    "`python3 skills/sigma-loop/scripts/resource_lease.py reset --kind verify`."))
         return rows
     except Exception:                            # noqa: BLE001 - a diagnostic never raises
         return []
