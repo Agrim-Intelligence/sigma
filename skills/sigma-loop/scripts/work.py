@@ -4505,6 +4505,25 @@ def _declared_no_tests(sdlc_dir, rec, goal, run, remote, base):
     return reason, (code or ([] if rg.docs_only(changed) else ["(no changed files)"]))
 
 
+def goal_added_files(rec, run=None):
+    """#2313: the set of files THIS GOAL added -- committed since the merge base with `remote/base`, plus staged and
+    untracked ones (the red is recorded before the tests are committed) -- or None when it cannot be read, which
+    every caller treats as "all planned tests owe a red" (fail closed). Existing test files are never in it."""
+    run = run or _run
+    try:
+        wt, remote, base = rec["worktree"], rec.get("remote"), rec.get("base")
+        if not remote or not base:
+            return None
+        found = set()
+        for argv in (["git", "diff", "--name-only", "--diff-filter=A", "--no-renames", f"{remote}/{base}...HEAD"],
+                     ["git", "diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames"],
+                     ["git", "ls-files", "--others", "--exclude-standard"]):
+            found.update(l.strip() for l in (run(wt, argv) or "").splitlines() if l.strip())
+        return found
+    except Exception:                       # noqa: BLE001 - unreadable diff -> strict
+        return None
+
+
 def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=None, base=None):
     """#267: gate only proof/exemption, leaving #258 and acceptance checks independent."""
     if no_tests is not None and (not isinstance(no_tests, str) or not no_tests.strip()):
@@ -4528,7 +4547,8 @@ def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=
             else:
                 refused = _load("red_green").refusal(sdlc_dir, goal, rec["worktree"],
                                                       branch or main, evidence.get("test_first"),
-                                                      state.test_runners(config))
+                                                      state.test_runners(config),
+                                                      new_files=goal_added_files(rec, run))
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             refused = "planned test proof is unavailable: " + str(exc)
     if refused:

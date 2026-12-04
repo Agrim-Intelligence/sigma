@@ -257,7 +257,9 @@ def _red_before_review(sdlc_dir, goal):
     if not enforced:
         return None
     plan = _load("review_context").phase_doc_file(sdlc_dir, goal, "plans")
-    missing = rg.planned_without_red(sdlc_dir, goal, plan)
+    work = _load("work")
+    rec = work._record(sdlc_dir, goal)                 # #2313: existing suites are held to green only
+    missing = rg.planned_without_red(sdlc_dir, goal, plan, new_files=work.goal_added_files(rec) if rec else None)
     if not missing:
         return None
     return ("review may not start: the planned tests have no recorded red (no assertion failure was seen before the "
