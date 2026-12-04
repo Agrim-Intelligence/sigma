@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **The test-first judge reads `argvalues=` (#2346)**: a `pytest.mark.parametrize` whose values come by keyword is judged like the positional form (a literal is old, anything else owes a red), and a call with `*args` or `**kwargs` is not judged. Run against the unit tests only.
+
 ## 1.0.40 — 2026-12-05 — no local paths in saved evidence, a missing plan refuses review, red only for added tests
 
 Fixes on top of 1.0.39. Saved goal evidence is scrubbed of machine-local paths. Review refuses to start when a plan that existed is missing. A red is owed by tests the goal added. Affected-only derives from more pytest commands and says why it ran in full. Clearer commands and messages, and `work.py commit -m` is honoured.
