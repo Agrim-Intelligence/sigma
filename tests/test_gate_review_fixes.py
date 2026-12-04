@@ -223,3 +223,72 @@ def test_a_row_recorded_with_the_raw_plan_hash_still_matches(world):
     plan = world.sdlc / "p.md"
     plan.write_text("see %s/x\n" % U)
     assert mod("before_run")._same_plan(world.sdlc, world.main, "7", _work(plan), rg.digest(plan))
+
+
+# --- second review: editor URLs, colour codes, compiler flags, an unchanged file -------------------------------------
+
+M = "/" + "Users/alice"
+
+
+@pytest.mark.parametrize("text", [
+    "file://" + U + "/a.js:1:2", "file://" + M + "/a.js", "file://localhost" + U, "vscode://file" + U + "/a",
+    "vscode://file" + M, "vscode-insiders://file" + U, "cursor://file" + U, "\x1b[31m" + U, "\x1b[1m" + M,
+    "\x1b[38;5;196m" + U, "\\u001b[31m" + U, "\x1b[31mC:\\" + "Users\\alice", "-isystem" + U + "/inc",
+    "-F" + M + "/Frameworks"])
+def test_url_colour_and_flag_prefixes_do_not_hide_a_path(text):
+    ap = mod("artifact_paths")
+    assert "alice" not in ap.scrub_text(text)[0]
+    assert "alice" not in ap.scrub_jsonl(json.dumps({"tail": [text]}))[0]
+
+
+def test_web_urls_stay_after_the_file_url_rule():
+    ap = mod("artifact_paths")
+    for text in ("https://host" + "/home/page", "https://host" + M, "https://file.example" + "/home/x"):
+        assert ap.scrub_text(text) == (text, 0)
+
+
+SAME = ("import pytest\nfrom helpers import Base, CASES, deco\n\nLOCAL = [1, 2]\n\n"
+        "@pytest.mark.parametrize('v', LOCAL)\ndef test_local(v):\n    pass\n\n"
+        "@pytest.mark.slow\ndef test_marked():\n    pass\n\n"
+        "@pytest.mark.parametrize('v', CASES)\ndef test_far(v):\n    pass\n\n"
+        "@deco\ndef test_wrapped():\n    pass\n\n"
+        "class TestC:\n    def test_m(self):\n        pass\n\n"
+        "class TestSub(Base):\n    def test_m(self):\n        pass\n\n"
+        "@pytest.mark.parametrize('v', CASES)\nclass TestFar:\n    def test_m(self, v):\n        pass\n")
+
+
+@pytest.mark.parametrize("node,want", [
+    ("::test_local", "old"), ("::test_local[1]", "old"), ("::test_marked", "old"), ("::TestC", "old"),
+    ("::TestC::test_m", "old"), ("::test_far", "unknown"), ("::test_wrapped", "unknown"),
+    ("::TestSub::test_m", "unknown"), ("::TestSub", "unknown"), ("::TestFar::test_m", "unknown"),
+    ("::TestC::test_inherited", "unknown"), ("::CASES", "unknown"), ("::test_added", "new")])
+def test_an_unchanged_file_keeps_its_class_and_decorated_nodes_old(node, want):
+    assert judge(SAME, SAME)(F + node) == want
+
+
+def test_a_changed_file_does_not_get_the_unchanged_rule():
+    assert judge(SAME + "\nx = 1\n", SAME)(F + "::TestC::test_m") == "unknown"
+
+
+def test_a_stripped_base_text_still_counts_as_unchanged():
+    assert judge(SAME, SAME.rstrip("\n"))(F + "::TestC::test_m") == "old"
+
+
+def test_a_module_that_generates_tests_is_not_judged_from_its_text():
+    text = SAME + "\ndef pytest_generate_tests(metafunc):\n    pass\n"
+    assert judge(text, text)(F + "::TestC::test_m") == "unknown"
+    text = SAME + "\npytestmark = pytest.mark.parametrize('w', CASES)\n"
+    assert judge(text, text)(F + "::TestC::test_m") == "unknown"
+
+
+@pytest.mark.parametrize("values", [
+    "LOCAL = [1]\nLOCAL = [2]\nCASES = LOCAL", "CASES = [1]\nCASES = [2]", "from helpers import make\nCASES = make()",
+    "from helpers import make\n\ndef CASES():\n    return make()"])
+def test_parametrize_values_that_are_not_one_literal_stay_unknown(values):
+    text = "import pytest\n%s\n\n@pytest.mark.parametrize('v', CASES)\ndef test_p(v):\n    pass\n" % values
+    assert judge(text, text)(F + "::test_p") == "unknown"
+
+
+def test_an_inline_call_as_parametrize_values_stays_unknown():
+    text = "import pytest\n\n@pytest.mark.parametrize('v', make())\ndef test_p(v):\n    pass\n"
+    assert judge(text, text)(F + "::test_p") == "unknown"

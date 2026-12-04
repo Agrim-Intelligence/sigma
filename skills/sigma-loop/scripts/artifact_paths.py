@@ -54,12 +54,18 @@ _WTAIL = r"[^" + _STOP + r"]*"
 #: One clause per path shape so each can be broken, and seen red, on its own.
 #: What may precede a path: not a word or relative-path character -- except after a literal `\n`/`\t`/`\r` escape
 #: or a compiler's `-I`/`-L`, which are not part of the path. A `:` may (`PATH=a:b`); a URL's `/` still may not.
-_START = r"(?:(?<![\w./~-])|(?<=\\[ntr])|(?<=-[IL]))"
+#: Also not part of the path: a local-file or editor URL prefix (a web URL's `https://host/` is not one), an ANSI
+#: colour code (raw, or still JSON-escaped) and the `-F`/`-isystem` flags.
+_URL = r"(?<=file://)|(?<=file://localhost)|(?<=vscode://file)|(?<=vscode-insiders://file)|(?<=cursor://file)"
+_ANSI = "|".join(r"(?<=%s\[[0-9;]{%d}m)" % (esc, n) for esc in (r"\x1b", r"\\u001b") for n in range(17))
+_FLAG = r"(?<=-[ILF])|(?<=-isystem)"
+_PREFIXED = _URL + "|" + _ANSI
+_START = r"(?:(?<![\w./~-])|(?<=\\[ntr])|" + _FLAG + "|" + _PREFIXED + ")"
 #: One Windows separator, plain or JSON-escaped.
 _SEP = r"(?:\\{1,2}|/)"
 _POSIX = _START + r"/(?:" + "Us" + r"ers|home)/[^/" + _STOP + r"\\]+" + r"(?:/" + _TAIL + r")?"
 _ROOT = _START + r"/root(?:/" + _TAIL + r")"
-_WINDOWS = (r"(?:(?<![\w])|(?<=\\[ntr]))[A-Za-z]:" + _SEP + "Us" + r"ers" + _SEP + r"[^\\/" + _STOP + r"]+"
+_WINDOWS = (r"(?:(?<![\w])|(?<=\\[ntr])|" + _ANSI + r")[A-Za-z]:" + _SEP + "Us" + r"ers" + _SEP + r"[^\\/" + _STOP + r"]+"
             + r"(?:[\\/]" + _WTAIL + r")?")
 _LEAK_RE = re.compile("(?:" + "|".join((_POSIX, _ROOT, _WINDOWS)) + ")")
 _PLUGIN_RE = re.compile(r"[\\/]\.claude[\\/]plugins[\\/].*?[\\/]((?:skills|hooks)[\\/].*)$")

@@ -381,6 +381,44 @@ def _harmless_additions(base, cur):
     return out
 
 
+def _unchanged_old(tree, rest):
+    """For a file whose text did not change: True when `rest` (`test`, `test[id]`, `Class`, `Class::method`) is
+    defined in it and nothing cheap to see lets another file decide what it collects: no base class, no decorator but
+    `pytest.mark.*` whose `parametrize` values are literals (or a once-assigned literal module name), no
+    `pytestmark` and no `pytest_generate_tests`."""
+    import ast
+    names = _bindings(tree)
+    if 'pytestmark' in names or 'pytest_generate_tests' in names:
+        return False
+
+    def literal(value):
+        if isinstance(value, ast.Name):
+            bound = names.get(value.id, [])
+            if len(bound) != 1 or not isinstance(bound[0], ast.Assign):
+                return False
+            value = bound[0].value
+        try:
+            ast.literal_eval(value)
+            return True
+        except ValueError:
+            return False
+
+    parts = rest.split('[')[0].split('::')
+    chain = [names.get('.'.join(parts[:i + 1]), []) for i in range(len(parts))]
+    if any(len(bound) != 1 for bound in chain):
+        return False
+    for node in (bound[0] for bound in chain):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or not _mark_only(node):
+            return False
+        if isinstance(node, ast.ClassDef) and (node.bases or node.keywords):
+            return False
+        for dec in node.decorator_list:
+            if isinstance(dec, ast.Call) and ast.unparse(dec.func) == 'pytest.mark.parametrize':
+                if not all(literal(v) for v in dec.args[1:2]):
+                    return False
+    return True
+
+
 def node_judge(read_base, read_cur):
     """#2333: a judge `node -> 'old' | 'new' | 'unknown'` of whether a planned pytest node EXISTED on the base.
 
@@ -389,17 +427,19 @@ def node_judge(read_base, read_cur):
     bodies edited); it is `new` when the file gained a name. A `file::test_name` is `old` when the base had exactly one
     undecorated top-level function of that name and, apart from newly added plain imports and functions
     (`_harmless_additions`), the structure is identical; a name the base never bound is `new`, a rename included. A
-    rewritten body of an existing test is still `old`. Everything else -- a parametrised id, a class member, an
-    imported, decorated or twice-defined name, a runner node, an unreadable or unparsable file -- is `unknown`, and
-    `unknown` owes a red. The judge never raises."""
+    rewritten body of an existing test is still `old`. In a file whose text is unchanged, class, decorated and
+    parametrised nodes are `old` too where `_unchanged_old` can tell. Everything else -- an imported, inherited or
+    twice-defined name, a runner node, an unreadable or unparsable file -- is `unknown`, and `unknown` owes a red. The
+    judge never raises."""
     import ast
-    cache = {}
+    cache, texts = {}, {}
 
     def parsed(reader, file):
         key = (reader is read_base, file)
         if key not in cache:
             try:
                 text = reader(file)
+                texts[key] = text
                 cache[key] = ast.parse(text) if isinstance(text, str) else None
             except Exception:                                  # noqa: BLE001 - unreadable -> unknown
                 cache[key] = None
@@ -417,6 +457,10 @@ def node_judge(read_base, read_cur):
             if base is None or cur is None:
                 return UNKNOWN
             names = _bindings(base)
+            # `git show` output arrives without its final newline
+            same_text = texts[(True, file)].rstrip('\n') == texts[(False, file)].rstrip('\n')
+            if sep and same_text and _unchanged_old(cur, rest):
+                return OLD
             if not sep:
                 if set(_bindings(cur)) - set(names):
                     return NEW
