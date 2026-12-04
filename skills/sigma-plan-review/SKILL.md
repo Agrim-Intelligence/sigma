@@ -30,11 +30,10 @@ claim you can make about yourself. Resolve it before judging anything:
 
 It prints one JSON object; branch on `mechanism`:
 - **`subagent`** — assemble the brief with `review_context.py brief .sdlc "<goal>" --for plan-review
-  [--artifact <path|PR#>]`, hand a FRESH subagent **only that**, and let it review. You do not.
+  [--artifact <path|PR#>]`, hand a FRESH subagent **only that**. You do not review.
 - **`process`** / **`command`** — run the checked brief with `reviewer.py run` below. It invokes the
   resolved command in a fresh process and enforces `review.timeout_seconds`.
-- **`inline`** — no mechanism is available on this machine. Review inline, and say so in the verdict:
-  you are not independent, and asserting otherwise does not make you so.
+- **`inline`** — no mechanism is available. Review inline and say so in the verdict: you are not independent, and asserting otherwise does not make you so.
 
 **If a resolved `process`/`command` FAILS** — unauthenticated, non-zero exit, timeout, empty output —
 it is never an approval: park the goal (`--qkind reviewer_down`). Only the owner's `reviewer.py accept-inline`
@@ -61,17 +60,13 @@ python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reviewer.py" run .sdlc /tmp/b
   --scratch "$(pwd)/.sdlc/work/<goal>" --goal "<goal>" --phase plan_review
 ```
 
-`check` and `run` exit non-zero if the brief NAMES a shared scratch path (`check` also if it cannot be read) — a file the maker can write and the
-reviewer would read is a maker→reviewer channel. It does not flag implementation content: a
-reviewer must see the diff, its artifact. A non-zero `check` blocks dispatch on every mechanism, `subagent` included: fix the brief, dispatch only after `check` exits 0.
+`check` and `run` exit non-zero if the brief NAMES a shared scratch path (`check` also if it cannot be read): a file the maker can write and the reviewer reads is a maker→reviewer channel. Implementation content is not flagged. A non-zero `check` blocks dispatch on every mechanism, `subagent` included: fix the brief, dispatch only after `check` exits 0.
 
 ## 1. Forensic verification
-Every claim in the plan is a hypothesis. For each file path, function, line, or behavior the plan
-asserts — open the real code and confirm it. Classify each: Correct / Partially correct / Incorrect,
-each backed by a `file:line`.
+Every claim in the plan is a hypothesis. For each file path, function, line, or behavior it asserts, open the real code and classify it Correct / Partially correct / Incorrect, with a `file:line`.
 
 ## 2. Adversarial robustness (assume it ships and a bug surfaces in two weeks)
-- **Caller sites (trace the blast radius across the WHOLE repo):** for every function/contract the plan changes, grep *all* callers — not just the files the plan names. You have full repo access; a plan that lists three files it touches has a blast radius of every site that calls them. Are they all handled, or is this a one-site patch with broken siblings?
+- **Caller sites (trace the blast radius across the WHOLE repo):** for every function/contract the plan changes, grep *all* callers — not just the files the plan names. A plan listing three files has a blast radius of every site that calls them: all handled, or a one-site patch with broken siblings?
 - **Regression risk:** what working behavior could break? Name the test that would catch it, or flag the gap.
 - **Negative scenarios:** empty/null input, stale/partial state, concurrent/out-of-order, boundary sizes. Which defeat the plan?
 - **Loopholes:** where can invalid state enter without hitting the new guard (defaults, alternate code paths, deserialization, trust boundaries)?
@@ -83,10 +78,10 @@ Does each step serve the goal? What's over-built (YAGNI)? An interface, factory,
 wrap), else FIX-FIRST. A bare `verdict: unknown` never rejects.
 Run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`; exit 2 is FIX-FIRST.
 
+**Design principles** ([canon](../sigma-plan/references/design-principles.md)), each FIX-FIRST quoting the step: over-split, a plan adding modules with no complexity of their own or builder→factory→wrapper chains (P1→P11); merging coincidentally-equal code, when the decision test answers "no" (P10 B); a third copy of known duplicated knowledge (P10 A); inheritance for reuse (P9); a weakened contract (P3); a fat interface (P4); self-instantiated infrastructure (P5); ask-then-act on shared state that needs one "tell" (P8, review axis 2). An extension point without a force stays under the over-built rule above.
+
 ## 4. Strategic & architectural alignment (vision-first projects)
-**Never test for the file yourself.** `.sdlc/` is gitignored, so inside a goal worktree — where the
-loop runs this phase — `.sdlc/context/north-star.md` does not exist even on a project that has one
-(#1778). Ask instead:
+**Never test for the file yourself.** `.sdlc/` is gitignored, so inside a goal worktree `.sdlc/context/north-star.md` does not exist even on a project that has one (#1778). Ask instead:
 
 ```
 python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/north_star.py"
@@ -115,9 +110,7 @@ operator command | inline, author self-review`. Then one of: **SOUND** (implemen
 (blocking; Implement waits for a fresh approving verdict). If you didn't try to break
 it, you didn't review it.
 
-**Record it** — the site that dispatched this review does, never the dispatched reviewer; from the
-main checkout; before anything edits the plan. It READS the brief file written at dispatch above,
-never a rebuilt one (a rebuild hashes the edited plan, so the check could never fail):
+**Record it** — the site that dispatched this review does, never the dispatched reviewer; from the main checkout; before anything edits the plan. It READS the brief file written at dispatch above, never a rebuilt one (a rebuild hashes the edited plan, so the check could never fail):
 
 ```
 python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/work.py" record-plan-review .sdlc "<goal>" \
@@ -134,21 +127,12 @@ emit` one. It refuses, writing nothing, when the plan no longer hashes to that `
 With `gates.plan_review.enabled`, `work.py pr` refuses to push unless an approving verdict (SOUND or
 SOUND-WITH-REFINEMENTS) is recorded for the exact bytes of the plan on the branch.
 
-**SOUND-WITH-REFINEMENTS:** record the verdict as returned, BEFORE editing the plan. Listed refinements
-carried into Implement without editing the plan file stay inside the approval (note each
-disposition with `loop.py note`). Edit the plan FILE and the approval no longer covers it: run a
-fresh plan-review of the refined plan and record that verdict.
+**SOUND-WITH-REFINEMENTS:** record the verdict as returned, BEFORE editing the plan. Refinements carried into Implement without editing the plan file stay inside the approval (note each disposition with `loop.py note`); edit the plan FILE and run a fresh plan-review of it, recording that verdict.
 
-The record is agent-written: it proves a verdict was recorded for these bytes, not that an
-independent reviewer produced it. Without a work record (`/sigma-goal` never runs `work.py start`)
-it keeps no file, still mirrors the verdict to the journal, exits 0 and prints a note; with
-`gates.plan_review` on, `pr` then refuses unless the verdict is recorded from the main checkout
-that ran `work.py start`.
+The record is agent-written: it proves a verdict was recorded for these bytes, not that an independent reviewer produced it. Without a work record (`/sigma-goal` never runs `work.py start`) it keeps no file, mirrors the verdict to the journal, exits 0 and prints a note; with `gates.plan_review` on, `pr` then refuses unless it is recorded from the main checkout that ran `work.py start`.
 
 ## 5. Disposition — closing the loop on a FIX-FIRST
-A verdict that sends the plan back is only half the gate. When the revised plan returns, **give every
-finding an explicit disposition** — otherwise the loop either swallows findings silently or obeys a
-wrong one. Each disposition needs its own `file:line`; "the review seems right" is not evidence.
+When the revised plan returns, **give every finding an explicit disposition**, or the loop swallows findings silently or obeys a wrong one. Each needs its own `file:line`; "the review seems right" is not evidence.
 
 - **Accept** — the finding is real. Confirm it in the code first, then change the plan and cite what
   confirmed it.
@@ -157,32 +141,21 @@ wrong one. Each disposition needs its own `file:line`; "the review seems right" 
 - **Partially accept** — the concern is real but the suggested fix isn't. Adapt it; cite both the
   concern and why the adjusted approach is better.
 
-**The review can also be wrong.** It is a hypothesis, as the plan was in §1. A finding that
-claims a file or function doesn't exist gets checked against the filesystem before it is accepted —
-a plan patched to satisfy a false finding is worse than the
-original.
+**The review can also be wrong.** It is a hypothesis, as the plan was in §1: a finding that claims a file or function doesn't exist is checked against the filesystem before it is accepted.
 
-**Structural over patchwork**, except in a legacy file without `intent: yes`, where the seam patch is
-the scope. If a finding proposes a one-site patch where a shared fix is feasible, reject the approach
-and propose the structural one. If patchwork is the right scope, say so and leave a tracked item
-for the structural fix; never let it pass unnamed.
+**Structural over patchwork**, except in a legacy file without `intent: yes`, where the seam patch is the scope. If a finding proposes a one-site patch where a shared fix is feasible, reject the approach and propose the structural one; if patchwork is the right scope, leave a tracked item for the structural fix.
 
-**Regen threshold.** If more than half the findings are substantive (not surface corrections like a
-stale line number or a renamed symbol), the plan has structural problems — say so and recommend
-regenerating it from the goal rather than patching.
+**Regen threshold.** If more than half the findings are substantive (not surface corrections like a stale line number), recommend regenerating the plan from the goal rather than patching.
 
-Carry the dispositions with the revised plan so the next review round starts from what was settled. When a later round contradicts an earlier decision, re-read the code, pick one direction on
-the evidence, and record the reversal.
+Carry the dispositions with the revised plan. When a later round contradicts an earlier decision, re-read the code, pick one direction on the evidence, and record the reversal.
 
 **Under `/sigma-loop`, a revision the current model tier cannot finish is escalated, not parked** —
 token budget and tier size are not park reasons (#2828). Run
 `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/loop.py" escalate .sdlc "$goal" <tier> --after plan-review`
 and re-dispatch the plan revision at the tier its `ESCALATE <next>` names; on `CEILING`/`OFF` the
-revision loop above continues at the current tier. Interactive runs have a human at every send-back.
+revision loop above continues at the current tier. Interactive runs have a human at each send-back.
 
 Record the rejections in the goal's audit trail —
 Run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/loop.py" note .sdlc "<goal>" - <<'SIGMA_NOTE'` with body `plan-review: <what was rejected and why>` (stdin, quoted heredoc; #713).
-— which comments the issue in github mode and appends to `.sdlc/journey/` locally. A *rejected*
-finding is the one worth writing down: the accepted ones are visible in the revised plan, while the
-reasoning for overruling a reviewer exists nowhere else.
+— which comments the issue in github mode and appends to `.sdlc/journey/` locally. Write down a *rejected* finding: accepted ones show in the revised plan, the reasoning for overruling a reviewer exists nowhere else.
 

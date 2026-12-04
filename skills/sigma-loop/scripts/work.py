@@ -4209,6 +4209,12 @@ def commit(sdlc_dir, config, goal, run=None, message=""):
                or _acceptance_issue_refusal(sdlc_dir, config, rec, goal, "(nothing committed)", closed=False))
     if refusal:                                                 # #2222: unconditional, before anything is staged
         return refusal
+    try:                                                        # #2294: evidence rides the goal branch, not the container
+        evidence_note, refusal = _load("evidence_store").persist(sdlc_dir, goal, path)
+    except Exception as exc:                                    # noqa: BLE001 - best effort, except the shadow refusal
+        evidence_note, refusal = f"evidence not copied: {exc}", ""
+    if refusal:
+        return f"REFUSED: {refusal} (nothing committed)"
     try:                                                        # #2243: no absolute local path in a committed artifact
         scrub_note, refusal = _load("artifact_paths").scrub_goal(sdlc_dir, path, goal)
     except Exception as exc:                                    # noqa: BLE001 - fail closed: a leak must not ship unchecked
@@ -4247,7 +4253,8 @@ def commit(sdlc_dir, config, goal, run=None, message=""):
             raise
         return f"PARK: {plain} {commit_signing.PARK_TAIL}"
     _emit_risk_gates(sdlc_dir, config, goal, categories)
-    return f"committed on {rec['branch']}" + (f"; {scrub_note}" if scrub_note else "")
+    return f"committed on {rec['branch']}" + (f"; {scrub_note}" if scrub_note else "") \
+        + (f"; {evidence_note}" if evidence_note else "")
 
 
 #: `git check-ignore -v` prints `<source>:<line>:<pattern>\t<path>`. Under `--non-matching` a path

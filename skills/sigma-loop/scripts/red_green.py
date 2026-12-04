@@ -600,6 +600,10 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None):
     config; the proof's `runners` hashes and the red row's `bound:` detail must both equal them, so editing a template
     or pattern after a red voids both."""
     try:
+        _sibling('evidence_store').restore(sdlc_dir, goal)     # #2294: a fresh container's journal, from the goal branch
+    except Exception:                                          # noqa: BLE001 - nothing restored -> judged as before
+        pass
+    try:
         scope = selectors(plan, runners)
         if not isinstance(proof, dict) or proof.get('provenance') != PROVENANCE or proof.get('passed') is not True:
             return 'no observed green for planned tests'

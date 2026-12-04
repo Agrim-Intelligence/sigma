@@ -147,6 +147,8 @@ estimate**: how many independently-implementable tech goals (`sdlc:goal`-carryin
 implies, and roughly what each one covers. This is the number `goal-review` + `compile_plan.py`
 (#1826) will use to create the Epic's children — you are estimating it, not creating them.
 
+**Design principles** ([canon](../sigma-plan/references/design-principles.md)): for each business rule the design adds or changes, name its owner and its one home (P10 A); list named variants (a second provider, EHR or specialty) as real variants, so Plan can justify or reject an extension point (P2, P10 YAGNI).
+
 **The light path — when the honest answer is one slice** (#1954). A design that measured `small`
 (§2) and lands on a single slice is a COMPLETE outcome, not a thin one, and this stage has to be
 able to say so. The live run that motivated this produced 1 story + 1 epic + 5 children — **7
