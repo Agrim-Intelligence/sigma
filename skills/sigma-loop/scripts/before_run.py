@@ -37,6 +37,7 @@ HOST-AGNOSTIC: Sigma's own Python and git; no host hook.
 import importlib.util
 import json
 import pathlib
+import shlex
 import signal
 import subprocess
 import sys
@@ -71,7 +72,10 @@ def path(sdlc_dir, goal):
 
 
 def command(sdlc_dir, goal):
-    return f'python3 "${{CLAUDE_SKILL_DIR}}/scripts/before_run.py" record {sdlc_dir} {goal}'
+    """The command as printed at the implement refusal, runnable from the project root as it stands (#2338): the
+    absolute path of this script, not a `${CLAUDE_SKILL_DIR}` that only a skill's own text can expand."""
+    return f'python3 {shlex.quote(str(pathlib.Path(__file__).resolve()))} record {shlex.quote(str(sdlc_dir))} ' \
+           f'{shlex.quote(str(goal))}'
 
 
 def _git(root, *args):
@@ -196,7 +200,7 @@ def record(sdlc_dir, goal, cannot_run=None):
     done = _prove(sdlc_dir, goal, root)
     code = done["proc"].returncode
     # The tree was clean at base just above, so every change seen now is the run's own. Computed here, never passed in.
-    row.update(trust=done["trust"], selection=done["selection"], exit=code,
+    row.update(trust=done["trust"], selection=done["selection"], selection_reason=done.get("selection_reason"), exit=code,
                touched=production_changes(root, sdlc_name, base_sha))
     why = unfinished(code, done["guarded"])
     if why:
@@ -318,6 +322,8 @@ def main(argv):
         row["base_sha"][:12], row["exit"], len(row["failing"]),
         "" if row["failing_complete"] else " (not all could be read)",
         ", affected selection of %d file(s)" % len(row["selection"]) if row["selection"] else ""))
+    if not row["selection"] and row.get("selection_reason"):
+        print("BEFORE-RUN ran the full verify command, not a selection: %s" % row["selection_reason"])
     if row["touched"]:
         print("BEFORE-RUN the verify command itself created or changed: %s. They are not your change: restore a "
               "tracked file with `git checkout -- <file>`, delete or .gitignore the rest" % ", ".join(row["touched"]))

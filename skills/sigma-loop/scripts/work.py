@@ -10960,6 +10960,22 @@ def _flag(argv, name):
     return argv[argv.index(name) + 1] if name in argv and len(argv) > argv.index(name) + 1 else ""
 
 
+def _commit_message(argv):
+    """-> (message, error) for `work.py commit`. `-m` and `--message` are the same option (#2340); one given with no
+    value, or both given with different values, is refused rather than silently committing under the default."""
+    given = []
+    for name in ("--message", "-m"):
+        for i, word in enumerate(argv):
+            if word == name:
+                value = argv[i + 1] if i + 1 < len(argv) else ""
+                if not value.strip() or value in ("-m", "--message"):
+                    return "", f"{name} needs the commit message text after it; nothing was committed"
+                given.append(value)
+    if len(set(given)) > 1:
+        return "", "--message and -m were both given with different text; pass one; nothing was committed"
+    return (given[0] if given else ""), ""
+
+
 def _looks_like_a_pid(text):
     """True iff `text` is something `_calling_session_pids` will actually use — a positive integer.
 
@@ -11298,7 +11314,10 @@ def main(argv):
         if argv[1] == "start" and "--land" in argv:
             kwargs["land"] = True               # #2161: a `--land` pick resumes from the goal's checkpoint branch
         if argv[1] == "commit":
-            kwargs["message"] = _flag(argv, "--message")
+            kwargs["message"], bad = _commit_message(argv)         # #2340: `-m` is `--message`, never ignored
+            if bad:
+                print(f"work: {bad}", file=sys.stderr)
+                return 2
         if argv[1] == "post-review":
             kwargs["verdict"] = _flag(argv, "--verdict")
             kwargs["reason"] = _flag(argv, "--reason")
@@ -11342,7 +11361,7 @@ def main(argv):
             return 4
         return 0
     print("usage: work.py start|commit|pr|checkpoint|rebase|post-review|merge|finish <sdlc_dir> <goal>\n"
-          "         start [--session-pid <pid>] [--land]   checkpoint   commit --message \"<text>\"   finish [--force]\n"
+          "         start [--session-pid <pid>] [--land]   checkpoint   commit --message|-m \"<text>\"   finish [--force]\n"
           "         post-review --verdict approve|block|unblock --evidence <path> [--reason \"<changes>\"]\n"
           "       work.py record-plan-review <sdlc_dir> <goal> --verdict SOUND|SOUND-WITH-REFINEMENTS|FIX-FIRST "
           "--plan-sha256 <hex> [--reason \"<text>\"]\n"
