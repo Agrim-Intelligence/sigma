@@ -22,9 +22,7 @@ dump whole files or broad search output. Save bulky test or diagnostic output to
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
-The **Research** phase executor — the step between restating a goal and planning it. A goal states an
-intention; this grounds it in the code: what the change will actually touch, what debt already lives
-there, and how much ceremony it earns.
+The **Research** phase executor, between restating a goal and planning it: what the change will touch, what debt lives there, how much ceremony it earns.
 
 ## Executor
 Always Sigma's own. Pure `grep` / `git` / markdown discipline — it degrades
@@ -55,8 +53,7 @@ missed site).
 
 **Write down the exact commands you ran, verbatim, in the dossier.** This is the point of the step:
 coverage is guaranteed by *re-running the query at review time*, not by trusting that today's list was
-complete. Sites that land after research are caught by the re-scan; sites that were never queried are
-caught by nothing.
+complete.
 
 One row per site, each with a disposition:
 - **in-scope** — this goal changes it
@@ -83,16 +80,16 @@ acceptance criterion names the path, `check`'s `intent: yes`, else sprout or wra
 `unknown`, `unreachable` or could not run keeps the default), **defer-with-ticket**
 (out of reach, but tracked — never silent), or **out-of-scope**.
 
+Also name, with locations ([design principles](../sigma-plan/references/design-principles.md)): duplicated knowledge (P10 A) and coincidental duplicates Plan must not merge (P10 B); reach-through coupling and message chains (P6, P8); grab-bag utils, static I/O (P7); weakened subclass contracts (P3); fat interfaces with "not supported" stubs (P4); business classes instantiating infrastructure (P5).
+
 You propose; the user owns the scope call.
 
 ## 4. Constraints and unknowns
 - **Fast-moving surfaces are verified, not recalled.** If the radius touches a dependency that moves
-  faster than training data — a framework's current major version, a provider's live model registry,
-  a recently-rewritten API — check it against the current official source and cite what you checked.
-  An unverified claim is written down as **unverified**, not guessed around.
+  faster than training data (a framework's current major version, a live model registry, a
+  rewritten API), check the current official source and cite it. Write an unverified claim down as **unverified**.
 - **Open questions** — split them: **blocking** (the plan cannot be written until this is settled;
-  cite the real tension) and **non-blocking** (a scope or design call for planning). Don't pad the
-  blocking list; a blocking question cites a specific conflict, not a vague worry.
+  cite the real tension) and **non-blocking** (a scope or design call for planning). A blocking question cites a specific conflict, not a vague worry.
 - **North-star early warning** — **resolve it, never stat it.** `.sdlc/` is gitignored, so inside the
   goal worktree this phase runs in, `.sdlc/context/north-star.md` is missing even on a project that
   has one (#1778). Run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/north_star.py"` and branch
@@ -125,10 +122,7 @@ genuinely wanted, `/sigma-velocity` derives one from real throughput; do not fab
 
 The lane is a *starting* call. If implementation reveals the goal is bigger, escalate it and say so.
 
-**Who reads this.** Both orchestrators route on it after Research — `/sigma-goal` under *Lane routing*,
-`/sigma-loop` in its per-goal step, each resolving it with `discovery.py lane "<goal>"`. So the lane you
-write here decides how much ceremony the remaining phases apply; it is not a label. Plan-Review is the
-one phase that runs in full at every lane.
+**Who reads this.** `/sigma-goal` (*Lane routing*) and `/sigma-loop` route on it after Research, resolving it with `discovery.py lane "<goal>"`; it decides the remaining ceremony; it is not a label. Plan-Review runs in full at every lane.
 
 ## Output
 Write `.sdlc/research/<goal-slug>.md` (create the directory on first use), with repo-relative paths only (#2243):

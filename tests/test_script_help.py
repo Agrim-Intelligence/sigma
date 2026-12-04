@@ -64,7 +64,7 @@ LIBRARY_ONLY = {
     "dag_core", "flake_check", "frontmatter", "gh_api", "gh_quota", "gh_session", "goal_size", "pick_trace", "post_guard", "mutation",
     "scrub", "sources", "state", "tamper_scan", "timing_store", "watch_classify", "witness",
     "bounded_run", "goal_python", "run_receipt", "sealed_tests", "resource_verify", "resource_liveness",
-    "feature_landed",
+    "feature_landed", "epic_host", "evidence_store", "affected_tests",
     "feature_land_merge",
     "feature_land_approval_prune",
     "conflict_state",

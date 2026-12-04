@@ -11,7 +11,7 @@
     "orchestrator": {"ceiling": {"words": 19527, "est_tokens": 32422}},
     "goal-slot": {"ceiling": {"words": 7456, "est_tokens": 12453}},
     "research": {"ceiling": {"words": 1958, "est_tokens": 3012}},
-    "plan": {"ceiling": {"words": 778, "est_tokens": 1260}},
+    "plan": {"ceiling": {"words": 745, "est_tokens": 1250}},
     "plan-review": {"ceiling": {"words": 2255, "est_tokens": 3661}},
     "implement": {"ceiling": {"words": 1897, "est_tokens": 3080}},
     "review-pre-pr": {"ceiling": {"words": 3924, "est_tokens": 6243}},

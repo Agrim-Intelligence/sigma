@@ -222,7 +222,8 @@ def status(sdlc_dir, config, goal):
 def start_refusal(sdlc_dir, goal, phase):
     """Refusal text when `phase_report.py start implement` runs before an approving plan-review verdict is
     on the record (the product claim: plan before code), else None. Only with the gate on and the action log
-    on; any other phase starts freely. Refusing HERE, not only at `done`, lets the maker fix it before any
+    on; any other phase starts freely. #2320: implement is then also refused without the recorded before run
+    (`before_run.py record`). Refusing HERE, not only at `done`, lets the maker fix it before any
     code is written; a live run recorded the verdict seconds after starting implement.
 
     #2116: `phase_report.py start review` is refused, with `verify.enforce` on, while a planned pytest selector has
@@ -236,11 +237,47 @@ def start_refusal(sdlc_dir, goal, phase):
         return None
     if any(r.get("kind") == "verdict" and r.get("phase") == "plan_review"
            and r.get("verdict") in PLAN_REVIEW_APPROVING for r in _rows(sdlc_dir, goal)):
-        return None
+        return _before_run_refusal(sdlc_dir, goal)
     return ("no approving plan-review verdict is recorded for this goal, so implement may not start (plan "
             "before code): run the plan-review, record its verdict with `work.py record-plan-review "
             "<sdlc> <goal> --verdict SOUND|SOUND-WITH-REFINEMENTS --plan-sha256 <brief sha> --agent-id "
             "<reviewer agentId>`, then start implement (plan-review cannot be waived)")
+
+
+def _before_run_refusal(sdlc_dir, goal):
+    """#2320: the refusal text when no usable before run is recorded, else None. A goal whose implement already started
+    is not asked again: the code has changed since, so a new before run is impossible. Any error reading refuses."""
+    before = _load("before_run")
+    try:
+        _load("evidence_store").restore(sdlc_dir, goal)   # a fresh container's records come back from the branch
+        if _implement_started(sdlc_dir, goal):
+            return None
+        why = before.problem(sdlc_dir, goal)
+    except Exception as exc:                  # noqa: BLE001 - an unreadable record is a refusal, never a pass
+        why = f"the before-run record could not be read ({type(exc).__name__}: {exc})"
+    if not why:
+        return None
+    return (f"implement may not start: {why}. Run the affected tests on the unchanged code first, then start "
+            f"implement again: `{before.command(sdlc_dir, goal)}` (the same switch as the other phase gates: "
+            "`gates.phase_record.enabled`)")
+
+
+def _implement_started(sdlc_dir, goal):
+    """Whether an implement start is on record, locally or on the goal branch. The branch is read even when the local
+    log has rows: a fresh container writes `claimed` before the gate runs, so nothing is restored over it."""
+    def started(rows):
+        return any(isinstance(r, dict) and r.get("kind") == "phase" and r.get("phase") == "implement"
+                   and r.get("state") == "start" for r in rows)
+    if started(_rows(sdlc_dir, goal)):
+        return True
+    data = _load("evidence_store").branch_copy(sdlc_dir, goal, "phase-log.jsonl")
+    rows = []
+    for line in (data or b"").decode("utf-8", "replace").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return started(rows)
 
 
 def _red_before_review(sdlc_dir, goal):
@@ -256,8 +293,11 @@ def _red_before_review(sdlc_dir, goal):
         return None
     if not enforced:
         return None
+    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: a fresh container's journal comes back from the branch
     plan = _load("review_context").phase_doc_file(sdlc_dir, goal, "plans")
-    missing = rg.planned_without_red(sdlc_dir, goal, plan)
+    work = _load("work")
+    rec = work._record(sdlc_dir, goal)                 # #2313: existing suites are held to green only
+    missing = rg.planned_without_red(sdlc_dir, goal, plan, new_files=work.goal_added_files(rec) if rec else None)
     if not missing:
         return None
     return ("review may not start: the planned tests have no recorded red (no assertion failure was seen before the "
@@ -273,6 +313,7 @@ def refusal(sdlc_dir, config, goal):
         return ("gates.phase_record is on but action_log.enabled is not true, so the phases cannot be "
                 "verified: set action_log.enabled to true, or switch the gate off with "
                 "gates.phase_record.enabled: false (REFUSED rather than passed unverified)")
+    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: absent local phase record -> the goal branch's copy
     try:
         bad = [r for r in status(sdlc_dir, config, goal)["rows"] if not r[1]]
     except Exception as exc:                  # noqa: BLE001 - an unreadable record is a refusal, never a pass

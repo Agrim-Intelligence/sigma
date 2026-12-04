@@ -13,6 +13,7 @@ __pycache__/
 !.sdlc/design/
 !.sdlc/changelog-fragments/
 !.sdlc/plans/
+!.sdlc/affected/
 .sdlc/plans/reconcile/
 .sdlc/plans/triage/
 .sdlc/plans/scope/
@@ -26,6 +27,7 @@ __pycache__/
 .sdlc/evidence/*
 !.sdlc/evidence/453/
 !.sdlc/evidence/453/goal433-attack.json
+!.sdlc/evidence/goals/
 
 # Python build and virtual-environment trees.
 .venv/

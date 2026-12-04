@@ -16,7 +16,7 @@ block added in a later release (`rulebook`, `upkeep`) does not appear in a repos
 from `skills/sigma-init/templates/config.json.tmpl` in the installed plugin, with every `enabled` left `false`, and
 open one gate at a time. Restart the session after updating, and stop any running watcher so the next trigger starts it
 on the new build (`touch .sdlc/state/watch.stop`). What each release changes by default is listed in the
-[CHANGELOG](../CHANGELOG.md); for 1.0.38 see [what's new in 1.0.38](whats-new-1.0.38.md). The two optional features are
+[CHANGELOG](../CHANGELOG.md); for 1.0.39 see [what's new in 1.0.39](whats-new-1.0.39.md). The two optional features are
 documented in [the Decision Rulebook](decision-rulebook.md) and [Upkeep](upkeep.md).
 
 ## From the pre-launch name
@@ -95,7 +95,7 @@ verify .sdlc <goal>`: it runs the command instead of refusing.
 
 Where every session starts from a fresh clone (a Claude Code cloud environment, say), the operator can approve the
 verify command once for the whole environment instead, in its own settings; see
-[cloud environment setup](cloud-sessions.md#cloud-environment-setup). That covers `loop.py verify` and `loop.py red`
+[cloud environment setup](cloud-sessions.md#cloud-environment-setup). That covers `loop.py verify`, `loop.py red` and the before run (`before_run.py`)
 only, for that repository and that exact command; the per-checkout grant above still covers everything else.
 
 What tells you it is missing:
@@ -108,6 +108,20 @@ What tells you it is missing:
 `/sigma-init`'s explicit `verify_detect.py confirm` and `set` gestures record the same trust for the command you confirm,
 which is why a fresh adoption never meets the refusal. The policy itself (Git-local, default no) is unchanged; see
 [the threat model](threat-model.md#repository-configured-shell-commands).
+
+**Implement start now needs this trust too (#2320).** With `gates.phase_record` and `action_log.enabled` on, a
+repository that declares a verify command but has no trust grant (neither the per-checkout grant nor the operator's
+environment approval) is refused at `phase_report.py start … implement`: the before run cannot be recorded. Grant the
+trust before the next goal, or switch the gate off with `gates.phase_record.enabled: false`. A repository with no
+verify command records `no-verify-command` and is not refused.
+
+**Affected-only verify is now on by default (#2321).** On a goal based on a `feature/` branch, `loop.py verify` and the
+before run now run only the plan's `## Test map` files plus the feature's group when the per-checkout grant exists and
+a command is configured or derivable from a plain pytest `verify.command`; a green run also writes
+`<sdlc>/affected/<unit>/<goal>.txt`, which is committed with the goal. To keep the full command on every goal, set
+`"verify": {"affected": {"enabled": false}}`. The full command still runs when the feature lands. Where only the
+operator's environment approval exists (a cloud session), it still runs in full. The speedup is unmeasured. A before
+run recorded with the full command is compared with the full command.
 
 ## What changes when you switch
 

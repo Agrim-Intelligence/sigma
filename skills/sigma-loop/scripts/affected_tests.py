@@ -1,0 +1,209 @@
+"""Affected-only verify on a feature branch (#2321). On by default; every doubt runs the full suite and says why.
+
+Only `verify.affected.enabled: false` turns it off. A goal whose base is `feature/<unit>` runs
+`verify.affected.command` (holding `{files}`) over a selection instead of the whole `verify.command`; with none
+configured the command is derived from a plain pytest `verify.command` (`derive`), else the full command runs:
+
+  selection = the test files named by the plan's `## Test map`  +  the per-feature group.
+
+The group is `<sdlc>/affected/<unit>/<goal>.txt` in the goal's worktree, one file per goal so concurrent goals never
+conflict on a line; a green affected run writes the goal's own file and `work.py commit` stages it with the rest, so
+new tests join the group when the goal lands on the feature branch. Nothing is written in the root checkout.
+
+FAIL CLOSED: anything this module cannot judge returns `full: True` with a reason. Not a feature base, no plan or
+`## Test map`, a map entry that is UNTESTABLE / runner-form / missing on disk, a change to shared test or build config,
+a command without `{files}`, none configured and none derivable, a trust source other than the git-local grant (the environment approval hashes the
+verify command alone, so it cannot cover this one), or any exception.
+
+LIMITS (stated, not measured). Impact is the plan's declared Test map plus the group, not computed from imports: a
+coupling the plan did not declare is caught at the full landing run, not before. No speedup has been measured on a
+large suite. The evidence this produces carries `scope: "affected"`, which `state.done_refusal` refuses off a
+feature base, and `feature_land` re-runs the whole `verify.command` regardless of this setting.
+"""
+import importlib.util
+import pathlib
+import re
+import shlex
+
+FEATURE_PREFIX = "feature/"
+_SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+#: Paths whose change can alter how every test runs; an edit to one is never judged, it runs everything.
+_SHARED = re.compile(r"(^|/)(conftest\.py|pyproject\.toml|setup\.cfg|setup\.py|pytest\.ini|tox\.ini|noxfile\.py|"
+                     r"requirements[^/]*\.txt|package\.json|package-lock\.json|Pipfile(\.lock)?|poetry\.lock)$")
+
+
+def _reuse():
+    spec = importlib.util.spec_from_file_location("reuse_for_affected", pathlib.Path(__file__).with_name("reuse.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_FLAG = re.compile(r"--?[A-Za-z][A-Za-z0-9_=.,:+/-]*")
+
+
+def derive(command):
+    """-> `<command> {files}` when `command` is `pytest` or `python[3] -m pytest` followed only by self-contained
+    flags, else None. A separate flag value (`-n auto`) reads like a path, so it is not derived either."""
+    if not isinstance(command, str) or "\n" in command or "\r" in command:
+        return None
+    words = command.split()
+    if words[:1] == ["pytest"]:
+        flags = words[1:]
+    elif words[:1] in (["python"], ["python3"]) and words[1:3] == ["-m", "pytest"]:
+        flags = words[3:]
+    else:
+        return None
+    if not all(_FLAG.fullmatch(flag.replace("{workers}", "1")) for flag in flags):
+        return None
+    return command.strip() + " {files}"
+
+
+def settings(config):
+    """-> None when off (`enabled: false`, or `verify` is not an object), else {"command": str} or {"error": str}."""
+    verify = (config or {}).get("verify")
+    if not isinstance(verify, dict):
+        return None
+    block = verify.get("affected", {})
+    if not isinstance(block, dict):
+        return {"error": "verify.affected is not an object"}
+    if block.get("enabled") is False:
+        return None
+    if block.get("enabled", True) is not True:
+        return {"error": "verify.affected.enabled is neither true nor false"}
+    command = block.get("command")
+    if command in (None, ""):
+        command = derive(verify.get("command"))
+        if command is None:
+            return {"error": "no verify.affected.command, and verify.command is not a plain pytest run (flags only)"}
+    if not isinstance(command, str) or "{files}" not in command:
+        return {"error": "verify.affected.command must be a string containing {files}"}
+    return {"command": command}
+
+
+def applies(config, base):
+    """`settings`, but None off a feature base unless `enabled: true` is written: the default says nothing there."""
+    conf = settings(config)
+    if conf is None or unit_of(base) is not None:
+        return conf
+    block = config["verify"].get("affected")
+    return conf if isinstance(block, dict) and block.get("enabled") is True else None
+
+
+def _full(reason):
+    return {"full": True, "files": [], "omitted": 0, "command": None, "reason": reason, "group": 0}
+
+
+def unit_of(base):
+    if not isinstance(base, str) or not base.startswith(FEATURE_PREFIX):
+        return None
+    unit = base[len(FEATURE_PREFIX):]
+    return unit if _SAFE.fullmatch(unit) else ""
+
+
+def _group_dir(root, sdlc_name, unit):
+    return pathlib.Path(root) / sdlc_name / "affected" / unit
+
+
+def record_group(root, sdlc_name, unit, goal, files):
+    """Write this goal's tests into the unit's group (one file per goal, sorted, deduplicated). -> the path."""
+    if not _SAFE.fullmatch(str(unit)) or not _SAFE.fullmatch(str(goal)):
+        raise ValueError("unsafe unit or goal name for the affected group")
+    directory = _group_dir(root, sdlc_name, unit)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (str(goal) + ".txt")
+    path.write_text("".join(f + "\n" for f in sorted(set(files))), encoding="utf-8")
+    return path
+
+
+def _map_files(plan, root, missing_ok=False):
+    """-> (files, None) or (None, reason). One file per `path::name` part; any other form is not judged."""
+    reuse = _reuse()
+    lines = reuse._section_lines(plan, "Test map")
+    if lines is None:
+        return None, "the plan has no ## Test map"
+    bullets = reuse._bullets(lines, reuse._AC_BULLET)
+    if not bullets:
+        return None, "the plan's ## Test map has no criterion bullets"
+    files = set()
+    for _cid, value in bullets:
+        if not value or re.match(r"(?i)(none|untestable)\b", value):
+            return None, "a ## Test map entry is %s, so the impact is not declared" % (value.split(":")[0] or "empty")
+        for part in (p.strip() for p in value.split(",")):
+            if ">" in part or re.match(r"[a-z][a-z0-9_-]*:\s", part):
+                return None, "a ## Test map entry is runner-form (%s), which this selection does not judge" % part[:40]
+            name = part.split("::")[0].strip()
+            if missing_ok and name and not name.startswith(("/", "..")) and not (pathlib.Path(root) / name).exists():
+                continue                  # #2320: before implementation, a planned new test is not there yet
+            if not name or not (pathlib.Path(root) / name).is_file() or name.startswith(("/", "..")):
+                return None, "a ## Test map file is missing on disk (%s)" % (name or "empty")
+            files.add(pathlib.PurePosixPath(name).as_posix())
+    return files, None
+
+
+def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False):
+    """-> None when the feature does not apply (`applies`); else a dict `{full, files, omitted, command, reason, group}`.
+    `changed` is the list of paths the goal changed (None when it could not be read); `trust` the verify trust source."""
+    try:
+        conf = applies(config, base)
+        if conf is None:
+            return None
+        if "error" in conf:
+            return _full(conf["error"])
+        unit = unit_of(base)
+        if unit is None:
+            return _full("the goal's base is not a feature branch")
+        if unit == "":
+            return _full("the feature unit name is not a plain name")
+        if trust != "git-local":
+            return _full("the affected command runs only under the git-local grant (trust: %s)" % (trust or "none"))
+        if plan is None:
+            return _full("the goal has no plan")
+        if changed is None:
+            return _full("the changed paths could not be read")
+        shared = [p for p in changed if _SHARED.search(p)]
+        if shared:
+            return _full("the change touches shared test or build config (%s)" % shared[0])
+        mapped, why = _map_files(plan, root, missing_ok)
+        if mapped is None:
+            return _full(why)
+        group, omitted = set(), 0
+        directory = _group_dir(root, sdlc_name, unit)
+        for member in sorted(directory.glob("*.txt")) if directory.is_dir() else ():
+            for line in member.read_text(encoding="utf-8").splitlines():
+                name = line.strip()
+                if not name or name in mapped or name in group:
+                    continue
+                if name.startswith(("/", "..")) or not (pathlib.Path(root) / name).is_file():
+                    omitted += 1
+                else:
+                    group.add(name)
+        files = sorted(mapped | group)
+        if not files:
+            return _full("nothing in the selection exists yet")
+        return {"full": False, "files": files, "omitted": omitted, "reason": "affected-only",
+                "command": conf["command"].replace("{files}", shlex.join(files)), "group": len(group),
+                "mapped": sorted(mapped)}
+    except Exception as exc:                         # noqa: BLE001 - every doubt is the full suite
+        return _full("the selection failed (%s)" % type(exc).__name__)
+
+
+def changed_paths(root, base_ref, run):
+    """The paths the goal changed against `base_ref` (tracked edits and untracked files), or None when git cannot say.
+    `run(argv, cwd)` -> (returncode, stdout)."""
+    if not base_ref:
+        return None
+    rc1, out1 = run(["git", "diff", "--name-only", base_ref], root)
+    rc2, out2 = run(["git", "ls-files", "--others", "--exclude-standard"], root)
+    if rc1 != 0 or rc2 != 0:
+        return None
+    return sorted({line.strip() for line in (out1 + "\n" + out2).splitlines() if line.strip()})
+
+
+def describe(selection, seconds):
+    """The one line verify prints: what was selected, what was left out, why, and the time."""
+    if selection["full"]:
+        return "affected-tests: full suite (%s); %.1fs" % (selection["reason"], seconds)
+    return ("affected-tests: affected-only, selected %d file(s) (%d from the feature group), left out %d "
+            "group file(s) missing on disk; %.1fs. Not a full green." % (
+                len(selection["files"]), selection["group"], selection["omitted"], seconds))

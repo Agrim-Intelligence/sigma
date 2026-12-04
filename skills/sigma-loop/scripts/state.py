@@ -1806,6 +1806,11 @@ def done_refusal(sdlc_dir, goal, base=None):
         if refused:
             return refused if refused.startswith("last verify FAILED") else (
                 f"last verify FAILED (exit {data.get('exit')}); {refused}")
+    # #2321: an affected-only green proves only the selected tests. It is accepted for a goal whose base is a
+    # `feature/` branch and never presented as a full green anywhere else (an unknown base is "anywhere else").
+    if data.get("scope") == "affected" and not str(base or "").startswith("feature/"):
+        return ("verify evidence is affected-only (scope: affected), which is not a full green; "
+                "re-run verify for the full suite")
     # Sub-second float compare (F11/#341): `at` and `run_started_at` used to be floored to whole
     # seconds by `int(time.time())` on both sides, so a verify at T-0.4s from a PRIOR run and a run
     # starting at T+0.3s both rounded to the same integer second — the floor made a stale green

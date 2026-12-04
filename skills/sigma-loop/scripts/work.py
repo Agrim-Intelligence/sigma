@@ -4209,6 +4209,12 @@ def commit(sdlc_dir, config, goal, run=None, message=""):
                or _acceptance_issue_refusal(sdlc_dir, config, rec, goal, "(nothing committed)", closed=False))
     if refusal:                                                 # #2222: unconditional, before anything is staged
         return refusal
+    try:                                                        # #2294: evidence rides the goal branch, not the container
+        evidence_note, refusal = _load("evidence_store").persist(sdlc_dir, goal, path)
+    except Exception as exc:                                    # noqa: BLE001 - best effort, except the shadow refusal
+        evidence_note, refusal = f"evidence not copied: {exc}", ""
+    if refusal:
+        return f"REFUSED: {refusal} (nothing committed)"
     try:                                                        # #2243: no absolute local path in a committed artifact
         scrub_note, refusal = _load("artifact_paths").scrub_goal(sdlc_dir, path, goal)
     except Exception as exc:                                    # noqa: BLE001 - fail closed: a leak must not ship unchecked
@@ -4247,7 +4253,8 @@ def commit(sdlc_dir, config, goal, run=None, message=""):
             raise
         return f"PARK: {plain} {commit_signing.PARK_TAIL}"
     _emit_risk_gates(sdlc_dir, config, goal, categories)
-    return f"committed on {rec['branch']}" + (f"; {scrub_note}" if scrub_note else "")
+    return f"committed on {rec['branch']}" + (f"; {scrub_note}" if scrub_note else "") \
+        + (f"; {evidence_note}" if evidence_note else "")
 
 
 #: `git check-ignore -v` prints `<source>:<line>:<pattern>\t<path>`. Under `--non-matching` a path
@@ -4505,6 +4512,25 @@ def _declared_no_tests(sdlc_dir, rec, goal, run, remote, base):
     return reason, (code or ([] if rg.docs_only(changed) else ["(no changed files)"]))
 
 
+def goal_added_files(rec, run=None):
+    """#2313: the set of files THIS GOAL added -- committed since the merge base with `remote/base`, plus staged and
+    untracked ones (the red is recorded before the tests are committed) -- or None when it cannot be read, which
+    every caller treats as "all planned tests owe a red" (fail closed). Existing test files are never in it."""
+    run = run or _run
+    try:
+        wt, remote, base = rec["worktree"], rec.get("remote"), rec.get("base")
+        if not remote or not base:
+            return None
+        found = set()
+        for argv in (["git", "diff", "--name-only", "--diff-filter=A", "--no-renames", f"{remote}/{base}...HEAD"],
+                     ["git", "diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames"],
+                     ["git", "ls-files", "--others", "--exclude-standard"]):
+            found.update(l.strip() for l in (run(wt, argv) or "").splitlines() if l.strip())
+        return found
+    except Exception:                       # noqa: BLE001 - unreadable diff -> strict
+        return None
+
+
 def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=None, base=None):
     """#267: gate only proof/exemption, leaving #258 and acceptance checks independent."""
     if no_tests is not None and (not isinstance(no_tests, str) or not no_tests.strip()):
@@ -4528,7 +4554,8 @@ def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=
             else:
                 refused = _load("red_green").refusal(sdlc_dir, goal, rec["worktree"],
                                                       branch or main, evidence.get("test_first"),
-                                                      state.test_runners(config))
+                                                      state.test_runners(config),
+                                                      new_files=goal_added_files(rec, run))
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             refused = "planned test proof is unavailable: " + str(exc)
     if refused:
