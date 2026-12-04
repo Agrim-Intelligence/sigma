@@ -124,7 +124,7 @@ def ready(tmp_path, **kw):
 def test_implement_start_is_refused_without_the_record_and_prints_the_command(tmp_path):
     r = start(ready(tmp_path))
     assert r.returncode == 2, r.stderr
-    assert 'before_run.py" record .sdlc ' + GOAL in r.stderr
+    assert 'before_run.py record .sdlc ' + GOAL in r.stderr      # #2338: absolute path, runnable as printed
 
 
 def test_a_red_verify_on_unchanged_code_is_a_recorded_baseline(tmp_path):

@@ -461,6 +461,17 @@ def trust_conflict(sdlc_dir, config, verify_command, remedy=None):
         return None
 
 
+def _draft_hint(sdlc_dir, goal):
+    """The exact next command when the issue's own list cannot be recorded (#2339). It names a draft FILE the operator
+    writes: no criterion is made up here, and a recorded draft is stored `drafted: true` (and posted to the issue)."""
+    me = shlex.quote(str(pathlib.Path(__file__).resolve()))
+    return ('write the 3–7 criteria you intend, under a `## Done when` heading, one `- [ ]` line each, in a file '
+            '(for example draft.md), then run `python3 %s record %s %s --draft draft.md`; the record is then marked '
+            'drafted. Or edit the issue body to hold 3–7 `- [ ]` lines under `## Done when` and run '
+            '`python3 %s record %s %s`' % (me, shlex.quote(str(sdlc_dir)), shlex.quote(str(goal)),
+                                           me, shlex.quote(str(sdlc_dir)), shlex.quote(str(goal))))
+
+
 def record(sdlc_dir, goal, config=None, source=None, draft=None, verify_command=None):
     file = path(sdlc_dir, goal)
     if file.exists():
@@ -480,12 +491,12 @@ def record(sdlc_dir, goal, config=None, source=None, draft=None, verify_command=
         items = criteria(body)
     except ValueError as exc:
         if draft is None:           # #1811: an invalid body list is the thing to fix, or a draft replaces it
-            raise ValueError('%s; edit the issue body, or pass --draft with 3–7 criteria' % exc)
+            raise ValueError('%s. Next: %s' % (exc, _draft_hint(sdlc_dir, goal)))
         items = None
     drafted = items is None
     if drafted:
         if draft is None:
-            raise ValueError('no Done when section; draft 3–7 criteria in a file and pass --draft')
+            raise ValueError('no Done when section. Next: %s' % _draft_hint(sdlc_dir, goal))
         items = criteria(_text(draft))
         if items is None:
             raise ValueError('draft requires a Done when section')
