@@ -133,8 +133,8 @@
       "id": "learned-cost",
       "clause": "learned cost is the measured footprint",
       "file": "skills/sigma-loop/scripts/resource_verify.py",
-      "old": "total += got[0] if got else 0",
-      "new": "total += 0",
+      "old": "feet.append(got[0] if got else 0)",
+      "new": "feet.append(0)",
       "test": "tests/test_resource_verify_1601.py::test_learned_cost_is_peak_tree_footprint_over_workers_within_20_percent"
     }
   ]

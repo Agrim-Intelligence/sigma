@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **A verify that ignores the worker grant no longer poisons the cost ring or holds later verifies forever (#2297)**: the verify meter now records how many sizeable processes ran at once, so a script that starts more workers than were granted is recorded per worker rather than as one worker, and the run prints and logs `WORKER-GRANT-IGNORED` naming the command; a verify held longer than `hold_alert_minutes` (default 10) on a learned cost the machine can never satisfy (cost plus reserve above the share cap) falls back once to the cold estimate, whose run then teaches the ring; the whole-run cap on workers now allows twice the worker count of each recorded run, so a machine that learned from one-worker runs grows back to parallel (a ring written before this change keeps the old cap); `resource_lease.py reset --kind verify` drops the verify rings; the `RESOURCE-HOLD` reason now names the reserve; `/sigma-doctor` flags a verify command that neither carries `{workers}` nor names `SIGMA_VERIFY_WORKERS` (itself or in the script it runs). Measured on a faked 16 GiB machine only; the real 8 GB laptop is unmeasured. The 20% default reserve is unchanged: lowering it needs a measurement, so it is left to a follow-up. Nothing is paused or signalled that the guard did not start.
+
 ## 1.0.38 — 2026-11-28 — reuse, test design and security decided before the plan is fixed
 
 Research now records what the goal can reuse, how it will be tested and what its risk is, and Plan must cite those decisions; goals already in flight are warned and pass.
