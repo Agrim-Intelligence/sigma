@@ -39,6 +39,7 @@ into the conversation.
 5. **Present the design** in sections scaled to complexity; get approval, revising until approved.
 6. **Restate the outcome as one concrete, checkable goal** (a `done_when` a reviewer could verify) —
    the artifact the rest of the SDLC runs on.
+   **Design principles** ([canon](../sigma-plan/references/design-principles.md)): when the goal adds or changes a business rule, record its owner and its one home (P10 A); when it names variants (a second provider, EHR or specialty), record them as real variants, so Plan can justify or reject an extension point (P2, P10 YAGNI).
 
 ## Hand off
 The terminal step is **`sigma-research`** (blast radius), then `sigma-plan`; Plan directly only under Research's
