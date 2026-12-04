@@ -8,6 +8,8 @@ no judge -> close mode refuses to close.
 import importlib.util
 import pathlib
 
+import pytest
+
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "skills" / "sigma-loop" / "scripts"
 
 
@@ -25,6 +27,7 @@ class FakeHost:
         self.children = children or {}           # epic -> [child numbers]
         self.cmts = comments or {}               # n -> [bodies]
         self.judge_fn = judge
+        self.now_state = {}
         self.closed, self.followups, self.posted, self.recorded, self.judged = [], [], [], [], []
 
     def list_epics(self):
@@ -45,6 +48,12 @@ class FakeHost:
 
     def close(self, n, reason):
         self.closed.append((n, reason))
+        self.now_state[n] = {"state": "closed", "state_reason": reason}
+
+    def read_epic(self, n):
+        e = next(e for e in self.epics if e["number"] == n)
+        return {"state": "open", "state_reason": None, "body": e.get("body"), "labels": e.get("labels"),
+                **self.now_state.get(n, {})}
 
     def file_followup(self, epic, gap):
         self.followups.append((epic, gap["key"]))
@@ -379,3 +388,79 @@ def test_a_host_that_cannot_file_flags_without_filing():
     _sweep(h)
     _sweep(h)
     assert h.followups == [] and len(h.posted) == 1
+
+
+def _during_review(change, gaps=False, mode="close"):
+    """The world changes while the reviewer runs."""
+    verdict = {"met": False, "gaps": [{"ref": 11, "item": "a"}]} if gaps else {"met": True, "gaps": []}
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed()}, {1: [10]})
+
+    def judge(p):
+        change(h)
+        return verdict
+    h.judge_fn = judge
+    return h, _sweep(h, mode=mode)
+
+
+def _set(**kw):
+    return lambda h: h.now_state.update({1: kw})
+
+
+def _new_child(h):
+    h.issues[12] = {"state": "open", "state_reason": None, "labels": [], "parent": 1}
+    h.children[1].append(12)
+
+
+def _read_error(h):
+    def boom(n):
+        raise RuntimeError("api down")
+    h.read_epic = boom
+
+
+CHANGES = {
+    "not_planned": _set(state="closed", state_reason="not_planned"),
+    "reopened": _set(state_reason="reopened"),
+    "keep_open_label": _set(labels=["epic", "sigma:keep-open"]),
+    "keep_open_body": _set(body="<!-- sigma:keep-open -->"),
+    "body_edited": _set(body="Done when: also the docs."),
+    "keep_open_comment": lambda h: h.cmts.update({1: ["<!-- sigma:keep-open -->"]}),
+    "open_child": _new_child,
+    "child_reopened": lambda h: h.issues[10].update(state="open", state_reason="reopened"),
+    "read_error": _read_error,
+}
+
+
+@pytest.mark.parametrize("name", sorted(CHANGES))
+@pytest.mark.parametrize("gaps,mode", [(False, "close"), (True, "close"), (False, "flag"), (True, "flag")])
+def test_a_change_during_the_review_stops_every_write(name, gaps, mode):
+    h, r = _during_review(CHANGES[name], gaps=gaps, mode=mode)
+    assert (h.closed, h.posted, h.followups, h.recorded) == ([], [], [], [])
+    assert r["skipped"].get(1) == "changed" or 1 in r["errors"]
+
+
+def test_a_change_after_a_filing_stops_the_comment_and_after_a_close_the_close_comment():
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed()}, {1: [10]},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": 11, "item": "a"}, {"ref": 12, "item": "b"}]})
+    h.file_followup = lambda n, g: (h.followups.append((n, g["key"])), _set(state="closed")(h))
+    _sweep(h)
+    assert len(h.followups) == 1 and h.posted == []
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=_met)
+    h.close = lambda n, reason: (h.closed.append(n), _set(state="open", state_reason="reopened")(h))
+    _sweep(h)
+    assert h.closed == [1] and h.posted == []
+
+
+def test_the_follow_ups_this_run_filed_are_not_a_change():
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": 11, "item": "a"}, {"ref": 12, "item": "b"}]})
+    h.filed_children = set()
+
+    def file(n, g):
+        number = 500 + len(h.followups)
+        h.followups.append((n, g["key"]))
+        h.issues[number] = {"state": "open", "state_reason": None, "labels": [], "parent": 1}
+        h.children[1].append(number)
+        h.filed_children.add(number)
+    h.file_followup = file
+    _sweep(h)
+    assert len(h.followups) == 2 and len(h.posted) == 1

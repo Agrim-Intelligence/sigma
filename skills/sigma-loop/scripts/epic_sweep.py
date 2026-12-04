@@ -22,6 +22,9 @@ A judge that is absent or returns nothing means the done-when was NOT checked: n
 Fail closed: a read error leaves that epic untouched; without a verdict nothing is filed or closed; while any named
 issue is missing nothing is filed.
 
+Before every close, comment and filing the epic (`host.read_epic`), its comments and sub-issues are read again; any
+change or read error means no further write for it.
+
 Writes (only with `apply`): `close` mode closes a met epic as `completed` with a comment naming the children, and for
 each gap with no tracked home files one follow-up parented to the epic. `flag` mode posts the comment only. A gap
 comment carries `sigma:epic-gaps keys=...`; a later sweep with the same keys posts nothing, a changed set posts once
@@ -158,6 +161,8 @@ def sweep(host, config, apply=False):
     for epic in host.list_epics():
         try:
             _one(host, epic, m, wanted, apply, out)
+        except _Changed:
+            out["skipped"][epic.get("number")] = "changed"
         except Exception as exc:                          # noqa: BLE001 - one epic's failure never stops the rest
             out["errors"][epic.get("number")] = "%s: %s" % (type(exc).__name__, exc)
     return out
@@ -166,6 +171,31 @@ def sweep(host, config, apply=False):
 def _inert(text):
     """Reviewer text goes into a comment: it must not forge a marker or notify anybody."""
     return " ".join(text.split()).replace("<!--", "<! --").replace("@", "@\u200b")
+
+
+class _Changed(Exception):
+    """The epic is no longer what was judged: write nothing more for it."""
+
+
+def _states(kids):
+    return {k["number"]: ((k.get("state") or "").lower(), k.get("state_reason")) for k in kids}
+
+
+def _unchanged(host, n, body, kids, closed=False):
+    """Re-read just before a write: a review takes minutes and people keep working. Any difference raises
+    `_Changed`; a read error propagates. `closed`: after our own close, it must still be closed as completed."""
+    now = host.read_epic(n)
+    state, reason = str(now.get("state") or "").lower(), str(now.get("state_reason") or "").lower()
+    ok = (state, reason) == ("closed", "completed") if closed else (state == "open" and reason != "reopened")
+    ok = ok and (now.get("body") or "") == body and KEEP_OPEN_MARKER not in _names(now.get("labels"))
+    ok = ok and not any(_KEEP_RE.search(c or "") for c in [body, *host.comments(n)])
+    if ok:
+        before, after = _states(kids), _states(host.sub_issues(n))
+        ours = set(getattr(host, "filed_children", ()))        # follow-ups this run parented to the epic
+        ok = set(after) <= set(before) | ours             # no child we do not know
+        ok = ok and all(after.get(k) == v for k, v in before.items())
+    if not ok:
+        raise _Changed()
 
 
 def _one(host, epic, m, wanted, apply, out):
@@ -252,6 +282,7 @@ def _one(host, epic, m, wanted, apply, out):
                 return
             filed = set(filed)
             for g in owed:                                # follow-ups BEFORE the marker: a failure retries next sweep
+                _unchanged(host, n, body, kids)
                 try:
                     new = host.file_followup(n, g)
                 except Exception as exc:                  # noqa: BLE001
@@ -261,6 +292,7 @@ def _one(host, epic, m, wanted, apply, out):
                 if new is not False:                      # False: it already existed
                     out["followups"].append((n, g["key"]))
             if keys != seen or filed != _last_marker(comments)[1]:
+                _unchanged(host, n, body, kids)
                 host.comment(n, _gap_comment(gaps, filed))
                 host.record(n, "epic sweep flagged #%d: %s" % (n, "; ".join(sorted(keys))))
             out["flagged"].append(n)
@@ -268,13 +300,16 @@ def _one(host, epic, m, wanted, apply, out):
         if m == "close":
             out["would_close"].append(n)
             if apply:
+                _unchanged(host, n, body, kids)
                 host.close(n, "completed")                # close first: a failed comment must not re-post forever
                 out["closed"].append(n)
                 host.record(n, "epic sweep closed #%d" % n)
+                _unchanged(host, n, body, kids, closed=True)
                 host.comment(n, _met_comment(children, False))
         elif MET_MARKER not in "\n".join(comments):
             out["would_close"].append(n)
             if apply:
+                _unchanged(host, n, body, kids)
                 host.comment(n, _met_comment(children, True))
                 host.record(n, "epic sweep flagged #%d as ready to close" % n)
                 out["flagged"].append(n)

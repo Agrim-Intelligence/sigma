@@ -1411,8 +1411,8 @@ def _auto_unpark_sweep(sdlc_dir, config, run=None, session_pid=None):
 
 
 def _epic_sweep_tick(sdlc_dir, source, config):
-    """#2274: the throttled epic sweep (`epic_host.tick`: `epics.auto_close`, default flag; its own interval, quota
-    deferral, lock and judge cap). GitHub sources only. FAIL-OPEN like `_auto_unpark_sweep`."""
+    """#2274: the throttled epic sweep (`epic_host.tick`: `epics.auto_close`, default off; its own interval, quota
+    deferral, lock and time budget; starts no reviewer). GitHub sources only. FAIL-OPEN like `_auto_unpark_sweep`."""
     try:
         if not isinstance(source, sources.GitHubSource):
             return

@@ -128,6 +128,7 @@ class GitHubHost:
         self.run = run or source._run
         self.repo_arg = source.repo or None
         self._full, self._me, self._child_bodies, self._rows = None, None, {}, {}
+        self.filed_children = set()
 
     # ------------------------------------------------------------ reads
 
@@ -179,6 +180,11 @@ class GitHubHost:
         self._child_bodies[n] = [r for r in rows if "sigma:epic-followup" in str(r.get("body") or "")]
         return [{"number": r["number"], "title": r.get("title") or "", "state": r.get("state"),
                  "state_reason": r.get("state_reason"), "labels": r.get("labels") or []} for r in rows]
+
+    def read_epic(self, n):
+        got = self.gh_api.view_issue(self.run, n, self.repo_arg, comments="none")
+        return {"state": got.get("state"), "state_reason": got.get("state_reason"), "body": got.get("body") or "",
+                "labels": got.get("labels") or []}
 
     def read(self, ref):
         try:
@@ -243,6 +249,7 @@ class GitHubHost:
         if not have.get("linked"):
             self.gh_api.add_sub_issue(self.run, epic, have["issue"], self.repo_arg)
             have["linked"] = True
+            self.filed_children.add(have["issue"])
             self._save(state)
         return created
 

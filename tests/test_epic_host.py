@@ -53,6 +53,8 @@ class Gh:
                 self._err(status)
         if method != "GET":
             self.writes.append((method, ep, [a for a in args[2:] if "=" in a]))
+            if method == "PATCH" and "state=closed" in args:
+                self.issues[int(ep.rsplit("/", 1)[1])].update(state="closed", state_reason="completed")
             return "{}"
         if "/issues" not in ep:
             return json.dumps({"full_name": REPO})
@@ -498,3 +500,28 @@ def test_an_epic_that_failed_is_not_marked_done(tmp_path):
     r = _tick(eh, d, config, source)
     state = json.loads((d / eh.STATE_REL).read_text())
     assert r["incomplete"] and state["done"] == [1] and "last_run" not in state
+
+
+def test_the_real_host_re_reads_the_epic_before_closing(tmp_path):
+    gh = _board()
+
+    def review(brief, nonce):
+        gh.issues[1].update(state="closed", state_reason="not_planned")
+        return _met(brief, nonce)
+    r, _, _, _ = _run(tmp_path, gh, review=review)
+    assert gh.writes == [] and r["skipped"] == {1: "changed"}
+
+
+def test_the_real_host_counts_its_own_filed_follow_up_as_no_change(tmp_path):
+    gh = _board(extra=[_issue(501, "open", None)])
+
+    def run(args):
+        out = gh(args)
+        if "POST" in args and args[1].endswith("issues/1/sub_issues"):
+            gh.subs[1] = [10, 501]
+        return out
+    eh, es = _mod("epic_host"), _mod("epic_sweep")
+    d, config, source = _setup(tmp_path, gh)
+    source._run = run
+    r = es.sweep(eh.GitHubHost(d, config, source, review=_unmet, apply=True), config, apply=True)
+    assert r["flagged"] == [1] and [e for _, e, _ in gh.writes][-1] == "repos/o/r/issues/1/comments"

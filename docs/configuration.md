@@ -246,6 +246,9 @@ python3 skills/sigma-loop/scripts/epic_sweep.py sweep .sdlc --verdict-file answe
 python3 skills/sigma-loop/scripts/epic_sweep.py sweep .sdlc --verdict-file answer.txt --apply
 ```
 
+`--verdict-file` answers are not stored, so the periodic run never acts on them. Before every write the epic and its
+sub-issues are read again, and any change skips it.
+
 `sweep` writes nothing without `--apply`. Close and flag actions are ledger `note` entries when the ledger is on.
 State is `.sdlc/state/epic-sweep.json`; if it is unreadable nothing is filed or closed, and deleting it recovers.
 
