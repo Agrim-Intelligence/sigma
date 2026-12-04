@@ -502,7 +502,7 @@
   {
    "compatible": true,
    "pattern": ".sdlc/state",
-   "reason": "Directory creation only; the files inside carry their own entries. Vetted #1152 (refs #1142): sync.py::_reroot_guarded takes the existing knowledge flock (the already vetted _knowledge_lock file) and sync.py::bootstrap makes directories and aside copies only under .sdlc/state/orphaned/<stamp>/, a subtree the predecessor does not write; neither writes a file the predecessor writes in .sdlc/state. Vetted #1229: drift_shadow.py::_save and ::shadow_for_park write only .sdlc/state/drift-shadow.json, a file the predecessor never writes (shadow-mode drift verdicts of this product). Vetted #1243: decision_import.py::classify_model and ::_cache_save write only .sdlc/state/decision-import-classes.json (the import classification cache), a file the predecessor never writes. Vetted #1410: reconcile_tick.py::_blocker_rank_repair and ::_write_repair_state write only .sdlc/state/blocker-repair.meta.json (the blocker-rank repair record), a file the predecessor never writes. Vetted #1612: dag_refresh.py::_write_meta and ::refresh_if_due write only .sdlc/state/dag-refresh.meta.json (the dependency map refresh record), a file the predecessor never writes. Vetted #1584: chain.py::plan writes only .sdlc/state/chains/c<N>.json (the local chain plan record, issue numbers and labels only), a file the predecessor never writes. Vetted (dag release): dag_insert.py::insert and dag_pick.py::_append and log_compare write their own dag files (store and compare log) under the state directory; paths the predecessor never writes. Vetted #1989: dag_insert.py::remove takes a wrong edge out of the stored map (the same dag store file dag_insert.py::insert writes); a file the predecessor never writes. Vetted #1987: dag_titles.py::run writes only .sdlc/state/dag-titles.json (issue numbers and capped titles of map nodes), one atomic replace after the whole listing succeeded; a file the predecessor never writes. Vetted #2081: sync.py::_ledger_lock (and ::_with_ledger_lock, which calls it) opens only .sdlc/state/ledger-sync.lock, the ledger worktree's publish lock (one kernel flock file, never deleted, holding one pid/verb/time line), a file the predecessor never writes. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets. Vetted #2267: release_dependents.py::write_state writes only .sdlc/state/release-dependents.last.json through auto_unpark._write_json_atomic, a file the predecessor never writes. Vetted #2267: setup_wizard.py::_wizard_status is the body the already vetted wizard_status now wraps (#2152); its only write is the already vetted _write_cache.",
+   "reason": "Directory creation only; the files inside carry their own entries. Vetted #1152 (refs #1142): sync.py::_reroot_guarded takes the existing knowledge flock (the already vetted _knowledge_lock file) and sync.py::bootstrap makes directories and aside copies only under .sdlc/state/orphaned/<stamp>/, a subtree the predecessor does not write; neither writes a file the predecessor writes in .sdlc/state. Vetted #1229: drift_shadow.py::_save and ::shadow_for_park write only .sdlc/state/drift-shadow.json, a file the predecessor never writes (shadow-mode drift verdicts of this product). Vetted #1243: decision_import.py::classify_model and ::_cache_save write only .sdlc/state/decision-import-classes.json (the import classification cache), a file the predecessor never writes. Vetted #1410: reconcile_tick.py::_blocker_rank_repair and ::_write_repair_state write only .sdlc/state/blocker-repair.meta.json (the blocker-rank repair record), a file the predecessor never writes. Vetted #1612: dag_refresh.py::_write_meta and ::refresh_if_due write only .sdlc/state/dag-refresh.meta.json (the dependency map refresh record), a file the predecessor never writes. Vetted #1584: chain.py::plan writes only .sdlc/state/chains/c<N>.json (the local chain plan record, issue numbers and labels only), a file the predecessor never writes. Vetted (dag release): dag_insert.py::insert and dag_pick.py::_append and log_compare write their own dag files (store and compare log) under the state directory; paths the predecessor never writes. Vetted #1989: dag_insert.py::remove takes a wrong edge out of the stored map (the same dag store file dag_insert.py::insert writes); a file the predecessor never writes. Vetted #1987: dag_titles.py::run writes only .sdlc/state/dag-titles.json (issue numbers and capped titles of map nodes), one atomic replace after the whole listing succeeded; a file the predecessor never writes. Vetted #2081: sync.py::_ledger_lock (and ::_with_ledger_lock, which calls it) opens only .sdlc/state/ledger-sync.lock, the ledger worktree's publish lock (one kernel flock file, never deleted, holding one pid/verb/time line), a file the predecessor never writes. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets. Vetted #2267: release_dependents.py::write_state writes only .sdlc/state/release-dependents.last.json through auto_unpark._write_json_atomic, a file the predecessor never writes. Vetted #2267: setup_wizard.py::_wizard_status is the body the already vetted wizard_status now wraps (#2152); its only write is the already vetted _write_cache. Vetted #2274: epic_host.py::_save, ::lock and ::tick write only .sdlc/state/epic-sweep.json and .sdlc/state/epic-sweep.lock, files the predecessor never writes. The periodic tick does nothing unless epics.auto_close is flag or close (default off).",
    "verdict": "directory",
    "vetted_writers": [
     "skills/sigma-init/scripts/init_flow.py::main",
@@ -605,7 +605,10 @@
     "skills/sigma-loop/scripts/sync.py::_mark_self_created",
     "skills/sigma-loop/scripts/loop.py::_record_awaiting_merge",
     "skills/sigma-loop/scripts/release_dependents.py::write_state",
-    "skills/sigma-init/scripts/setup_wizard.py::_wizard_status"
+    "skills/sigma-init/scripts/setup_wizard.py::_wizard_status",
+    "skills/sigma-loop/scripts/epic_host.py::_save",
+    "skills/sigma-loop/scripts/epic_host.py::lock",
+    "skills/sigma-loop/scripts/epic_host.py::tick"
    ]
   },
   {
@@ -859,7 +862,7 @@
   {
    "compatible": true,
    "pattern": ".sdlc/state/log",
-   "reason": "Directory creation only; the files inside carry their own entries. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets.",
+   "reason": "Directory creation only; the files inside carry their own entries. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets. Vetted #2294: evidence_store.py::restore (through ::_restore) writes a goal's state/log/<goal>.jsonl from the copy committed on the goal branch, after checking its manifest digest, and only when the local file is absent or empty. It runs from the red-record, review-start and phase-record gates; no config key turns it off. The emptiness check and the write are not one atomic step, so a row appended between them would be lost.",
    "verdict": "directory",
    "vetted_writers": [
     "skills/sigma-loop/scripts/actionlog.py::append",
@@ -871,13 +874,15 @@
     "skills/sigma-loop/scripts/phase_gate.py::record_verdict",
     "skills/sigma-loop/scripts/phase_gate.py::waive",
     "skills/sigma-loop/scripts/loop.py::_main_body",
-    "skills/sigma-loop/scripts/loop.py::_record_awaiting_merge"
+    "skills/sigma-loop/scripts/loop.py::_record_awaiting_merge",
+    "skills/sigma-loop/scripts/evidence_store.py::_restore",
+    "skills/sigma-loop/scripts/evidence_store.py::restore"
    ]
   },
   {
    "compatible": true,
    "pattern": ".sdlc/state/log/*.jsonl",
-   "reason": "Same schema; one side writes extra keys the other lacks (sample, one fixed command list). Whether the other side keeps an unknown key on rewrite is not probed for this path. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets.",
+   "reason": "Same schema; one side writes extra keys the other lacks (sample, one fixed command list). Whether the other side keeps an unknown key on rewrite is not probed for this path. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets. Vetted #2294: evidence_store.py::restore (through ::_restore) writes a goal's state/log/<goal>.jsonl from the copy committed on the goal branch, after checking its manifest digest, and only when the local file is absent or empty. It runs from the red-record, review-start and phase-record gates; no config key turns it off. The emptiness check and the write are not one atomic step, so a row appended between them would be lost.",
    "verdict": "additive",
    "vetted_writers": [
     "skills/sigma-loop/scripts/actionlog.py::append",
@@ -889,7 +894,9 @@
     "skills/sigma-loop/scripts/phase_gate.py::record_verdict",
     "skills/sigma-loop/scripts/phase_gate.py::waive",
     "skills/sigma-loop/scripts/loop.py::_main_body",
-    "skills/sigma-loop/scripts/loop.py::_record_awaiting_merge"
+    "skills/sigma-loop/scripts/loop.py::_record_awaiting_merge",
+    "skills/sigma-loop/scripts/evidence_store.py::_restore",
+    "skills/sigma-loop/scripts/evidence_store.py::restore"
    ]
   },
   {
