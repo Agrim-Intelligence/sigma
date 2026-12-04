@@ -148,7 +148,7 @@ Then repeat until the helper says stop:
    is what drives `--queue actionable`.** Every flag, and how a kit
    finding is routed off this board: `references/filing.md`.
 
-   As you complete each phase, **record it** so the issue timeline is the audit trail:
+   **Record each phase** (timeline audit):
    `python3 "${CLAUDE_SKILL_DIR}/scripts/loop.py" note .sdlc "$goal" -` (text on stdin, quoted heredoc; #713).
    Mark each phase boundary before dispatch and after return:
 
@@ -157,6 +157,8 @@ Then repeat until the helper says stop:
    python3 "${CLAUDE_SKILL_DIR}/scripts/phase_report.py" end .sdlc "$goal" <phase> --agent-id <agentId> --pid "$PPID"
    # <phase>: goal|research|plan|plan_review|implement|review|retro
    ```
+
+   First, `before_run.py record`.
 
    For Claude dispatch, append `--requested-model <Task model>` to `start` (e.g. `sonnet`);
    its existing observed-tier check still runs. For Codex dispatch, append

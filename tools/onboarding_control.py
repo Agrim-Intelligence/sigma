@@ -1051,6 +1051,7 @@ def _drive_local_goal(run, loop, repo, env, goal, pid):
         capture += ["--verify-command", "test -s " + WORK_FILE]
     run.step(f"record acceptance {name}", capture, repo, env)
     _scripted_phases(run, loop, repo, env, goal, pid, "before")
+    run.step(f"before run {name}", [py, loop / "before_run.py", "record", ".sdlc", goal], repo, env)   # #2320
     run.step(f"phase_report start {name}", [py, loop / "phase_report.py", "start", ".sdlc", goal,
                                             "implement", "--model", "haiku", "--pid", pid], repo, env)
     if is_file:
@@ -1157,6 +1158,7 @@ def run_github(sigma, readme_text, root, qs=None, variant="confirm"):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(acceptance, target)
         _scripted_phases(run, loop, repo, env, goal, pid, "before")
+        run.step("before run", [py, loop / "before_run.py", "record", ".sdlc", goal], repo, env)   # #2320
         run.step("phase_report start", [py, loop / "phase_report.py", "start", ".sdlc", goal, "implement",
                                         "--model", "haiku", "--pid", pid], repo, env)
         (repo / ".sdlc" / "work" / goal / WORK_FILE).write_text("hi\n", encoding="utf-8")
@@ -1416,6 +1418,7 @@ def run_github_process(sigma, readme_text, root, qs=None):
         # test-first leg: the test exists, hello.txt does not -> RED; then the work -> GREEN
         (wt / "tests").mkdir(exist_ok=True)
         (wt / PROCESS_TEST).write_text(PROCESS_TEST_SRC, encoding="utf-8")
+        script("before_run", "record", ".sdlc", goal, step="before run")      # #2320: only a new test file yet
         implement_end = phase("implement", "onb-implement")
         red = script("loop", "verify", ".sdlc", goal, step="loop verify (red)", ok_rc=None)
         obs["verify_red_rc"] = red.returncode

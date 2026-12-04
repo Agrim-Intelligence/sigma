@@ -147,6 +147,31 @@ def select(config, plan, root, sdlc_name, base, changed, trust):
         return _full("the selection failed (%s)" % type(exc).__name__)
 
 
+def planned_files(plan_text, root, sdlc_name, base):
+    """#2320: every test FILE the plan names (`## Tests` bullets, `## Test map` entries) plus the unit's group, sorted.
+    Lenient on purpose, unlike `_map_files`: the before run asks which of these already exist at the base, so a name
+    that is missing, new or UNTESTABLE is simply not an existing test, not a reason to give up."""
+    reuse = _reuse()
+    names = []
+    for line in reuse._section_lines(plan_text, "Tests") or ():
+        found = re.fullmatch(r"\s*- `([^`]+)`\s*", line)
+        names += [found[1]] if found else []
+    for _cid, value in reuse._bullets(reuse._section_lines(plan_text, "Test map") or [], reuse._AC_BULLET):
+        if not re.match(r"(?i)(none|untestable)\b", value or "none"):
+            names += value.split(",")
+    unit = unit_of(base)
+    directory = _group_dir(root, sdlc_name, unit) if unit else None
+    for member in sorted(directory.glob("*.txt")) if directory and directory.is_dir() else ():
+        names += member.read_text(encoding="utf-8").splitlines()
+    files = set()
+    for name in names:
+        name = re.sub(r"^[a-z][a-z0-9_-]*:\s+", "", name.strip().strip("`"))
+        name = name.split(">")[0].split("::")[0].split("[")[0].strip()
+        if name and not name.startswith(("/", "-")) and ".." not in pathlib.PurePosixPath(name).parts:
+            files.add(pathlib.PurePosixPath(name).as_posix())
+    return sorted(files)
+
+
 def changed_paths(root, base_ref, run):
     """The paths the goal changed against `base_ref` (tracked edits and untracked files), or None when git cannot say.
     `run(argv, cwd)` -> (returncode, stdout)."""

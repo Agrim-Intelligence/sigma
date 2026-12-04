@@ -222,7 +222,8 @@ def status(sdlc_dir, config, goal):
 def start_refusal(sdlc_dir, goal, phase):
     """Refusal text when `phase_report.py start implement` runs before an approving plan-review verdict is
     on the record (the product claim: plan before code), else None. Only with the gate on and the action log
-    on; any other phase starts freely. Refusing HERE, not only at `done`, lets the maker fix it before any
+    on; any other phase starts freely. #2320: implement is then also refused without the recorded before run
+    (`before_run.py record`). Refusing HERE, not only at `done`, lets the maker fix it before any
     code is written; a live run recorded the verdict seconds after starting implement.
 
     #2116: `phase_report.py start review` is refused, with `verify.enforce` on, while a planned pytest selector has
@@ -236,11 +237,30 @@ def start_refusal(sdlc_dir, goal, phase):
         return None
     if any(r.get("kind") == "verdict" and r.get("phase") == "plan_review"
            and r.get("verdict") in PLAN_REVIEW_APPROVING for r in _rows(sdlc_dir, goal)):
-        return None
+        return _before_run_refusal(sdlc_dir, goal)
     return ("no approving plan-review verdict is recorded for this goal, so implement may not start (plan "
             "before code): run the plan-review, record its verdict with `work.py record-plan-review "
             "<sdlc> <goal> --verdict SOUND|SOUND-WITH-REFINEMENTS --plan-sha256 <brief sha> --agent-id "
             "<reviewer agentId>`, then start implement (plan-review cannot be waived)")
+
+
+def _before_run_refusal(sdlc_dir, goal):
+    """#2320: the refusal text when no usable before run is recorded, else None. A goal whose implement already started
+    is not asked again: the code has changed since, so a new before run is impossible. Any error reading refuses."""
+    before = _load("before_run")
+    try:
+        _load("evidence_store").restore(sdlc_dir, goal)   # a fresh container's records come back from the branch
+        if any(r.get("kind") == "phase" and r.get("phase") == "implement" and r.get("state") == "start"
+               for r in _rows(sdlc_dir, goal)):
+            return None
+        why = before.problem(sdlc_dir, goal)
+    except Exception as exc:                  # noqa: BLE001 - an unreadable record is a refusal, never a pass
+        why = f"the before-run record could not be read ({type(exc).__name__}: {exc})"
+    if not why:
+        return None
+    return (f"implement may not start: {why}. Run the affected tests on the unchanged code first, then start "
+            f"implement again: `{before.command(sdlc_dir, goal)}` (the same switch as the other phase gates: "
+            "`gates.phase_record.enabled`)")
 
 
 def _red_before_review(sdlc_dir, goal):

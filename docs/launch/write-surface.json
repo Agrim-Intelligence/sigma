@@ -545,6 +545,14 @@
       "risk": "medium"
     },
     {
+      "path": "skills/sigma-loop/scripts/before_run.py",
+      "function": "_append",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "runs only from `before_run.py record <sdlc> <goal>`; appends one row to `<sdlc>/state/before/<goal>.jsonl`, goal name validated",
+      "risk": "medium"
+    },
+    {
       "path": "skills/sigma-loop/scripts/chain.py",
       "function": "plan",
       "rule": "fs-write",

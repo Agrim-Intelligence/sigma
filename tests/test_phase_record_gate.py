@@ -39,7 +39,15 @@ def run(p, script, *args, env=None):
     return r
 
 
+def before(p, name):
+    """#2320: implement starts only after the before run is recorded (here: no git, so a typed not-applicable)."""
+    if name == "implement":
+        r = run(p, "before_run.py", "record", ".sdlc", GOAL)
+        assert r.returncode == 0, r.stderr
+
+
 def phase(p, name, agent=None):
+    before(p, name)
     assert run(p, "phase_report.py", "start", ".sdlc", GOAL, name, "--model", "sonnet").returncode == 0
     args = ["end", ".sdlc", GOAL, name] + (["--agent-id", agent] if agent else [])
     assert run(p, "phase_report.py", *args).returncode == 0
@@ -237,6 +245,7 @@ def _dispatching_run(p, skip_agent_for=None, order_review_early=False):
     """A run on a host that can spawn subagents (route `subagent`): every phase names its own agent."""
     env = {"CLAUDECODE": "1"}
     def ph(name, agent):
+        before(p, name)
         run(p, "phase_report.py", "start", ".sdlc", GOAL, name, "--model", "sonnet")
         args = ["end", ".sdlc", GOAL, name] + ([] if name == skip_agent_for else ["--agent-id", agent])
         assert run(p, "phase_report.py", *args).returncode == 0
@@ -331,6 +340,7 @@ def test_a_phase_agent_id_missing_from_the_readable_transcript_store_is_refused(
         (store / f"agent-{a}.jsonl").write_text("{}\n")
 
     def ph(name, agent):
+        before(p, name)
         assert run(p, "phase_report.py", "start", ".sdlc", GOAL, name, "--model", "sonnet", env=env).returncode == 0
         assert run(p, "phase_report.py", "end", ".sdlc", GOAL, name, "--agent-id", agent, env=env).returncode == 0
     ph("research", "a1"); ph("plan", "a2"); ph("plan_review", "rev1")
@@ -360,6 +370,7 @@ def test_implement_may_not_start_before_the_plan_review_verdict_is_recorded(tmp_
     plan_review(p, "FIX-FIRST")                                   # a non-approving verdict does not open it
     assert run(p, "phase_report.py", "start", ".sdlc", GOAL, "implement", "--model", "sonnet").returncode == 2
     plan_review(p, "SOUND")
+    before(p, "implement")
     assert run(p, "phase_report.py", "start", ".sdlc", GOAL, "implement", "--model", "sonnet").returncode == 0
     (tmp_path / "off").mkdir()
     q = _project(tmp_path / "off")

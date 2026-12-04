@@ -25,8 +25,6 @@ not hide failures; keep secrets out of the scratch file. Guidance, not a measure
 This file is the whole Implement phase, including three sections further down: **`## Security defaults (fail-closed, untrusted input)`**, **`## Mutation testing (prove the
 guard, don't assert it)`** and **`## Announce each step`** (Sigma's console banner). Read them before you start.
 
-Two things happen in this phase: **build test-first**, and **execute the plan step by step**.
-
 ## Test-first (TDD)
 **No production code without a failing test first.** If you didn't watch the test fail, you don't know
 it tests the right thing. Wrote code first? Delete it and re-derive from the test.
@@ -41,6 +39,8 @@ it tests the right thing. Wrote code first? Delete it and re-derive from the tes
 3. **REFACTOR** — clean up while staying green. "Clean up" is not a feeling; it is the list `sigma-review` axis 6 judges by. Long Method, Large Class, Long Parameter List, Primitive Obsession · Feature Envy, Inappropriate Intimacy, Message Chains, Middle Man · Duplicate Code (same knowledge only: P10), Dead Code, Speculative Generality. Remove only what your change orphaned; report other dead code. Fix it now, unless `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/zones.py" check --goal "$goal" --diff`
    prints the file as a legacy row without `intent: yes`: there change only what the goal needs.
    With no such row, or if it could not run, this rule holds.
+
+Before `start implement`: `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/before_run.py" record .sdlc "$goal"`.
 
 **Right after writing the failing tests** record red, and verify when green (companion TDD skills never replace this).
 With `verify.enforce`, `phase_report.py start review` is refused without red for a planned pytest selector:
