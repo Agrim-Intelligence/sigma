@@ -250,6 +250,7 @@ def _red_before_review(sdlc_dir, goal):
     The plan is the main checkout's copy; no plan on disk reads as nothing to check. A witness journal that cannot be
     read counts as no red -- the lever is `loop.py red`, which writes it."""
     state, rg = _load("state"), _load("red_green")
+    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: a fresh container's journal comes back from the branch
     try:
         enforced = state.enforce_enabled(state.load_config(sdlc_dir).get("verify"))
     except Exception:                         # noqa: BLE001 - no readable config, no gate to enforce
@@ -273,6 +274,7 @@ def refusal(sdlc_dir, config, goal):
         return ("gates.phase_record is on but action_log.enabled is not true, so the phases cannot be "
                 "verified: set action_log.enabled to true, or switch the gate off with "
                 "gates.phase_record.enabled: false (REFUSED rather than passed unverified)")
+    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: absent local phase record -> the goal branch's copy
     try:
         bad = [r for r in status(sdlc_dir, config, goal)["rows"] if not r[1]]
     except Exception as exc:                  # noqa: BLE001 - an unreadable record is a refusal, never a pass

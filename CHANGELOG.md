@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **Goal evidence now survives a container relaunch (#2294)**: `work.py commit` copies the goal's red (witness) journal and phase record into `.sdlc/evidence/goals/<goal>/` with a sha256 `MANIFEST.json`, so the goal branch carries them; `phase_report start review`, `work.py merge` and the `work.py pr` red check restore a file from the goal branch only when the local file is absent or empty, after verifying every digest, and never overwrite a local record. A missing copy, a digest mismatch or an `.sdlc` inside a linked worktree (reason `worktree_sdlc`) restores or writes nothing, so a gate refuses exactly as before. If a repository git-ignores `.sdlc/evidence/`, commit says `NOT DURABLE`. Not done here: the acceptance append-only guard (clauses B and T) already runs inside `work.py commit`; its deadlock variant was not reproduced. Run only against local git repos in tests, not a real cloud relaunch; per-goal directories are not pruned (`git rm -r .sdlc/evidence/goals/<goal>`)
+
 ## 1.0.38 — 2026-11-28 — reuse, test design and security decided before the plan is fixed
 
 Research now records what the goal can reuse, how it will be tested and what its risk is, and Plan must cite those decisions; goals already in flight are warned and pass.
