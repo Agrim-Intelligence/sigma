@@ -4531,6 +4531,33 @@ def goal_added_files(rec, run=None):
         return None
 
 
+def goal_node_judge(rec, run=None):
+    """#2333: `red_green.node_judge` over this goal's real base (`remote/base`, read with `git show`) and its
+    worktree. A record with no worktree, remote or base judges every node `unknown` (it owes a red): the base cannot
+    be read, so nothing is called old."""
+    rg = _load("red_green")
+    run = run or _run
+    try:
+        wt, remote, base = rec["worktree"], rec.get("remote"), rec.get("base")
+    except Exception:                       # noqa: BLE001 - no record -> nothing is judged
+        return lambda node: rg.UNKNOWN
+    if not remote or not base:
+        return lambda node: rg.UNKNOWN
+
+    def read_base(file):
+        if file.startswith(("/", "-")) or ".." in pathlib.PurePosixPath(file).parts:
+            return None
+        fork = run(wt, ["git", "merge-base", f"{remote}/{base}", "HEAD"])     # the same point goal_added_files diffs from
+        if not fork:
+            return None
+        out = run(wt, ["git", "show", f"{fork}:{file}"])
+        return out if isinstance(out, str) and out else None
+
+    def read_cur(file):
+        return (pathlib.Path(wt) / file).read_text(encoding="utf-8")
+    return rg.node_judge(read_base, read_cur)
+
+
 def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=None, base=None):
     """#267: gate only proof/exemption, leaving #258 and acceptance checks independent."""
     if no_tests is not None and (not isinstance(no_tests, str) or not no_tests.strip()):
@@ -4555,7 +4582,8 @@ def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=
                 refused = _load("red_green").refusal(sdlc_dir, goal, rec["worktree"],
                                                       branch or main, evidence.get("test_first"),
                                                       state.test_runners(config),
-                                                      new_files=goal_added_files(rec, run))
+                                                      new_files=goal_added_files(rec, run),
+                                                      judge=goal_node_judge(rec, run))
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             refused = "planned test proof is unavailable: " + str(exc)
     if refused:

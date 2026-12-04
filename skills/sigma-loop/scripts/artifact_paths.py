@@ -38,6 +38,7 @@ NOT CLAIMED: a raw `git commit` bypasses `work.py commit`; history already publi
 """
 import hashlib
 import importlib.util
+import json
 import pathlib
 import re
 
@@ -51,9 +52,21 @@ _STOP = r"\s'\"`<>)(\]\[|,;+*"
 _TAIL = r"[^" + _STOP + r"\\]*"
 _WTAIL = r"[^" + _STOP + r"]*"
 #: One clause per path shape so each can be broken, and seen red, on its own.
-_POSIX = r"(?<![\w.:/~-])/(?:" + "Us" + r"ers|home)/[^/" + _STOP + r"\\]+" + r"(?:/" + _TAIL + r")?"
-_ROOT = r"(?<![\w.:/~-])/root(?:/" + _TAIL + r")"
-_WINDOWS = (r"(?<![\w])[A-Za-z]:[\\/]" + "Us" + r"ers[\\/][^\\/" + _STOP + r"]+" + r"(?:[\\/]" + _WTAIL + r")?")
+#: What may precede a path: not a word or relative-path character -- except after a literal `\n`/`\t`/`\r` escape
+#: or a compiler's `-I`/`-L`, which are not part of the path. A `:` may (`PATH=a:b`); a URL's `/` still may not.
+#: Also not part of the path: a local-file or editor URL prefix (a web URL's `https://host/` is not one), an ANSI
+#: colour code (raw, or still JSON-escaped) and the `-F`/`-isystem` flags.
+_URL = r"(?<=file://)|(?<=file://localhost)|(?<=vscode://file)|(?<=vscode-insiders://file)|(?<=cursor://file)"
+_ANSI = "|".join(r"(?<=%s\[[0-9;]{%d}m)" % (esc, n) for esc in (r"\x1b", r"\\u001b") for n in range(17))
+_FLAG = r"(?<=-[ILF])|(?<=-isystem)"
+_PREFIXED = _URL + "|" + _ANSI
+_START = r"(?:(?<![\w./~-])|(?<=\\[ntr])|" + _FLAG + "|" + _PREFIXED + ")"
+#: One Windows separator, plain or JSON-escaped.
+_SEP = r"(?:\\{1,2}|/)"
+_POSIX = _START + r"/(?:" + "Us" + r"ers|home)/[^/" + _STOP + r"\\]+" + r"(?:/" + _TAIL + r")?"
+_ROOT = _START + r"/root(?:/" + _TAIL + r")"
+_WINDOWS = (r"(?:(?<![\w])|(?<=\\[ntr])|" + _ANSI + r")[A-Za-z]:" + _SEP + "Us" + r"ers" + _SEP + r"[^\\/" + _STOP + r"]+"
+            + r"(?:[\\/]" + _WTAIL + r")?")
 _LEAK_RE = re.compile("(?:" + "|".join((_POSIX, _ROOT, _WINDOWS)) + ")")
 _PLUGIN_RE = re.compile(r"[\\/]\.claude[\\/]plugins[\\/].*?[\\/]((?:skills|hooks)[\\/].*)$")
 _TRIM = ".:!?"
@@ -103,7 +116,7 @@ def _regex(rts):
     leaks wherever they live (`/srv/ci/repo`, a container's `/workspace`), not only under a home directory."""
     if not rts:
         return _LEAK_RE
-    own = "|".join(r"(?<![\w.:/~-])" + re.escape(r) + r"(?:[\\/]" + _WTAIL + r")?(?![\w-])" for r in rts)
+    own = "|".join(_START + re.escape(r) + r"(?:[\\/]" + _WTAIL + r")?(?![\w-])" for r in rts)
     return re.compile("(?:" + _LEAK_RE.pattern + "|" + own + ")")
 
 
@@ -116,6 +129,36 @@ def scrub_text(text, roots=()):
         n[0] += 1
         return _replacement(m.group(0), rts)
     return _regex(rts).sub(sub, text), n[0]
+
+
+def scrub_jsonl(text, roots=()):
+    """(new_text, count) for JSON lines: every DECODED string (keys too) is scrubbed, so an escape such as `\n` or a
+    doubled Windows backslash cannot hide a path. A line that is not JSON is scrubbed as text; a line with nothing to
+    rewrite is kept byte for byte."""
+    total = [0]
+
+    def clean(value):
+        if isinstance(value, str):
+            new, count = scrub_text(value, roots)
+            total[0] += count
+            return new
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        if isinstance(value, dict):
+            return {clean(k): clean(v) for k, v in value.items()}
+        return value
+    out = []
+    for line in text.split("\n"):
+        before = total[0]
+        try:
+            value = clean(json.loads(line))
+        except ValueError:
+            new, count = scrub_text(line, roots)
+            total[0] += count
+            out.append(new)
+            continue
+        out.append(line if total[0] == before else json.dumps(value, sort_keys=True))
+    return "\n".join(out), total[0]
 
 
 def find_leaks(text, roots=()):
@@ -210,6 +253,9 @@ def committed_leak_refusal(sdlc_dir, worktree, goal, base_ref, run):
             base = pathlib.PurePosixPath(rel).name
             if base in exact or (pattern and pathlib.PurePosixPath(base).match(pattern)):
                 found.append(rel)
+    evidence = run(worktree, ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base_ref}...HEAD", "--",
+                              f"{name}/evidence/goals/{pathlib.PurePosixPath(str(goal)).stem}"])
+    found += (evidence or "").splitlines()
     for rel in found:
         try:
             text = run(worktree, ["git", "show", f"HEAD:{rel}"]) or ""
@@ -218,7 +264,10 @@ def committed_leak_refusal(sdlc_dir, worktree, goal, base_ref, run):
                     f"paths (nothing pushed). `work.py commit` refuses it too: replace the file with a UTF-8 text "
                     f"artifact by hand, make a follow-up commit, then re-run. History is not rewritten, and "
                     f"anything already pushed to the remote branch is already public.")
-        leaks = find_leaks(text, (worktree, pathlib.Path(sdlc_dir).resolve().parent))
+        roots = (worktree, pathlib.Path(sdlc_dir).resolve().parent)
+        leaks = find_leaks(text, roots)
+        if not leaks and rel.endswith(".jsonl") and scrub_jsonl(text, roots)[1]:
+            leaks = [(1, PLACEHOLDER)]
         if leaks:
             line, token = leaks[0]
             return (f"REFUSED: the committed {rel}:{line} holds an absolute local path ({len(leaks)} in all, first "

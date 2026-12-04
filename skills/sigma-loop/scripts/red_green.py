@@ -309,31 +309,203 @@ def node_file(node):
     return runner.file if runner else str(node).split('::')[0].split('[')[0]
 
 
-def required_red(items, new_files):
-    """#2313: (required, existing) split of node ids or selectors by whether their file was ADDED by the goal's diff.
+OLD, NEW, UNKNOWN = 'old', 'new', 'unknown'
 
-    Only a file the goal added can have been written test-first; an existing suite was green before the change and
-    can never go assertion-red first. FAIL CLOSED: `new_files` of None (the diff could not be read), or no item in
-    any added file, makes EVERY item required, exactly as before -- the relaxation applies only when there is at
-    least one new test to hold the gate on."""
+
+def _bindings(tree):
+    """{name: [node]} for every top-level binding of a module, plus `Class.method` for each class body."""
+    import ast
+    out = {}
+
+    def add(key, node):
+        out.setdefault(key, []).append(node)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            add(node.name, node)
+            if isinstance(node, ast.ClassDef):
+                for sub in node.body:
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        add(node.name + '.' + sub.name, sub)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                add((alias.asname or alias.name).split('.')[0], node)
+        elif not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr, ast.Pass)):
+            for sub in ast.walk(node):        # a def under try/if/with/for: bound, and never judged plain by position
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    add(sub.name, sub)
+                    add(sub.name, sub)        # twice on purpose: a conditional binding is never `old`
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            for target in ast.walk(node):
+                if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):
+                    add(target.id, node)
+    return out
+
+
+def _mark_only(node):
+    """True when every decorator of `node` is a `pytest.mark.<name>`, which marks that one function and no other."""
+    import ast
+    return all(ast.unparse(d.func if isinstance(d, ast.Call) else d).startswith('pytest.mark.')
+               for d in node.decorator_list)
+
+
+def _skeleton(tree, ignore=()):
+    """The module's test-defining structure as text: its whole AST with the BODIES of `test*` functions (module level
+    or anywhere inside a class or compound statement) removed. Decorators, signatures, bases, class bodies, compound
+    statements, assignments, calls and every other function (which may generate tests) are all kept. `ignore` drops
+    those top-level statements."""
+    import ast
+    import copy
+    module = copy.deepcopy(ast.Module(body=[n for n in tree.body if n not in ignore], type_ignores=[]))
+    for node in ast.walk(module):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test'):
+            node.body = []
+    return ast.dump(module)
+
+
+def _harmless_additions(base, cur):
+    """Top-level statements of `cur` that, newly added, do not change how an EXISTING test is collected or
+    parametrised: a plain `import x`, and a function that is no `pytest_*` hook and carries at most `pytest.mark.*`
+    decorators. Each name must be unbound on the base."""
+    import ast
+    before, out = _bindings(base), []
+    for node in cur.body:
+        if isinstance(node, ast.Import):
+            names = [(a.asname or a.name).split('.')[0] for a in node.names]
+        elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and not node.name.startswith('pytest_') and _mark_only(node)):
+            names = [node.name]
+        else:
+            continue
+        if all(n not in before for n in names):
+            out.append(node)
+    return out
+
+
+def _unchanged_old(tree, rest):
+    """For a file whose text did not change: True when `rest` (`test`, `test[id]`, `Class`, `Class::method`) is
+    defined in it and nothing cheap to see lets another file decide what it collects: no base class, no decorator but
+    `pytest.mark.*` whose `parametrize` values are literals (or a once-assigned literal module name), no
+    `pytestmark` and no `pytest_generate_tests`."""
+    import ast
+    names = _bindings(tree)
+    if 'pytestmark' in names or 'pytest_generate_tests' in names:
+        return False
+
+    def literal(value):
+        if isinstance(value, ast.Name):
+            bound = names.get(value.id, [])
+            if len(bound) != 1 or not isinstance(bound[0], ast.Assign):
+                return False
+            value = bound[0].value
+        try:
+            ast.literal_eval(value)
+            return True
+        except ValueError:
+            return False
+
+    parts = rest.split('[')[0].split('::')
+    chain = [names.get('.'.join(parts[:i + 1]), []) for i in range(len(parts))]
+    if any(len(bound) != 1 for bound in chain):
+        return False
+    for node in (bound[0] for bound in chain):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or not _mark_only(node):
+            return False
+        if isinstance(node, ast.ClassDef) and (node.bases or node.keywords):
+            return False
+        for dec in node.decorator_list:
+            if isinstance(dec, ast.Call) and ast.unparse(dec.func) == 'pytest.mark.parametrize':
+                if not all(literal(v) for v in dec.args[1:2]):
+                    return False
+    return True
+
+
+def node_judge(read_base, read_cur):
+    """#2333: a judge `node -> 'old' | 'new' | 'unknown'` of whether a planned pytest node EXISTED on the base.
+
+    `read_base(file)` is the file's text on the base, `read_cur(file)` its text now. FAIL CLOSED: `old` only when the
+    test-defining structure (`_skeleton`) is provably unchanged. A bare file selector needs it identical (only test
+    bodies edited); it is `new` when the file gained a name. A `file::test_name` is `old` when the base had exactly one
+    undecorated top-level function of that name and, apart from newly added plain imports and functions
+    (`_harmless_additions`), the structure is identical; a name the base never bound is `new`, a rename included. A
+    rewritten body of an existing test is still `old`. In a file whose text is unchanged, class, decorated and
+    parametrised nodes are `old` too where `_unchanged_old` can tell. Everything else -- an imported, inherited or
+    twice-defined name, a runner node, an unreadable or unparsable file -- is `unknown`, and `unknown` owes a red. The
+    judge never raises."""
+    import ast
+    cache, texts = {}, {}
+
+    def parsed(reader, file):
+        key = (reader is read_base, file)
+        if key not in cache:
+            try:
+                text = reader(file)
+                texts[key] = text
+                cache[key] = ast.parse(text) if isinstance(text, str) else None
+            except Exception:                                  # noqa: BLE001 - unreadable -> unknown
+                cache[key] = None
+        return cache[key]
+
+    def judge(node):
+        try:
+            node = str(node)
+            if parse_runner(node):
+                return UNKNOWN
+            file, sep, rest = node.partition('::')
+            if not file.endswith('.py') or '[' in file:
+                return UNKNOWN
+            base, cur = parsed(read_base, file), parsed(read_cur, file)
+            if base is None or cur is None:
+                return UNKNOWN
+            names = _bindings(base)
+            # `git show` output arrives without its final newline
+            same_text = texts[(True, file)].rstrip('\n') == texts[(False, file)].rstrip('\n')
+            if sep and same_text and _unchanged_old(cur, rest):
+                return OLD
+            if not sep:
+                if set(_bindings(cur)) - set(names):
+                    return NEW
+                return OLD if _skeleton(base) == _skeleton(cur) else UNKNOWN
+            if '::' in rest or '[' in rest or not rest:
+                return UNKNOWN
+            if rest not in names:
+                return NEW                                     # the base never bound this name
+            bound = names[rest]
+            plain = (len(bound) == 1 and isinstance(bound[0], (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and not bound[0].decorator_list)
+            same = _skeleton(base) == _skeleton(cur, _harmless_additions(base, cur))
+            return OLD if plain and same else UNKNOWN
+        except Exception:                                      # noqa: BLE001 - never a pass by accident
+            return UNKNOWN
+    return judge
+
+
+def required_red(items, new_files, judge=None):
+    """#2313/#2333: (required, existing) split of node ids or selectors by whether THIS GOAL added them.
+
+    A node owes a red unless it existed on the base: a node in a file the goal added is required, and so is every
+    node `judge` does not call `old` (no judge, or one that cannot tell, means required). Only a test that was already
+    there can never go assertion-red first, so only those are held to green. FAIL CLOSED: `new_files` of None (the
+    diff could not be read), or no item known to be new, makes EVERY item required, exactly as before -- the
+    relaxation applies only when there is at least one new test to hold the gate on."""
     items = list(items)
     if new_files is None:
         return items, []
-    added = [i for i in items if node_file(i) in new_files]
-    if not added:
+    verdicts = [OLD if node_file(i) not in new_files and judge is not None and judge(i) == OLD
+                else NEW if node_file(i) in new_files or (judge is not None and judge(i) == NEW) else UNKNOWN
+                for i in items]
+    if NEW not in verdicts:                                     # nothing anchors the relaxation: all owe a red
         return items, []
-    return added, [i for i in items if node_file(i) not in new_files]
+    return ([i for i, v in zip(items, verdicts) if v != OLD], [i for i, v in zip(items, verdicts) if v == OLD])
 
 
-def classification_line(items, new_files):
-    """The one line that says which planned files are held to red and which only to green (#2313)."""
-    required, existing = required_red(items, new_files)
-    files = lambda xs: sorted({node_file(x) for x in xs})
-    return 'red required (new files): %s; green only (existing files): %s' % (
-        ', '.join(files(required)) or 'none', ', '.join(files(existing)) or 'none')
+def classification_line(items, new_files, judge=None):
+    """The one line that says which planned nodes are held to red and which only to green (#2313, #2333)."""
+    required, existing = required_red(items, new_files, judge)
+    return 'red required (added by this goal, or not judged): %s; green only (already existed): %s' % (
+        ', '.join(required) or 'none', ', '.join(existing) or 'none')
 
 
-def planned_without_red(sdlc_dir, goal, plan, new_files=None):
+def planned_without_red(sdlc_dir, goal, plan, new_files=None, judge=None):
     """#2116: the planned pytest selectors that have no red row in the goal's witness journal -- the gap Review may
     not start with. [] when every one has a row, and when nothing applies: no plan, or a section `selectors(plan)` (no
     runners granted) rejects -- `none:`, a runner bullet (its red depends on the trust, which `unrecordable_case`
@@ -346,7 +518,7 @@ def planned_without_red(sdlc_dir, goal, plan, new_files=None):
         return []
     reds = [row.get('test') for row in _witness().witnesses(sdlc_dir, goal)
             if (row.get('provenance'), row.get('kind')) in RED_PAIRS]
-    required = required_red(scope, new_files)[0]                # #2313: existing suites are held to green only
+    required = required_red(scope, new_files, judge)[0]         # #2313/#2333: tests that already existed are held to green only
     return [s for s in required if not any(isinstance(t, str) and _selected(t, [s]) for t in reds)]
 
 
@@ -593,7 +765,7 @@ def _red_pairs(node):
     return {(PROVENANCE, 'assertion')}
 
 
-def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None):
+def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, judge=None):
     """Fail closed; stream one goal's journal, retaining at most one eligible red per node.
 
     #2084: `runners` must be the CURRENT config's map. Each runner command is re-rendered from the current plan and
@@ -626,7 +798,7 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None):
         started, completed = proof.get('started_at'), proof.get('completed_at')
         if not _timestamp(started) or not _timestamp(completed) or completed < started:
             return 'invalid observed green ordering'
-        missing, rebound = set(required_red(nodes, new_files)[0]), set()    # #2313: only new files owe a red
+        missing, rebound = set(required_red(nodes, new_files, judge)[0]), set()    # #2313/#2333: only added tests owe a red
         try:
             with _witness().path(sdlc_dir, goal).open() as journal:
                 for line in journal:
@@ -655,7 +827,7 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None):
             return 'runner command changed since observed: ' + ', '.join(sorted(missing & rebound))
         if missing:
             return ('no matching assertion red before green: ' + ', '.join(sorted(missing)) + ' ('
-                    + classification_line(nodes, new_files) + ')')
+                    + classification_line(nodes, new_files, judge) + ')')
         return ''
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         return 'cannot validate planned test proof: ' + str(exc)

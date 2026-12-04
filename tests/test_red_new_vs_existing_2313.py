@@ -22,6 +22,10 @@ def mod(name):
 rg, witness = mod("red_green"), mod("witness")
 
 
+BODY = "def a():\n    pass\n\ndef test_a():\n    assert True\n\ndef test_b():\n    assert True\n"
+UNCHANGED = rg.node_judge(lambda f: BODY, lambda f: BODY)   # #2333: the file gained nothing
+
+
 def project(tmp_path, tests=("test_old.py", "test_new.py")):
     (tmp_path / "tests").mkdir()
     for t in tests:
@@ -48,7 +52,7 @@ def record_red(sdlc, proof, files):
 
 def test_split_new_from_existing():
     items = ["tests/test_old.py::a", "tests/test_new.py::a", "tests/test_new.py::b"]
-    assert rg.required_red(items, {"tests/test_new.py"}) == (items[1:], items[:1])
+    assert rg.required_red(items, {"tests/test_new.py"}, UNCHANGED) == (items[1:], items[:1])
 
 
 def test_unreadable_diff_requires_every_node():
@@ -68,7 +72,7 @@ def test_runner_node_file_is_classified():
 
 
 def test_classification_line_names_both_sides():
-    line = rg.classification_line(["tests/test_old.py::a", "tests/test_new.py::a"], {"tests/test_new.py"})
+    line = rg.classification_line(["tests/test_old.py::a", "tests/test_new.py::a"], {"tests/test_new.py"}, UNCHANGED)
     assert "tests/test_new.py" in line.split("green only")[0] and "tests/test_old.py" in line.split("green only")[1]
 
 
@@ -76,7 +80,7 @@ def test_gate_passes_with_reds_only_on_new_files(tmp_path):
     sdlc, plan = project(tmp_path)
     proof = green(tmp_path, sdlc, plan)
     record_red(sdlc, proof, {"tests/test_new.py"})
-    assert rg.refusal(sdlc, "9", tmp_path, plan, proof, new_files={"tests/test_new.py"}) == ""
+    assert rg.refusal(sdlc, "9", tmp_path, plan, proof, new_files={"tests/test_new.py"}, judge=UNCHANGED) == ""
 
 
 def test_control_treating_every_file_as_new_refuses_the_same_fixture(tmp_path):
@@ -99,7 +103,7 @@ def test_planned_without_red_skips_existing_files(tmp_path):
     sdlc, plan = project(tmp_path)
     proof = green(tmp_path, sdlc, plan)
     record_red(sdlc, proof, {"tests/test_new.py"})
-    assert rg.planned_without_red(sdlc, "9", plan, new_files={"tests/test_new.py"}) == []
+    assert rg.planned_without_red(sdlc, "9", plan, new_files={"tests/test_new.py"}, judge=UNCHANGED) == []
     assert rg.planned_without_red(sdlc, "9", plan) == ["tests/test_old.py"]
 
 

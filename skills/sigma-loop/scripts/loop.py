@@ -7087,8 +7087,9 @@ def red_goal(sdlc_dir, goal):
     # #2313: only nodes in files this goal ADDED owe a red; existing suites are held to the green verify.
     rec = work._record(sdlc_dir, stem)
     new_files = work.goal_added_files(rec) if rec else None
-    required = rg.required_red(nodes, new_files)[0]
-    print("loop.py red: " + rg.classification_line(nodes, new_files), file=sys.stderr)
+    judge = work.goal_node_judge(rec) if rec else None
+    required = rg.required_red(nodes, new_files, judge)[0]
+    print("loop.py red: " + rg.classification_line(nodes, new_files, judge), file=sys.stderr)
     recorded = [n for n in required if n in done]
     if seen.get("passed"):
         print("loop.py red: nothing is red -- every planned test passes, and a test that already "
