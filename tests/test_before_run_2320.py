@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 
@@ -241,6 +242,34 @@ def test_a_command_killed_by_a_signal_is_not_a_baseline(tmp_path):
     approve_plan(root)
     r = record(root)
     assert r.returncode == 2 and "143" in r.stderr and rows(root) == [], r.stderr
+
+
+def test_a_signal_shaped_exit_code_is_refused_with_its_code_the_signal_reading_and_the_way_out(tmp_path):
+    root = project(tmp_path)
+    script(root, "exit 129\n")
+    approve_plan(root)
+    r = record(root)
+    assert r.returncode == 2 and rows(root) == [], r.stderr
+    for part in ("129", "signal", "128+", "exit 1 on failures", "--cannot-run"):
+        assert part in r.stderr, (part, r.stderr)
+
+
+@pytest.mark.parametrize("code", [129, 143])
+def test_the_reworded_reason_reads_correctly_after_cannot_tell_in_compare(code):
+    why = mod("before_run").unfinished(code, None)
+    assert str(code) in why and "signal" in why and "128+" in why and "exit 1 on failures" in why, why
+    # compare prints "cannot tell: <why>" and record appends ". Fix that, ..." so neither end may be sentence-shaped
+    assert not why[0].isupper() and not why.endswith("."), why
+    assert "signal %d (128+%d)" % (code - 128, code - 128) in why, why
+    for plain in (126, 127):
+        assert "signal" not in mod("before_run").unfinished(plain, None)
+
+
+def test_signal_reading_stops_at_the_last_signal_and_not_before_129():
+    unfinished = mod("before_run").unfinished
+    last = 128 + signal.NSIG - 1
+    assert "signal" in unfinished(last, None) and "128+" in unfinished(last, None)
+    assert unfinished(128 + signal.NSIG, None) == "" and unfinished(128, None) == ""
 
 
 def test_a_change_is_rejected_even_without_a_verify_command(tmp_path):

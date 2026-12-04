@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **The before run says why an exit code above 128 is refused (#2333)**: the refusal now names the exit code, says it was read as signal N (128+N) and, for a runner that exits with a failure count, says to make it exit 1 on failures (`--cannot-run` still applies if it was really killed). Which codes count as unfinished is unchanged.
+
 ## 1.0.39 — 2026-12-04 — proof before building, affected-only tests by default, goal evidence that survives a relaunch
 
 Your project's verify command now runs on the unchanged code and is recorded before implementation starts. Affected-only verify is on by default on a feature branch. Goal evidence is saved on the goal branch.

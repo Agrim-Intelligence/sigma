@@ -12,7 +12,8 @@ the `verify.affected` selection where that is on (over the planned files that al
 git-local grant, or the operator's environment approval of exactly these commands; nothing new), the same resource
 guard and timeout. A RED run is a valid baseline: the exit status and, where pytest's summary can be read, the failing
 ids are recorded. A run that did not finish (timeout, guard refusal, stop, exit 126/127, a signal, including
-a shell's 128+N) is not one.
+a shell's 128+N) is not one. An exit code above 128 is read as a signal even from a runner that exits with a failure
+count, so the refusal names the code and says so; for a count-style runner the way out is to make it exit 1 on failures.
 
 REJECTED, nothing recorded: any change from the base BEFORE the run other than `.sdlc/`, `.gitignore`, documentation
 and NEWLY ADDED test files; no trust; a resource hold. What the run itself then creates or changes (a lockfile an
@@ -140,6 +141,11 @@ def unfinished(returncode, guarded):
         return "the verify command did not finish (%s)" % outcome
     # a shell reports a child killed by signal N as 128+N; 128 itself and codes past the last signal are ordinary
     if returncode in (126, 127) or returncode < 0 or 128 < returncode < 128 + signal.NSIG:
+        if returncode > 128:
+            # lowercase, no final period: compare prints "cannot tell: <why>" and record appends ". Fix that, ..."
+            return ("the verify command exited %s, which was read as signal %s (128+%s), not as a finished run; a "
+                    "runner that exits with a failure count is read this way too, so make the runner exit 1 on "
+                    "failures" % (returncode, returncode - 128, returncode - 128))
         return "the verify command did not run to completion (exit %s)" % returncode
     return ""
 
