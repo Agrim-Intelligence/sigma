@@ -55,7 +55,7 @@ GATED_CALLERS = (
     "skills/sigma-loop/scripts/goal_python.py:273",
     "skills/sigma-loop/scripts/loop.py:7447",            # #2160 known-flake solo re-runs; gate in the comment above
     "skills/sigma-loop/scripts/red_green.py:49",
-    "skills/sigma-loop/scripts/resource_verify.py:282",
+    "skills/sigma-loop/scripts/resource_verify.py:294",
 )
 ALLOWED_LOADS = {"shell_policy", "bounded_run"}
 #: Names of the one place a claim is armed and its helpers.
