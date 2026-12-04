@@ -16,7 +16,7 @@ Detailed selection triggers: [selection](references/selection.md).
 ## Context-efficient inspection
 
 Locate first: `rg --files` for paths, `rg -n` for symbols or claims. Read only the
-relevant lines in a bounded range; never dump whole files or broad search output. Save bulky test or diagnostic output to a
+relevant lines; never dump whole files or broad search output. Save bulky test or diagnostic output to a
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
@@ -42,7 +42,7 @@ Write `## Tests`: 1–25 backticked pytest selectors (or `runner: path > suite >
 
 A file selector covers every collected test. Else `work.py pr --no-tests <reason>`.
 
-Write `## Test map` (`- AC-<n>: <file>::<test>` each), or affected-only runs everything; `sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan` prints it.
+Write `## Test map` (`- AC-<n>: <file>::<test>`), or affected-only runs all; `sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan` prints it.
 
 After step 5, run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`: exit 2 fails Plan; fix what it names.
 
@@ -54,4 +54,4 @@ The plan is an **artifact**, not a message: save it under `.sdlc/plans/`, named 
 - **The PR reviewer** checks the change against it, so the plan must reach the goal's BRANCH too (`work.py pr` refuses a push missing it — #1548).
 
 ## Hand off
-Then **`sigma-plan-review`** (never skipped) before any edit.
+The finished plan goes to **`sigma-plan-review`** (never skipped) before any edit.
