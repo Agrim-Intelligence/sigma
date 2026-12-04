@@ -4547,7 +4547,10 @@ def goal_node_judge(rec, run=None):
     def read_base(file):
         if file.startswith(("/", "-")) or ".." in pathlib.PurePosixPath(file).parts:
             return None
-        out = run(wt, ["git", "show", f"{remote}/{base}:{file}"])
+        fork = run(wt, ["git", "merge-base", f"{remote}/{base}", "HEAD"])     # the same point goal_added_files diffs from
+        if not fork:
+            return None
+        out = run(wt, ["git", "show", f"{fork}:{file}"])
         return out if isinstance(out, str) and out else None
 
     def read_cur(file):

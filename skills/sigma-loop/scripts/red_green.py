@@ -329,6 +329,11 @@ def _bindings(tree):
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 add((alias.asname or alias.name).split('.')[0], node)
+        elif not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr, ast.Pass)):
+            for sub in ast.walk(node):        # a def under try/if/with/for: bound, and never judged plain by position
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    add(sub.name, sub)
+                    add(sub.name, sub)        # twice on purpose: a conditional binding is never `old`
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             for target in ast.walk(node):
                 if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store):

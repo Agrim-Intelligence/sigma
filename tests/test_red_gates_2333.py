@@ -304,3 +304,28 @@ def test_a_leaking_reviewed_plan_keeps_the_branch_copy_listed(world, monkeypatch
     copy = world.wt / ".sdlc/evidence/goals/7"
     assert "plan.md not copied" in note and (copy / "plan.md").read_text() == PLAN
     assert "plan.md" in json.loads((copy / "MANIFEST.json").read_text())["files"]
+
+
+def test_a_test_defined_under_try_is_not_missed_by_a_file_selector():
+    cur = BASE + "\ntry:\n    def test_b():\n        assert 0\nexcept Exception:\n    pass\n"
+    j = rg.node_judge(lambda f: BASE, lambda f: cur)
+    assert j(F) == "new"
+    assert rg.required_red([F, "tests/test_n.py::test_a"], {"tests/test_n.py"}, j)[0] == [F, "tests/test_n.py::test_a"]
+
+
+def test_a_conditionally_bound_name_on_the_base_is_not_old():
+    base = "if True:\n    def test_c():\n        pass\n"
+    assert rg.node_judge(lambda f: base, lambda f: base)(F + "::test_c") == "unknown"
+
+
+def test_the_base_is_read_at_the_merge_base_not_the_moving_ref(world):
+    rec = _project(world)
+    wt = world.wt
+    git(wt, "checkout", "-q", "-b", "other", "origin/main")       # origin/main moves on, gaining the goal's test name
+    (wt / "tests/test_x.py").write_text("def test_old():\n    pass\n\ndef test_added():\n    pass\n")
+    git(wt, "commit", "-qam", "base moves")
+    git(wt, "push", "-q", "origin", "HEAD:main")
+    git(wt, "fetch", "-q", "origin")
+    git(wt, "checkout", "-q", "sdlc/7")
+    (wt / "tests/test_x.py").write_text("def test_old():\n    pass\n\ndef test_added():\n    assert False\n")
+    assert mod("work").goal_node_judge(rec)("tests/test_x.py::test_added") == "new"
