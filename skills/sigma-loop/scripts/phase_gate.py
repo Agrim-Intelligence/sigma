@@ -250,13 +250,13 @@ def _red_before_review(sdlc_dir, goal):
     The plan is the main checkout's copy; no plan on disk reads as nothing to check. A witness journal that cannot be
     read counts as no red -- the lever is `loop.py red`, which writes it."""
     state, rg = _load("state"), _load("red_green")
-    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: a fresh container's journal comes back from the branch
     try:
         enforced = state.enforce_enabled(state.load_config(sdlc_dir).get("verify"))
     except Exception:                         # noqa: BLE001 - no readable config, no gate to enforce
         return None
     if not enforced:
         return None
+    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: a fresh container's journal comes back from the branch
     plan = _load("review_context").phase_doc_file(sdlc_dir, goal, "plans")
     missing = rg.planned_without_red(sdlc_dir, goal, plan)
     if not missing:

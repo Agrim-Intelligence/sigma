@@ -65,6 +65,9 @@ def _stem(goal):
 
 def _local_path(sdlc_dir, goal, name):
     stem = _stem(goal)
+    bad = _load("state").unsafe_goal_reason(stem)
+    if bad:
+        raise ValueError(f"unsafe goal {goal!r}: {bad}")
     if name == "witness.jsonl":
         return _load("witness").path(sdlc_dir, stem)
     return pathlib.Path(sdlc_dir) / "state" / "log" / f"{stem}.jsonl"
