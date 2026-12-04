@@ -13,6 +13,7 @@ __pycache__/
 !.sdlc/design/
 !.sdlc/changelog-fragments/
 !.sdlc/plans/
+!.sdlc/affected/
 .sdlc/plans/reconcile/
 .sdlc/plans/triage/
 .sdlc/plans/scope/
