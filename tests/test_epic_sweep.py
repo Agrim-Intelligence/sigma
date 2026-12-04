@@ -1,0 +1,282 @@
+"""#2274: the epic sweep. Fixtures only: every read and write goes through a fake host, never a real repo.
+
+Done-when lines, one test each: met -> closed with comment (close mode); not_planned child / open Tracks ref ->
+one gap comment + one follow-up per gap; moved-and-open goal (product-lead rule) -> one comment, no follow-up;
+0 children / open children / open child epic / keep-open -> untouched; second sweep posts nothing; flag never closes;
+no judge -> close mode refuses to close.
+"""
+import importlib.util
+import pathlib
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "skills" / "sigma-loop" / "scripts"
+
+
+def _mod():
+    spec = importlib.util.spec_from_file_location("epic_sweep", SCRIPTS / "epic_sweep.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class FakeHost:
+    def __init__(self, epics, issues=None, children=None, comments=None, judge=None):
+        self.epics = epics                       # list of {number, body, labels}
+        self.issues = issues or {}               # n -> {state, state_reason, labels, parent}
+        self.children = children or {}           # epic -> [child numbers]
+        self.cmts = comments or {}               # n -> [bodies]
+        self.judge_fn = judge
+        self.closed, self.followups, self.posted, self.recorded, self.judged = [], [], [], [], []
+
+    def list_epics(self):
+        return self.epics
+
+    def sub_issues(self, n):
+        return [dict(number=c, **self.issues[c]) for c in self.children.get(n, [])]
+
+    def read(self, ref):
+        return self.issues.get(ref)
+
+    def comments(self, n):
+        return list(self.cmts.get(n, []))
+
+    def comment(self, n, body):
+        self.posted.append((n, body))
+        self.cmts.setdefault(n, []).append(body)
+
+    def close(self, n, reason):
+        self.closed.append((n, reason))
+
+    def file_followup(self, epic, gap):
+        self.followups.append((epic, gap["key"]))
+
+    def record(self, epic, text):
+        self.recorded.append((epic, text))
+
+    def judge(self, packet):
+        self.judged.append(packet)
+        return self.judge_fn(packet) if self.judge_fn else None
+
+
+CLOSED = {"state": "closed", "state_reason": "completed", "labels": [], "parent": None}
+
+
+def _closed(**kw):
+    return {**CLOSED, **kw}
+
+
+def _met(packet):
+    return {"met": True, "gaps": []}
+
+
+def _epic(n=1, body="Done when: all shipped.", labels=("epic",)):
+    return {"number": n, "body": body, "labels": list(labels)}
+
+
+def _sweep(host, mode="close", apply=True, cfg=None):
+    es = _mod()
+    return es.sweep(host, {"epics": {"auto_close": mode, **(cfg or {})}}, apply=apply)
+
+
+def test_met_epic_closes_with_comment_in_close_mode():
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed()}, {1: [10, 11]}, judge=_met)
+    r = _sweep(h)
+    assert h.closed == [(1, "completed")]
+    assert len(h.posted) == 1 and "#10" in h.posted[0][1] and "#11" in h.posted[0][1]
+    assert r["closed"] == [1] and h.recorded
+
+
+def test_not_planned_child_the_done_when_needs_stays_open_with_one_gap_and_one_followup():
+    gap = {"met": False, "gaps": [{"ref": 11, "item": "ship the exporter"}]}
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed(state_reason="not_planned")}, {1: [10, 11]},
+                 judge=lambda p: gap)
+    _sweep(h)
+    assert h.closed == [] and len(h.posted) == 1 and len(h.followups) == 1
+    assert "ship the exporter" in h.posted[0][1]
+    packet = h.judged[0]
+    assert {c["number"]: c["reason"] for c in packet["children"]} == {10: "completed", 11: "not_planned"}
+
+
+def test_open_issue_in_tracks_list_is_a_gap_without_asking_the_judge_to_find_it():
+    body = "Tracks: #50\nDone when: tracked work lands."
+    h = FakeHost([_epic(body=body)], {10: _closed(), 50: {"state": "open", "state_reason": None, "labels": [],
+                                                           "parent": None}}, {1: [10]}, judge=_met)
+    _sweep(h)
+    assert h.closed == [] and len(h.posted) == 1 and len(h.followups) == 1
+    assert "#50" in h.posted[0][1]
+
+
+def test_moved_open_goal_gets_one_comment_naming_where_it_lives_and_no_followup():
+    body = "Goals: #50\nDone when: shipped."
+    h = FakeHost([_epic(body=body)],
+                 {10: _closed(), 50: {"state": "open", "state_reason": None, "labels": [], "parent": 99}},
+                 {1: [10]}, judge=_met)
+    _sweep(h)
+    assert h.closed == [] and h.followups == [] and len(h.posted) == 1
+    assert "#50" in h.posted[0][1] and "#99" in h.posted[0][1]
+
+
+def test_untouched_epics_have_no_writes_and_no_judge_call():
+    open_child = {"state": "open", "state_reason": None, "labels": [], "parent": 1}
+    open_epic_child = {"state": "open", "state_reason": None, "labels": ["epic"], "parent": 1}
+    h = FakeHost(
+        [_epic(1), _epic(2), _epic(3), _epic(4)],
+        {10: _closed(), 20: open_child, 30: open_epic_child, 40: _closed()},
+        {2: [20], 3: [30], 4: [40]},
+        comments={4: ["keep this one <!-- sigma:keep-open -->"]}, judge=_met)
+    r = _sweep(h)
+    assert (h.closed, h.posted, h.followups, h.judged) == ([], [], [], [])
+    assert r["skipped"] == {1: "no_children", 2: "open_children", 3: "open_child_epic", 4: "keep_open"}
+
+
+def test_second_sweep_with_no_change_posts_nothing_new():
+    gap = {"met": False, "gaps": [{"ref": 11, "item": "ship the exporter"}]}
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed(state_reason="not_planned")}, {1: [10, 11]},
+                 judge=lambda p: gap)
+    _sweep(h)
+    again = _sweep(h)
+    assert len(h.posted) == 1 and len(h.followups) == 1 and again["flagged"] == []
+
+
+def test_changed_gaps_comment_again_but_never_refile_a_known_followup():
+    first = {"met": False, "gaps": [{"ref": 11, "item": "a"}]}
+    state = {"v": first}
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed()}, {1: [10, 11]}, judge=lambda p: state["v"])
+    _sweep(h)
+    state["v"] = {"met": False, "gaps": [{"ref": 11, "item": "a"}, {"ref": 12, "item": "b"}]}
+    _sweep(h)
+    assert len(h.posted) == 2 and len(h.followups) == 2
+
+
+def test_flag_mode_never_closes_and_never_files():
+    gap = {"met": False, "gaps": [{"ref": 11, "item": "x"}]}
+    h = FakeHost([_epic(1), _epic(2)], {10: _closed(), 20: _closed(), 11: _closed()}, {1: [10], 2: [20]},
+                 judge=lambda p: gap if p["epic"] == 1 else {"met": True, "gaps": []})
+    _sweep(h, mode="flag")
+    assert h.closed == [] and h.followups == [] and len(h.posted) == 2
+    assert len(_sweep(h, mode="flag")["closed"]) == 0 and len(h.posted) == 2
+
+
+def test_default_mode_is_flag_and_off_touches_nothing():
+    es = _mod()
+    assert es.mode({}) == "flag" and es.mode({"epics": {"auto_close": "bogus"}}) == "off"
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=_met)
+    _sweep(h, mode="off")
+    assert (h.closed, h.posted, h.judged) == ([], [], [])
+    assert es.sweep(h, {}, apply=True)["mode"] == "flag" and h.closed == []
+
+
+def test_close_mode_without_a_judge_never_closes():
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=None)
+    r = _sweep(h)
+    assert h.closed == [] and h.posted == [] and r["skipped"] == {1: "no_judge"}
+
+
+def test_dry_run_writes_nothing():
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=_met)
+    r = _sweep(h, apply=False)
+    assert (h.closed, h.posted, h.recorded) == ([], [], []) and r["would_close"] == [1]
+
+
+def test_unreadable_reference_is_a_gap_not_a_pass():
+    h = FakeHost([_epic(body="Tracks: #77")], {10: _closed()}, {1: [10]}, judge=_met)
+    _sweep(h)
+    assert h.closed == [] and len(h.posted) == 1 and "#77" in h.posted[0][1]
+
+
+def test_alias_label_and_summary_line():
+    es = _mod()
+    h = FakeHost([_epic(labels=("type:epic",))], {10: _closed()}, {1: [10]}, judge=_met)
+    r = _sweep(h, cfg={"labels": ["type:epic"]})
+    assert r["closed"] == [1]
+    assert es.summary(r) == "epic sweep (close): 1 closed, 0 flagged, 0 skipped"
+
+
+def test_keep_open_label_also_exempts():
+    h = FakeHost([_epic(labels=("epic", "sigma:keep-open"))], {10: _closed()}, {1: [10]}, judge=_met)
+    assert _sweep(h)["skipped"] == {1: "keep_open"} and h.closed == []
+
+
+def test_unconfigured_alias_is_not_an_epic():
+    h = FakeHost([_epic(labels=("type:epic",))], {10: _closed()}, {1: [10]}, judge=_met)
+    _sweep(h)
+    assert h.closed == [] and h.posted == []
+
+
+def test_shrinking_gap_set_comments_once_then_stays_silent():
+    state = {"v": {"met": False, "gaps": [{"ref": 11, "item": "a"}, {"ref": 12, "item": "b"}]}}
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed()}, {1: [10, 11]}, judge=lambda p: state["v"])
+    _sweep(h)
+    state["v"] = {"met": False, "gaps": [{"ref": 12, "item": "b"}]}
+    for _ in range(4):
+        _sweep(h)
+    assert len(h.posted) == 2
+
+
+def test_failed_followup_is_retried_and_flag_markers_do_not_block_close_mode():
+    gap = {"met": False, "gaps": [{"ref": 11, "item": "a"}]}
+    h = FakeHost([_epic()], {10: _closed(), 11: _closed()}, {1: [10, 11]}, judge=lambda p: gap)
+    _sweep(h, mode="flag")
+    assert h.followups == []
+    real, calls = h.file_followup, {"n": 0}
+
+    def flaky(epic, g):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        real(epic, g)
+    h.file_followup = flaky
+    _sweep(h)
+    _sweep(h)
+    _sweep(h)
+    assert len(h.followups) == 1 and calls["n"] == 2
+
+
+def test_reworded_judge_gap_without_ref_does_not_recomment_or_refile():
+    n = {"i": 0}
+
+    def judge(p):
+        n["i"] += 1
+        return {"met": False, "gaps": [{"ref": None, "item": "wording %d" % n["i"]}]}
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=judge)
+    for _ in range(3):
+        _sweep(h)
+    assert len(h.posted) == 1 and len(h.followups) == 1
+
+
+def test_a_raising_judge_is_no_verdict_and_other_epics_still_run():
+    def judge(p):
+        if p["epic"] == 1:
+            raise RuntimeError("down")
+        return {"met": True, "gaps": []}
+    h = FakeHost([_epic(1), _epic(2)], {10: _closed(), 20: _closed()}, {1: [10], 2: [20]}, judge=judge)
+    r = _sweep(h)
+    assert r["closed"] == [2] and r["skipped"] == {1: "no_judge"}
+
+
+def test_gap_that_leaves_and_returns_is_never_filed_twice():
+    seq = iter([[11, 12], [12], [11, 12]])
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": r, "item": str(r)} for r in next(seq)]})
+    for _ in range(3):
+        _sweep(h)
+    assert sorted(k for _, k in h.followups) == ["judge:11", "judge:12"]
+
+
+def test_one_epics_failure_is_isolated_and_reported():
+    h = FakeHost([_epic(1), _epic(2)], {10: _closed(), 20: _closed()}, {1: [10], 2: [20]}, judge=_met)
+    real = h.close
+
+    def close(n, reason):
+        if n == 1:
+            raise RuntimeError("api down")
+        real(n, reason)
+    h.close = close
+    r = _sweep(h)
+    assert r["closed"] == [2] and list(r["errors"]) == [1]
+
+
+def test_unreadable_reference_files_no_followup_and_a_mention_of_the_marker_does_not_exempt():
+    h = FakeHost([_epic(body="Tracks: #77"), _epic(2)], {10: _closed(), 20: _closed()}, {1: [10], 2: [20]},
+                 comments={2: ["do not add sigma:keep-open here"]}, judge=_met)
+    r = _sweep(h)
+    assert h.followups == [] and [n for n, _ in h.posted] == [1, 2] and r["closed"] == [2]
