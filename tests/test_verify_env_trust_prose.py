@@ -5,6 +5,8 @@
 - The operator gesture in docs/cloud-sessions.md, run exactly as written from a repository root that plants
   `json.py` and `hashlib.py`, prints the approval value and imports nothing from that repository.
 - Only the verify path asks the new decision: a fourth caller would widen what the environment value grants.
+  #2320 (owner decision): the before run is part of that path and asks from inside `loop.py`, for the verify
+  command only, so the caller set is unchanged.
   #2085 adds the one record-time caller, `acceptance.py`, through `goal_command_conflict`, which can only REFUSE:
   the regex below names it, and `acceptance.py` never calls the deciding functions itself.
 

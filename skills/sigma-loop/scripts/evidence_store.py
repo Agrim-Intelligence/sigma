@@ -5,7 +5,9 @@ WHY. `.sdlc/state/` is container-local and git-ignored. A cloud container is del
 goal resumed in a fresh container had no record of phases that really ran, and `phase_report start review` and
 `work.py merge` refused it. Plans already survive (a `sigma:plan-copy` comment); these two files did not.
 
-WHAT. `persist` (called by `work.py commit`, before `git add -A`) copies the two local files into the goal's
+#2320 adds a third, the before run (`before_run.py`), kept the same way.
+
+WHAT. `persist` (called by `work.py commit`, before `git add -A`) copies the local files into the goal's
 WORKTREE at `.sdlc/evidence/goals/<stem>/` with a `MANIFEST.json` of sha256 digests, so the commit carries them
 to the pushed goal branch. `restore` (called by the review-start and phase-record gates) reads them back from the
 goal branch with `git show`, verifies every digest, and writes a local file ONLY when that file is absent or
@@ -24,9 +26,9 @@ SHADOWING. `.sdlc` is resolved to an absolute path. When it sits inside a LINKED
 checkout) both verbs refuse with `worktree_sdlc`, rather than write the evidence into a directory the next
 container will not read.
 
-GROWTH. One directory per goal, two files, each capped at MAX_BYTES; a larger file is not copied and the note says
+GROWTH. One directory per goal, three files, each capped at MAX_BYTES; a larger file is not copied and the note says
 so. Nothing prunes merged goals' directories: the lever is `git rm -r .sdlc/evidence/goals/<stem>` in an ordinary
-commit. At 100x goals that is 100x ~2 files; not measured.
+commit. At 100x goals that is 100x ~3 files; not measured.
 
 HOST-AGNOSTIC: Sigma's own Python and git only, no host hook.
 """
@@ -40,7 +42,7 @@ EVIDENCE_DIR = ".sdlc/evidence/goals"
 MANIFEST = "MANIFEST.json"
 MAX_BYTES = 2 * 1024 * 1024
 #: stored name -> (module, function) that gives the local path
-FILES = {"witness.jsonl": "witness", "phase-log.jsonl": "actionlog"}
+FILES = {"witness.jsonl": "witness", "phase-log.jsonl": "actionlog", "before-run.jsonl": "before_run"}
 
 # Typed reasons (the first word of every refusal string).
 WORKTREE_SDLC = "worktree_sdlc"
@@ -70,6 +72,8 @@ def _local_path(sdlc_dir, goal, name):
         raise ValueError(f"unsafe goal {goal!r}: {bad}")
     if name == "witness.jsonl":
         return _load("witness").path(sdlc_dir, stem)
+    if name == "before-run.jsonl":
+        return _load("before_run").path(sdlc_dir, stem)
     return pathlib.Path(sdlc_dir) / "state" / "log" / f"{stem}.jsonl"
 
 
@@ -168,6 +172,27 @@ def _candidate_revs(sdlc_dir, goal):
     else:
         revs += ["origin/sdlc/" + stem, "sdlc/" + stem]
     return revs
+
+
+def branch_copy(sdlc_dir, goal, name):
+    """#2320: the goal branch's copy of evidence file `name`, digest verified, or None. Writes NOTHING, and reads
+    the branch even when the local file is non-empty (which `restore` leaves alone). Raises when git cannot run."""
+    stem = _stem(goal)
+    if shadow_reason(sdlc_dir):
+        return None
+    root = pathlib.Path(sdlc_dir).resolve().parent
+    for rev in _candidate_revs(sdlc_dir, stem):
+        base = f"{rev}:{EVIDENCE_DIR}/{stem}"
+        rc, raw = _git(root, "show", f"{base}/{MANIFEST}")
+        if rc:
+            continue
+        entry = (json.loads(raw.decode("utf-8")).get("files") or {}).get(name)
+        if not isinstance(entry, dict):
+            continue
+        rc, data = _git(root, "show", f"{base}/{name}")
+        if not rc and _sha(data) == entry.get("sha256") and len(data) <= MAX_BYTES:
+            return data
+    return None
 
 
 def restore(sdlc_dir, goal, revs=None):

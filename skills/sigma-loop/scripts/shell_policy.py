@@ -10,8 +10,8 @@ decision) and every read failure means "no".  This module deliberately has no
 configuration-file fallback: accepting one would let an untrusted repository
 authorize its own shell command.
 
-#2066 adds one narrower source, for the VERIFY PATH only (`loop.py verify` and
-`loop.py red`): an operator-owned environment value, `SIGMA_TRUSTED_VERIFY_SHA256`,
+#2066 adds one narrower source, for the VERIFY PATH only (`loop.py verify`,
+`loop.py red` and, #2320, the before run that `loop.before_run_proving` executes): an operator-owned environment value, `SIGMA_TRUSTED_VERIFY_SHA256`,
 equal to `approval_value(<origin owner/name>, <command>)` for every command that
 path is about to run.  `verify_decision` asks the Git-local opt-in first, then the
 environment value; `repository_shell_commands_allowed` never reads the environment,

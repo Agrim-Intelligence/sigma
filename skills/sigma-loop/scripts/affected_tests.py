@@ -79,7 +79,7 @@ def record_group(root, sdlc_name, unit, goal, files):
     return path
 
 
-def _map_files(plan, root):
+def _map_files(plan, root, missing_ok=False):
     """-> (files, None) or (None, reason). One file per `path::name` part; any other form is not judged."""
     reuse = _reuse()
     lines = reuse._section_lines(plan, "Test map")
@@ -96,13 +96,15 @@ def _map_files(plan, root):
             if ">" in part or re.match(r"[a-z][a-z0-9_-]*:\s", part):
                 return None, "a ## Test map entry is runner-form (%s), which this selection does not judge" % part[:40]
             name = part.split("::")[0].strip()
+            if missing_ok and name and not name.startswith(("/", "..")) and not (pathlib.Path(root) / name).exists():
+                continue                  # #2320: before implementation, a planned new test is not there yet
             if not name or not (pathlib.Path(root) / name).is_file() or name.startswith(("/", "..")):
                 return None, "a ## Test map file is missing on disk (%s)" % (name or "empty")
             files.add(pathlib.PurePosixPath(name).as_posix())
     return files, None
 
 
-def select(config, plan, root, sdlc_name, base, changed, trust):
+def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False):
     """-> None when the feature is off; else a dict `{full, files, omitted, command, reason, group}`.
     `changed` is the list of paths the goal changed (None when it could not be read); `trust` the verify trust source."""
     try:
@@ -125,7 +127,7 @@ def select(config, plan, root, sdlc_name, base, changed, trust):
         shared = [p for p in changed if _SHARED.search(p)]
         if shared:
             return _full("the change touches shared test or build config (%s)" % shared[0])
-        mapped, why = _map_files(plan, root)
+        mapped, why = _map_files(plan, root, missing_ok)
         if mapped is None:
             return _full(why)
         group, omitted = set(), 0
@@ -140,6 +142,8 @@ def select(config, plan, root, sdlc_name, base, changed, trust):
                 else:
                     group.add(name)
         files = sorted(mapped | group)
+        if not files:
+            return _full("nothing in the selection exists yet")
         return {"full": False, "files": files, "omitted": omitted, "reason": "affected-only",
                 "command": conf["command"].replace("{files}", shlex.join(files)), "group": len(group),
                 "mapped": sorted(mapped)}
