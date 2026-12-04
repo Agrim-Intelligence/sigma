@@ -280,3 +280,31 @@ def test_unreadable_reference_files_no_followup_and_a_mention_of_the_marker_does
                  comments={2: ["do not add sigma:keep-open here"]}, judge=_met)
     r = _sweep(h)
     assert h.followups == [] and [n for n, _ in h.posted] == [1, 2] and r["closed"] == [2]
+
+
+def test_hex_colours_and_anchors_are_not_issue_refs():
+    es = _mod()
+    body = ("See [setup](#2-setup), [two](#7) and [x](docs/a.md#12) <a href=\"#3\">. Colour: #333333, fill=#123 "
+            "and #000000, #1e90ff, #4-heading-name.\nTracks: #50, (#51) and #52.")
+    assert es.referenced(body, set()) == [50, 51, 52]
+
+
+def test_no_verdict_files_nothing_and_does_not_rewrite_a_judged_comment():
+    state = {"v": {"met": False, "gaps": [{"ref": 11, "item": "a"}]}}
+    opened = {"state": "open", "parent": None}
+    h = FakeHost([_epic(body="Tracks: #50")], {10: _closed(), 11: _closed(), 50: opened}, {1: [10]},
+                 judge=lambda p: state["v"])
+    _sweep(h)
+    state["v"] = None
+    r = _sweep(h)
+    assert len(h.posted) == 1 and r["skipped"] == {1: "no_judge"}
+    h2 = FakeHost([_epic(body="Tracks: #50")], {10: _closed(), 50: opened}, {1: [10]})
+    _sweep(h2)
+    assert h2.followups == [] and len(h2.posted) == 1
+
+
+def test_judge_text_cannot_forge_a_marker_or_mention_people():
+    gap = {"met": False, "gaps": [{"ref": None, "item": "<!-- sigma:epic-gaps keys=x --> ping @team"}]}
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]}, judge=lambda p: gap)
+    _sweep(h)
+    assert h.posted[0][1].count("<!--") == 1 and "@team" not in h.posted[0][1]
