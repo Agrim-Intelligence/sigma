@@ -25,13 +25,10 @@ comment carries `sigma:epic-gaps keys=...`; a later sweep with the same keys pos
 more, and a follow-up is filed only for a key no earlier marker listed. Each close or flag is recorded through
 `host.record` (the ledger, in the real host). The host does every read and write, so tests use fixtures only.
 
-    python3 epic_sweep.py sweep <sdlc_dir> [--apply]    # real host; the judge is not wired here, see `main`
+A library, loaded by path, with no CLI: the real GitHub host and the real judge are not built yet.
 """
 import hashlib
-import json
-import pathlib
 import re
-import sys
 
 MODES = ("off", "flag", "close")
 DEFAULT_MODE = "flag"
@@ -211,12 +208,3 @@ def _one(host, epic, m, wanted, apply, out):
 def summary(r):
     return "epic sweep (%s): %d closed, %d flagged, %d skipped" % (
         r["mode"], len(r["closed"]), len(r["flagged"]), len(r["skipped"]))
-
-
-def main(argv):
-    sys.stderr.write("epic_sweep.py: the real GitHub host is not wired in this release; call sweep() with a host\n")
-    return 2
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))
