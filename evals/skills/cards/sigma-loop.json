@@ -266,6 +266,14 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/epic_sweep.py",
+      "role": "library"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/evidence_store.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-loop/scripts/rulebook_cfg.py",
       "role": "library"
     },
@@ -776,14 +784,6 @@
     {
       "path": "skills/sigma-loop/scripts/watch_daemon.py",
       "role": "gesture"
-    },
-    {
-      "path": "skills/sigma-loop/scripts/epic_sweep.py",
-      "role": "gesture"
-    },
-    {
-      "path": "skills/sigma-loop/scripts/evidence_store.py",
-      "role": "library"
     },
     {
       "path": "skills/sigma-loop/scripts/witness.py",
