@@ -266,6 +266,10 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/epic_sweep.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-loop/scripts/rulebook_cfg.py",
       "role": "library"
     },
