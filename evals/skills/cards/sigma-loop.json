@@ -14,6 +14,10 @@
       "role": "gesture"
     },
     {
+      "path": "skills/sigma-loop/scripts/affected_tests.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-loop/scripts/actionlog.py",
       "role": "library"
     },
