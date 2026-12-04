@@ -255,3 +255,13 @@ def test_the_resource_guarded_path_runs_the_selected_command_too(monkeypatch, tm
     monkeypatch.setattr(lp, "_load", lambda name: Guard if name == "resource_guard" else real(name))
     assert lp.verify_goal(sdlc, "42") == 0
     assert seen == [["echo only tests/test_a.py > ran.txt"]]
+
+
+def test_an_affected_run_skips_the_known_flake_exception(monkeypatch, tmp_path):
+    lp = _loop()
+    sdlc, plan = _repo(tmp_path)
+    _arm(monkeypatch, lp, tmp_path, plan)
+    called = []
+    monkeypatch.setattr(lp, "_known_flakes_verdict", lambda *a, **k: called.append(1))
+    assert lp.verify_goal(sdlc, "42") == 0
+    assert called == []
