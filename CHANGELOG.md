@@ -4,6 +4,10 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **Saved goal evidence carries no machine-local path (#2341)**: `work.py commit` now passes every file it copies into `.sdlc/evidence/goals/<goal>/` (phase log, red journal, before run, plan) through the same scrub as plans and research, so a home directory, this checkout's root or the goal worktree's root is never committed. A reviewed plan that holds one is not copied (rewriting would void its review) and the commit says so. The before run compares recorded and declared verify commands after the same scrub, so a restored copy is still accepted; two commands that differ only in such a path now count as the same. Not measured: a real cloud relaunch
+
+- **A goal's plan can no longer go missing without review noticing, and only tests the goal added owe a red (#2333)**: the plan now travels with the other goal evidence, and `phase_report.py start review` refuses when the plan is absent but the phase record, red journal, evidence manifest or tracked files on the goal branch show the goal had one (a goal that never had a plan is not held up). A planned node owes an assertion red only if it did not exist on the base, judged from the base's file text; a parametrised id, class member, imported or decorated name, or an unreadable base is not judged and owes red, and `loop.py red` no longer calls an existing file "new". Not measured: a real cloud relaunch
+
 ## 1.0.39 — 2026-12-04 — proof before building, affected-only tests by default, goal evidence that survives a relaunch
 
 Your project's verify command now runs on the unchanged code and is recorded before implementation starts. Affected-only verify is on by default on a feature branch. Goal evidence is saved on the goal branch.

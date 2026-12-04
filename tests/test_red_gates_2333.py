@@ -72,6 +72,18 @@ def test_branch_phase_log_alone_proves_there_was_a_plan(world):
     assert "plan is missing" in (gate(fresh) or "")
 
 
+def test_branch_red_journal_with_a_planned_red_proves_there_was_a_plan(world):
+    (world.sdlc / "state/witness/7.jsonl").write_text(json.dumps(
+        {"test": "t::a", "provenance": rg.PROVENANCE, "kind": "assertion"}) + "\n")
+    (world.sdlc / "state/log/7.jsonl").unlink()
+    mod("evidence_store").persist(world.sdlc, "7", world.wt)
+    push_goal(world)
+    fresh = enforced(relaunch(world))
+    (fresh / "state/witness").mkdir(parents=True)
+    (fresh / "state/witness/7.jsonl").write_text('{"test": "t::b", "kind": "assertion"}\n')   # non-empty: no restore
+    assert "plan is missing" in (gate(fresh) or "")
+
+
 def test_branch_manifest_listing_a_plan_proves_there_was_one(world):
     write_plan(world.sdlc)
     no_journal(world.sdlc)
@@ -201,7 +213,8 @@ def test_unreadable_base_or_diff_requires_every_node():
 
 def test_with_a_new_file_a_new_test_in_an_existing_file_also_owes_red():
     items = ["tests/test_n.py::test_a", F + "::test_old", F + "::test_added", F + "::TestC::test_m"]
-    assert rg.required_red(items, {"tests/test_n.py"}, judge())[0] == [items[0], items[2]]
+    required, existing = rg.required_red(items, {"tests/test_n.py"}, judge())
+    assert required == [items[0], items[2], items[3]] and existing == [items[1]]   # the class member cannot be judged
 
 
 def test_file_selectors_are_judged_by_the_tests_the_file_gained():
@@ -253,3 +266,41 @@ def test_the_real_base_reader_and_the_review_start_gate(world, monkeypatch):
     (world.sdlc / "state/witness/7.jsonl").write_text(json.dumps(
         {"test": "tests/test_x.py::test_added", "provenance": rg.PROVENANCE, "kind": "assertion"}) + "\n")
     assert pg._red_before_review(world.sdlc, "7") is None
+
+
+# --- controls added after breaking each clause once -----------------------------------------------------------------
+
+def test_a_runner_node_is_never_judged_old():
+    items = ["tools: " + F, "tests/test_n.py::test_a"]
+    assert rg.required_red(items, {"tests/test_n.py"}, judge(cur=BASE))[0] == items
+
+
+def test_an_unreadable_base_does_not_make_a_node_old_next_to_a_new_one():
+    j = rg.node_judge(lambda f: None, lambda f: CUR)
+    items = [F + "::test_old", "tests/test_n.py::test_a"]
+    assert rg.required_red(items, {"tests/test_n.py"}, j)[0] == items
+
+
+def test_a_name_defined_twice_on_the_base_cannot_be_judged():
+    twice = BASE + "\ndef test_old():\n    pass\n"
+    items = [F + "::test_old", F + "::test_added"]
+    assert rg.required_red(items, set(), judge(base=twice, cur=twice + "\ndef test_added():\n    pass\n"))[0] == items
+
+
+def test_a_leaking_reviewed_plan_keeps_the_branch_copy_listed(world, monkeypatch):
+    es = mod("evidence_store")
+    write_plan(world.sdlc)
+    es.persist(world.sdlc, "7", world.wt)
+    write_plan(world.sdlc, PLAN + "see %s/x.py\n" % world.main.resolve())
+    real = es._load
+
+    def load(name):
+        m = real(name)
+        if name == "artifact_paths":
+            m._bound_elsewhere = lambda *a: True
+        return m
+    monkeypatch.setattr(es, "_load", load)
+    note, _ = es.persist(world.sdlc, "7", world.wt)
+    copy = world.wt / ".sdlc/evidence/goals/7"
+    assert "plan.md not copied" in note and (copy / "plan.md").read_text() == PLAN
+    assert "plan.md" in json.loads((copy / "MANIFEST.json").read_text())["files"]

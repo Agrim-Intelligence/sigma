@@ -7,6 +7,16 @@ goal resumed in a fresh container had no record of phases that really ran, and `
 
 #2320 adds a third, the before run (`before_run.py`), kept the same way.
 
+#2333 adds the goal's PLAN (`plan.md`, from `.sdlc/plans/<goal>*.md`): the review-start gate reads the plan from the
+main checkout, so a fresh container with no plan used to read as "nothing to check". The plan is replaced (never
+line-unioned) with the local one when there is one, and kept when there is none. Whether a goal HAD a plan is
+decided in `phase_gate`, from this manifest, the goal branch's phase log and its tracked plan files.
+
+#2341 NO MACHINE-LOCAL PATH. Everything copied here is committed, so every file passes through
+`artifact_paths.scrub_text` first (home paths, this checkout's root, the goal worktree's root). A plan whose exact
+bytes are bound elsewhere under `.sdlc/state` (a recorded review) is NOT copied if it holds a leak: rewriting it
+would void that record. Scrubbing is idempotent, so the union with an earlier copy stays free of duplicates.
+
 WHAT. `persist` (called by `work.py commit`, before `git add -A`) copies the local files into the goal's
 WORKTREE at `.sdlc/evidence/goals/<stem>/` with a `MANIFEST.json` of sha256 digests, so the commit carries them
 to the pushed goal branch. `restore` (called by the review-start and phase-record gates) reads them back from the
@@ -42,7 +52,8 @@ EVIDENCE_DIR = ".sdlc/evidence/goals"
 MANIFEST = "MANIFEST.json"
 MAX_BYTES = 2 * 1024 * 1024
 #: stored name -> (module, function) that gives the local path
-FILES = {"witness.jsonl": "witness", "phase-log.jsonl": "actionlog", "before-run.jsonl": "before_run"}
+FILES = {"witness.jsonl": "witness", "phase-log.jsonl": "actionlog", "before-run.jsonl": "before_run",
+         "plan.md": "plans"}
 
 # Typed reasons (the first word of every refusal string).
 WORKTREE_SDLC = "worktree_sdlc"
@@ -74,6 +85,8 @@ def _local_path(sdlc_dir, goal, name):
         return _load("witness").path(sdlc_dir, stem)
     if name == "before-run.jsonl":
         return _load("before_run").path(sdlc_dir, stem)
+    if name == "plan.md":
+        return pathlib.Path(sdlc_dir) / "plans" / f"{stem}.md"
     return pathlib.Path(sdlc_dir) / "state" / "log" / f"{stem}.jsonl"
 
 
@@ -104,6 +117,40 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _scrubbed(ap, raw, roots):
+    """(text without a machine-local path, number of rewrites). ValueError when the bytes are not UTF-8."""
+    try:
+        return ap.scrub_text(raw.decode("utf-8"), roots)
+    except UnicodeDecodeError as exc:
+        raise ValueError("not UTF-8, so it cannot be checked for local paths (%s)" % exc)
+
+
+def _compose(sdlc_dir, stem, name, kept, ap, roots):
+    """(bytes to commit or None, note) for evidence file `name`. `kept` is what the worktree copy already holds."""
+    if name == "plan.md":
+        plan = _load("review_context").phase_doc_file(sdlc_dir, stem, "plans")
+        if plan is None:
+            return (kept or None), ""                       # no local plan: the branch's copy stays as it is
+        raw = pathlib.Path(plan).read_bytes()
+        text, hits = _scrubbed(ap, raw, roots)
+        if hits and ap._bound_elsewhere(sdlc_dir, _sha(raw)):
+            return (kept or None), ("plan.md not copied: it holds %d local path(s) and its exact bytes are bound by a "
+                                    "recorded review; edit the plan, re-review it, then commit again" % hits)
+        return text.encode("utf-8"), ""
+    local = _local_path(sdlc_dir, stem, name)
+    mine = local.read_bytes() if local.exists() else b""
+    if not mine and not kept:
+        return None, ""
+    have = _scrubbed(ap, kept, roots)[0].encode("utf-8").splitlines()
+    seen = set(have)
+    lines = list(have)
+    for line in _scrubbed(ap, mine, roots)[0].encode("utf-8").splitlines():
+        if line.strip() and line not in seen:
+            seen.add(line)
+            lines.append(line)
+    return b"\n".join(lines) + b"\n", ""
+
+
 def persist(sdlc_dir, goal, worktree):
     """Copy the local evidence into `worktree`'s `.sdlc/evidence/goals/<stem>/`. -> (note, refusal).
 
@@ -115,34 +162,35 @@ def persist(sdlc_dir, goal, worktree):
         return "", reason
     stem = _stem(goal)
     target = pathlib.Path(worktree) / EVIDENCE_DIR / stem
+    ap = _load("artifact_paths")
+    roots = (pathlib.Path(sdlc_dir).resolve().parent, worktree)
     files, notes = {}, []
     for name in FILES:
-        local = _local_path(sdlc_dir, stem, name)
-        try:
-            mine = local.read_bytes() if local.exists() else b""
-        except OSError:
-            mine = b""
         dest = target / name
         try:
             kept = dest.read_bytes() if dest.exists() else b""
         except OSError:
             kept = b""
-        if not mine and not kept:
+        try:
+            data, note = _compose(sdlc_dir, stem, name, kept, ap, roots)
+        except (OSError, ValueError) as exc:
+            notes.append("%s not copied: %s" % (name, exc))
             continue
-        have = kept.splitlines()
-        seen = set(have)
-        lines = list(have) + [l for l in mine.splitlines() if l.strip() and l not in seen]
-        data = b"\n".join(lines) + b"\n"
+        if note:
+            notes.append(note)
+        if data is None:
+            continue
         if len(data) > MAX_BYTES:
             notes.append("%s not copied: %d bytes is over the %d cap" % (name, len(data), MAX_BYTES))
             continue
         try:
             target.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
+            if data != kept:
+                dest.write_bytes(data)
         except OSError as exc:
             notes.append("%s not copied: %s" % (name, exc))
             continue
-        files[name] = {"sha256": _sha(data), "bytes": len(data), "lines": len(lines)}
+        files[name] = {"sha256": _sha(data), "bytes": len(data), "lines": len(data.splitlines())}
     if not files:
         return "; ".join(notes), ""
     try:
@@ -195,6 +243,43 @@ def branch_copy(sdlc_dir, goal, name):
     return None
 
 
+def branch_lists(sdlc_dir, goal, name):
+    """#2333: whether a goal branch's manifest NAMES evidence file `name` (digest not checked: a damaged copy still
+    proves the file existed). False when no branch carries a manifest. Raises when git cannot run."""
+    stem = _stem(goal)
+    if shadow_reason(sdlc_dir):
+        return False
+    root = pathlib.Path(sdlc_dir).resolve().parent
+    for rev in _candidate_revs(sdlc_dir, stem):
+        rc, raw = _git(root, "show", f"{rev}:{EVIDENCE_DIR}/{stem}/{MANIFEST}")
+        if rc:
+            continue
+        try:
+            if name in (json.loads(raw.decode("utf-8")).get("files") or {}):
+                return True
+        except ValueError:
+            return True                 # a manifest that exists but cannot be read: do not call the goal plan-less
+    return False
+
+
+def branch_tracks_plan(sdlc_dir, goal):
+    """#2333: whether the goal branch tracks a plan file of this goal under `.sdlc/plans/`, by the one naming rule
+    `review_context.phase_doc_file` uses. Raises when git cannot run."""
+    stem = _stem(goal)
+    root = pathlib.Path(sdlc_dir).resolve().parent
+    exact, pattern = _load("review_context")._artifact_names(stem)
+    import fnmatch
+    for rev in _candidate_revs(sdlc_dir, stem):
+        rc, out = _git(root, "ls-tree", "--name-only", rev, ".sdlc/plans/")
+        if rc:
+            continue
+        for line in out.decode("utf-8", "replace").splitlines():
+            base = line.rsplit("/", 1)[-1]
+            if base in exact or (pattern and fnmatch.fnmatch(base, pattern)):
+                return True
+    return False
+
+
 def restore(sdlc_dir, goal, revs=None):
     """Restore absent local evidence from the goal branch. -> (restored_names, reason).
 
@@ -208,7 +293,7 @@ def restore(sdlc_dir, goal, revs=None):
 
 def _restore(sdlc_dir, goal, revs):
     stem = _stem(goal)
-    missing = [n for n in FILES if _empty(_local_path(sdlc_dir, stem, n))]
+    missing = [n for n in FILES if _absent(sdlc_dir, stem, n)]
     if not missing:
         return [], ""
     reason = shadow_reason(sdlc_dir)
@@ -243,6 +328,14 @@ def _restore(sdlc_dir, goal, revs):
             return got, ""
         why = "%s: %s carries no copy of %s" % (NO_EVIDENCE, rev, ", ".join(missing))
     return [], why
+
+
+def _absent(sdlc_dir, stem, name):
+    """Whether local evidence file `name` is missing or empty (the plan: no plan of this goal under any name)."""
+    if name == "plan.md":
+        plan = _load("review_context").phase_doc_file(sdlc_dir, stem, "plans")
+        return plan is None or _empty(plan)
+    return _empty(_local_path(sdlc_dir, stem, name))
 
 
 def _empty(path):

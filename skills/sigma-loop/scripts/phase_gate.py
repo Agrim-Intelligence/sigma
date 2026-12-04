@@ -280,6 +280,53 @@ def _implement_started(sdlc_dir, goal):
     return started(rows)
 
 
+_PLAN_PHASES = ("plan", "plan_review", "implement")
+
+
+def _had_plan(sdlc_dir, goal):
+    """#2333: '' when nothing shows this goal ever had a plan, else the first piece of proof as a short phrase.
+    Looked for where a fresh container can still see it: the local phase log and witness journal, then the goal
+    branch's copies of both, its evidence manifest, and plan files it tracks. A goal that never recorded a plan
+    phase, a plan review, an implement start or a planned red has none, and is not held up. Raises when it cannot
+    be read; the caller refuses then."""
+    es, rg = _load("evidence_store"), _load("red_green")
+
+    def planned(rows):
+        return any(isinstance(r, dict) and (
+            (r.get("kind") == "phase" and r.get("phase") in _PLAN_PHASES)
+            or (r.get("kind") == "verdict" and r.get("phase") == "plan_review")) for r in rows)
+
+    def jsonl(data):
+        out = []
+        for line in (data or b"").decode("utf-8", "replace").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+    if planned(_rows(sdlc_dir, goal)):
+        return "the local phase record shows its plan phase"
+    if any(r.get("provenance") == rg.PROVENANCE for r in rg._witness().witnesses(sdlc_dir, goal)):
+        return "the local red journal holds a red recorded against its plan"
+    if planned(jsonl(es.branch_copy(sdlc_dir, goal, "phase-log.jsonl"))):
+        return "the goal branch's phase record shows its plan phase"
+    if any(isinstance(r, dict) and r.get("provenance") == rg.PROVENANCE
+           for r in jsonl(es.branch_copy(sdlc_dir, goal, "witness.jsonl"))):
+        return "the goal branch's red journal holds a red recorded against its plan"
+    if es.branch_lists(sdlc_dir, goal, "plan.md"):
+        return "the goal branch's evidence manifest lists its plan"
+    if es.branch_tracks_plan(sdlc_dir, goal):
+        return "the goal branch tracks a plan file"
+    return ""
+
+
+def _plan_missing(sdlc_dir, goal, why):
+    return ("review may not start: this goal's plan is missing (%s), so the planned tests cannot be checked for a "
+            "red. Restore it: `work.py commit` copies the plan into the goal branch's evidence, so commit it from "
+            "the container that has it, or put the plan back at `%s/plans/%s.md` and start review again"
+            % (why, sdlc_dir, goal))
+
+
 def _red_before_review(sdlc_dir, goal):
     """#2116: the refusal text when `verify.enforce` is on and a planned pytest selector has no red row, else None.
     Only goals whose plan holds pytest selectors are asked: a `none:` plan, a runner plan (its red depends on the
@@ -295,9 +342,17 @@ def _red_before_review(sdlc_dir, goal):
         return None
     _load("evidence_store").restore(sdlc_dir, goal)     # #2294: a fresh container's journal comes back from the branch
     plan = _load("review_context").phase_doc_file(sdlc_dir, goal, "plans")
+    if plan is None:                                   # #2333: no plan on disk is "nothing to check" ONLY if there never was one
+        try:
+            had = _had_plan(sdlc_dir, goal)
+        except Exception as exc:                       # noqa: BLE001 - history that cannot be read is not a pass
+            return _plan_missing(sdlc_dir, goal, f"whether it had one could not be read ({type(exc).__name__}: {exc})")
+        if had:
+            return _plan_missing(sdlc_dir, goal, had)
     work = _load("work")
     rec = work._record(sdlc_dir, goal)                 # #2313: existing suites are held to green only
-    missing = rg.planned_without_red(sdlc_dir, goal, plan, new_files=work.goal_added_files(rec) if rec else None)
+    missing = rg.planned_without_red(sdlc_dir, goal, plan, new_files=work.goal_added_files(rec) if rec else None,
+                                     judge=work.goal_node_judge(rec) if rec else None)
     if not missing:
         return None
     return ("review may not start: the planned tests have no recorded red (no assertion failure was seen before the "
