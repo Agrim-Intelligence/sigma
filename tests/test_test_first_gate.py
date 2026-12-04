@@ -347,7 +347,7 @@ def test_documented_cli_real_git_never_red_is_nonzero(case):
     proc = subprocess.run(['python3', str(S / 'work.py'), 'pr', '.sdlc', '42'], cwd=root,
                           env={**os.environ, 'SIGMA_RUN_ID': 'test-267'}, capture_output=True, text=True)
     assert proc.returncode == 4, (proc.stdout, proc.stderr)
-    assert 'no matching assertion red before green' in proc.stdout
+    assert 'red_record_lost' in proc.stdout     # #2313: no journal at all is typed, still a refusal (exit 4)
 
 
 @pytest.mark.parametrize('at', [None, '1', float('nan'), float('inf'), True])
@@ -627,7 +627,7 @@ def test_skipping_red_is_refused_by_the_pr_gate(case, monkeypatch, capsys):
     assert lp.red_goal(case[1], '42') == 1        # a green tree has no red to record
     assert lp.verify_goal(case[1], '42') == 0
     data = json.loads(lp.state.evidence_path(case[1], '42').read_text())
-    assert 'no matching assertion red before green' in refusal(case, data['test_first'])
+    assert 'red_record_lost' in refusal(case, data['test_first'])    # #2313: no journal at all is typed
 
 
 def test_red_on_different_test_bytes_is_refused_by_the_pr_gate(case, monkeypatch):

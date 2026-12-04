@@ -7070,7 +7070,12 @@ def red_goal(sdlc_dir, goal):
     done = {r.get("test") for r in witness.witnesses(sdlc_dir, stem)
             if (r.get("provenance"), r.get("kind")) in rg.RED_PAIRS
             and r.get("observed_at") == seen.get("completed_at")}
-    recorded = [n for n in nodes if n in done]
+    # #2313: only nodes in files this goal ADDED owe a red; existing suites are held to the green verify.
+    rec = work._record(sdlc_dir, stem)
+    new_files = work.goal_added_files(rec) if rec else None
+    required = rg.required_red(nodes, new_files)[0]
+    print("loop.py red: " + rg.classification_line(nodes, new_files), file=sys.stderr)
+    recorded = [n for n in required if n in done]
     if seen.get("passed"):
         print("loop.py red: nothing is red -- every planned test passes, and a test that already "
               "passes proves nothing", file=sys.stderr)
@@ -7080,10 +7085,10 @@ def red_goal(sdlc_dir, goal):
               f"{seen.get('error') or 'no detail'}); errors, collection failures and non-assertion "
               f"failures do not count", file=sys.stderr)
         return 1
-    if len(recorded) < len(nodes):
-        print("loop.py red: PARTIAL -- the gate needs every planned node red.\n  recorded: "
+    if len(recorded) < len(required):
+        print("loop.py red: PARTIAL -- the gate needs every required node red.\n  recorded: "
               + ", ".join(recorded) + "\n  not recorded: "
-              + ", ".join(n for n in nodes if n not in done), file=sys.stderr)
+              + ", ".join(n for n in required if n not in done), file=sys.stderr)
         return 1
     weak = [n for n in recorded if (seen.get("runners") or {}).get(n, {}).get("red") == "exit"]
     print(f"loop.py red: recorded assertion red for {len(recorded)} planned test(s); make them pass, "

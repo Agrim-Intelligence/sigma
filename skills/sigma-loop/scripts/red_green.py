@@ -303,7 +303,37 @@ def unrecordable_case(plan, runners, runner_trusted):
     return None
 
 
-def planned_without_red(sdlc_dir, goal, plan):
+def node_file(node):
+    """#2313: the test file a node id or selector names (a runner id's file; a pytest id's text before `::`/`[`)."""
+    runner = parse_runner(node)
+    return runner.file if runner else str(node).split('::')[0].split('[')[0]
+
+
+def required_red(items, new_files):
+    """#2313: (required, existing) split of node ids or selectors by whether their file was ADDED by the goal's diff.
+
+    Only a file the goal added can have been written test-first; an existing suite was green before the change and
+    can never go assertion-red first. FAIL CLOSED: `new_files` of None (the diff could not be read), or no item in
+    any added file, makes EVERY item required, exactly as before -- the relaxation applies only when there is at
+    least one new test to hold the gate on."""
+    items = list(items)
+    if new_files is None:
+        return items, []
+    added = [i for i in items if node_file(i) in new_files]
+    if not added:
+        return items, []
+    return added, [i for i in items if node_file(i) not in new_files]
+
+
+def classification_line(items, new_files):
+    """The one line that says which planned files are held to red and which only to green (#2313)."""
+    required, existing = required_red(items, new_files)
+    files = lambda xs: sorted({node_file(x) for x in xs})
+    return 'red required (new files): %s; green only (existing files): %s' % (
+        ', '.join(files(required)) or 'none', ', '.join(files(existing)) or 'none')
+
+
+def planned_without_red(sdlc_dir, goal, plan, new_files=None):
     """#2116: the planned pytest selectors that have no red row in the goal's witness journal -- the gap Review may
     not start with. [] when every one has a row, and when nothing applies: no plan, or a section `selectors(plan)` (no
     runners granted) rejects -- `none:`, a runner bullet (its red depends on the trust, which `unrecordable_case`
@@ -316,7 +346,8 @@ def planned_without_red(sdlc_dir, goal, plan):
         return []
     reds = [row.get('test') for row in _witness().witnesses(sdlc_dir, goal)
             if (row.get('provenance'), row.get('kind')) in RED_PAIRS]
-    return [s for s in scope if not any(isinstance(t, str) and _selected(t, [s]) for t in reds)]
+    required = required_red(scope, new_files)[0]                # #2313: existing suites are held to green only
+    return [s for s in required if not any(isinstance(t, str) and _selected(t, [s]) for t in reds)]
 
 
 def _run(root, argv):
@@ -562,16 +593,17 @@ def _red_pairs(node):
     return {(PROVENANCE, 'assertion')}
 
 
-def refusal(sdlc_dir, goal, root, plan, proof, runners=None):
+def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None):
     """Fail closed; stream one goal's journal, retaining at most one eligible red per node.
 
     #2084: `runners` must be the CURRENT config's map. Each runner command is re-rendered from the current plan and
     config; the proof's `runners` hashes and the red row's `bound:` detail must both equal them, so editing a template
     or pattern after a red voids both."""
+    restore_reason = ''
     try:
-        _sibling('evidence_store').restore(sdlc_dir, goal)     # #2294: a fresh container's journal, from the goal branch
-    except Exception:                                          # noqa: BLE001 - nothing restored -> judged as before
-        pass
+        restore_reason = _sibling('evidence_store').restore(sdlc_dir, goal)[1]   # #2294: journal from the goal branch
+    except Exception as exc:                                   # noqa: BLE001 - nothing restored -> judged as before
+        restore_reason = str(exc)
     try:
         scope = selectors(plan, runners)
         if not isinstance(proof, dict) or proof.get('provenance') != PROVENANCE or proof.get('passed') is not True:
@@ -594,7 +626,7 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None):
         started, completed = proof.get('started_at'), proof.get('completed_at')
         if not _timestamp(started) or not _timestamp(completed) or completed < started:
             return 'invalid observed green ordering'
-        missing, rebound = set(nodes), set()
+        missing, rebound = set(required_red(nodes, new_files)[0]), set()    # #2313: only new files owe a red
         try:
             with _witness().path(sdlc_dir, goal).open() as journal:
                 for line in journal:
@@ -613,11 +645,17 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None):
                         else:
                             missing.remove(node)
         except FileNotFoundError:
-            pass
+            # #2313: no journal AT ALL is a lost record (a relaunch), not a partly red plan. Typed, so the operator is
+            # not pushed toward recreating reds by mutating finished production code.
+            return ('red_record_lost: this goal has no red journal on this machine and none was restored from the '
+                    'goal branch (%s). Do not recreate reds by editing production code: re-run `loop.py red` on '
+                    'the final tests only if they still fail against base content, else ask for `--no-tests <reason>`'
+                    % (restore_reason or 'restore found nothing to do'))
         if missing & rebound:
             return 'runner command changed since observed: ' + ', '.join(sorted(missing & rebound))
         if missing:
-            return 'no matching assertion red before green: ' + ', '.join(sorted(missing))
+            return ('no matching assertion red before green: ' + ', '.join(sorted(missing)) + ' ('
+                    + classification_line(nodes, new_files) + ')')
         return ''
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         return 'cannot validate planned test proof: ' + str(exc)
