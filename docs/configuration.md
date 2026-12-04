@@ -10,6 +10,7 @@ Defaults below are what `/sigma-init` scaffolds (`config.json.tmpl`). Not everyt
 |---|---|---|
 | `model_selection: "auto"` | off | per-goal model ceiling + per-step model/effort downgrade |
 | `verify: {"enforce": true}` | off until a command is confirmed (an empty command would refuse every `done`) | `record done` refused without fresh machine evidence (`loop.py verify`) |
+| `verify.affected` | absent (off) | #2321: on a goal whose base is a `feature/` branch, run only the plan's `## Test map` files plus the feature's group; see [Affected-only verify](#affected-only-verify-verifyaffected). The full suite still runs at landing |
 | `verify.known_flakes` | absent | #2160: a person-approved, time-limited list of tests allowed to fail a full verify; see [Known-flake exceptions](#known-flake-exceptions-verifyknown_flakes). Nothing adds an entry automatically |
 | `tests.runners.<name>` | absent (`tests` ships `{"runners": {}}`) | #2084: a non-pytest test runner a plan's `## Tests` may name: a bullet `` `vitest: ui/a.test.tsx > suite > test` `` runs the command at `tests.runners.vitest`, a string or `{"command": "...", "red_pattern": "<regex>"}`. `{file}` is the path before the first ` > ` (no `.py` suffix needed; same path checks as a pytest selector, and it may not start with `-`), `{name}` is everything after it (empty runs the whole file). Sigma `shlex`-quotes both, and checks the TEMPLATE first: a placeholder must be a whole word or follow `--flag=`; it may not be the command word, follow `eval`/`env`, a shell's `-c` (or any option cluster holding `c`, such as `-lc`), a common interpreter's eval flag (`python -c`, `node -e`/`--eval`/`-p`, `perl -e`/`-E`, `ruby -e`) or a redirection, or be the first argument of a bare shell (`sh {name}`); a template reaching code any other way (another interpreter, a wrapper script that evals its argument) is the template author's to keep safe; and a template that uses a placeholder may not contain `'`, `"`, a backtick, `$`, a backslash, a newline or carriage return, or `<<` (put those in a script the template calls, so `$VAR`, quotes and heredocs are never in a template that takes `{file}`/`{name}`). `{{` and `}}` are literal braces. Green is exit 0. Red is a nonzero exit AND, if `red_pattern` is set, a match in the last 200,000 characters of output: that is recorded as `planned-runner-v1`; with no pattern the red rests on the exit alone and is recorded as the weaker `planned-runner-exit-v1` (the PR gate accepts it). Exit 126/127, a signal death and a timeout earn no red. All runner runs share the `verify.timeout_minutes` budget, each in its own process group (killed on overrun); where process groups do not exist (Windows) the run is REFUSED (`bounded_run.NO_GROUP_REFUSAL`) and never falls back to an unbounded one. A runner is a repository shell command: it runs only under the git-local grant (`sigma.allowRepositoryShellCommands`), so `loop.py red`/`verify` refuse it under the `SIGMA_TRUSTED_VERIFY_SHA256` approval (cloud sessions must use the grant or `--no-tests`). Limits: a `-t` filter that matches nothing can exit 0 and read as a false green (use the runner's own flag, e.g. a no-tests-is-failure option); a catastrophic `red_pattern` is not bounded (Python `re` has no timeout); NOT measured against a real vitest, only a shell stub. The flake check re-runs each runner bullet 3 times (three identical failures, 127s or timeouts read `absent`, never `verified`); that 3x re-run is NOT measured against a real runner, only a shell stub. Changing a template or pattern after red voids the red |
 | `design.zones` | off (absent; `design` is `{}`) | owner-declared legacy/modern change zones; `zones.py classify <path>` prints each file's zone, new/existing, and rule (read-only; [change-zones.md](change-zones.md)) |
@@ -184,6 +185,22 @@ head in scratch worktrees, one at a time, and prints base, head, delta and `bett
 the command environment, the limits and the recovery lever are in [quality-delta.md](quality-delta.md).
 With `gates.quality_ratchet.enabled`, `work.py merge` acts on `required` metrics; that section of the same page
 gives the budget, the worst case and the owner-only `work.py quality-waive` verb.
+
+## Affected-only verify: `verify.affected`
+
+Off unless `verify.affected.enabled` is `true`; with it off, `loop.py verify` behaves exactly as before.
+
+```json
+{"verify": {"command": "pytest", "affected": {"enabled": true, "command": "pytest {files}"}}}
+```
+
+For a goal whose base is `feature/<unit>`, verify runs `affected.command` with `{files}` replaced by the test files named in the plan's `## Test map`, plus the unit's group. The group is `<sdlc>/affected/<unit>/<goal>.txt` in the goal's worktree, one file per goal; a green affected run writes its goal's file and `work.py commit` stages it, so new tests join the group when the goal lands on the feature branch. Verify prints one line to stderr: files selected, group files left out because they no longer exist, and the time.
+
+Anything it cannot judge runs the full `verify.command`, and the line says why: a base that is not a `feature/` branch, no plan or `## Test map`, an UNTESTABLE, `none` or runner-form entry, a mapped file missing on disk, a change to `conftest.py`, `pyproject.toml`, `setup.cfg`, `pytest.ini`, `tox.ini`, `requirements*`, `package.json` or a lockfile, a goal that declares its own verify command, a command without `{files}`, or a trust source other than the git-local grant.
+
+An affected-only run writes `scope: "affected"` in its evidence. `state.done_refusal` refuses that evidence for any base that is not a `feature/` branch, so it is never presented as a full green. Landing a unit (`feature_land.py`) never reads this setting: it runs the whole `verify.command` in a scratch worktree.
+
+Limits: impact is the plan's declared Test map plus the group, not computed from imports, so a coupling the plan did not declare is caught at the full landing run, not before. A goal whose first run falls back to the full suite does not add its tests to the group. No speedup has been measured on a large suite.
 
 ## Known-flake exceptions: `verify.known_flakes`
 

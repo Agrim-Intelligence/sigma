@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **Opt-in affected-only verify on a feature branch (#2321)**: with `verify.affected.enabled` and a `{files}` command, `loop.py verify` on a goal based on `feature/<unit>` runs only the plan's `## Test map` files plus the unit's per-goal group (`<sdlc>/affected/<unit>/<goal>.txt`) and prints what it selected, what it left out and the time. Anything it cannot judge runs the full `verify.command` and says why; the evidence carries `scope: "affected"`, which `state.done_refusal` refuses off a feature base, and `feature_land.py` still runs the whole suite. Off by default; the selection is the plan's declared map, not computed from imports, and no speedup is measured.
+
 - **The test-first gate holds only files the goal added to an assertion red (#2313)**: `work.py pr`, `loop.py red` and the review-start check now require a recorded assertion red only for planned nodes in test files the goal added (committed since the merge base, staged or untracked); nodes in existing files are held to the green verify, and `loop.py red` and the refusal print which files fall on which side. If the diff cannot be read, or no planned file is new, every planned node still owes a red as before. A goal with no red journal at all now refuses with `red_record_lost` (naming why restore found nothing, and warning against recreating reds by editing production code) instead of listing every node. Tests added to a file that already existed are not held to red, and the plan cannot yet mark a node test-first by hand; neither the `loop.py red` output nor the review-start wiring has a test of its own, and nothing ran against a real onshot-ai plan
 
 

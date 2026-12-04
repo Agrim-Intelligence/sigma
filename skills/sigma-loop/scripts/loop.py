@@ -7229,13 +7229,16 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     _base_ref = (f"{_wrec['remote']}/{_wrec['base']}"
                  if _wrec.get("remote") and _wrec.get("base") else None)
     content_before = state.content_fingerprint(root, _base_ref, pathlib.Path(sdlc_dir).name)
+    selection = _affected_selection(config, commands, plan, root, sdlc_dir, _wrec, _base_ref, trust.source)
+    affected_run = bool(selection and not selection["full"])
+    run_commands = [selection["command"]] if affected_run else list(commands)
     start = time.perf_counter()
     outputs = []
     if _resource_verify_on(config):
         # #1601: admitted, in its own process group, with a derived worker count; exit 5 RESOURCE-HOLD
         # runs nothing and writes no evidence, so `record done` still refuses.
         guarded = _load("resource_guard").run(
-            "verify", list(commands), root, _verify_timeout_seconds(config), goal,
+            "verify", list(run_commands), root, _verify_timeout_seconds(config), goal,
             config=dict(config.get("resource") or {}, mode=_load("resource_guard").resolve_mode(config)),
             repo=root)                                  # #1804: the one resolver, env > config > default
         if guarded.hold is not None:
@@ -7251,7 +7254,7 @@ def _verify_goal_body(sdlc_dir, goal, guard):
         outputs.extend(guarded.outputs)
         proc = subprocess.CompletedProcess(commands, guarded.returncode, "\n".join(guarded.outputs), "")
     else:
-        for command in commands:
+        for command in run_commands:
             proc = subprocess.run(command, shell=True, capture_output=True, text=True, cwd=root)
             outputs.append(proc.stdout + proc.stderr)
             if proc.returncode != 0:
@@ -7337,9 +7340,10 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     # #2160: a red full verify whose every failure is on the project's recorded, unexpired known-flake list for
     # this goal's base, and passes alone on this head, is `passed-with-known-flakes` -- evidence whose `exit` stays
     # nonzero, so every reader that does not know the state still reads red. Anything else changes nothing.
-    known = _known_flakes_verdict(sdlc_dir, config, root, _wrec.get("base"), proc.returncode, test_first,
-                                  "\n".join(outputs), content_before, content_after, _python,
-                                  ran=len(outputs), declared=len(commands))
+    known = None if affected_run else _known_flakes_verdict(
+        sdlc_dir, config, root, _wrec.get("base"), proc.returncode, test_first,
+        "\n".join(outputs), content_before, content_after, _python, ran=len(outputs), declared=len(commands))
+    affected_note = _affected_report(selection, ms, root, sdlc_dir, goal, proc.returncode == 0)
     ev.write_text(_json.dumps({"command": cmd, "exit": proc.returncode,
                                "acceptance_sha256": acceptance_hash,
                                "verify_state": (known_flakes.STATE if known and known.get("accepted")
@@ -7350,6 +7354,8 @@ def _verify_goal_body(sdlc_dir, goal, guard):
                                "content": content_after,
                                "flake": flake,
                                "test_first": test_first,
+                               "scope": "affected" if affected_run else "full",
+                               "affected": affected_note,
                                "witness": {"verdict": seen_red["verdict"],
                                            "unverified": seen_red["unverified"],
                                            "detail": seen_red["detail"]},
@@ -7409,6 +7415,46 @@ def _verify_goal_body(sdlc_dir, goal, guard):
         print(f"loop.py verify: failed -- the last output lines are in {ev} under \"tail\"; fix the "
               f"failing check, then re-run `loop.py verify {sdlc_dir} {goal}`", file=sys.stderr)
     return 0 if proc.returncode == 0 else 1
+
+
+def _git_out(argv, cwd):
+    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    return proc.returncode, proc.stdout
+
+
+def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, trust_source):
+    """#2321: -> None when `verify.affected` is off (verify is exactly as before), else `affected_tests.select`'s dict.
+    Only the repository's single `verify.command` can be narrowed; a goal that declares its own command runs it all."""
+    mod = _load("affected_tests")
+    if mod.settings(config) is None:
+        return None
+    try:
+        if list(commands) != state.repository_verify_commands(config):
+            return mod._full("the goal declares its own verify command, or no repository verify.command exists")
+        text = pathlib.Path(plan).read_text(encoding="utf-8") if plan else None
+        changed = mod.changed_paths(root, base_ref, _git_out)
+    except (OSError, ValueError, TypeError) as exc:
+        return mod._full("the plan or changed paths could not be read (%s)" % type(exc).__name__)
+    return mod.select(config, text, root, pathlib.Path(sdlc_dir).name, (wrec or {}).get("base"), changed, trust_source)
+
+
+def _affected_report(selection, ms, root, sdlc_dir, goal, passed):
+    """Print the one selection line (stderr: stdout's `VERIFIED exit=` line is a contract), record a green affected
+    run's tests in the feature group, and return the evidence note (None when the feature is off)."""
+    if selection is None:
+        return None
+    mod = _load("affected_tests")
+    print("loop.py verify: " + mod.describe(selection, ms / 1000.0), file=sys.stderr)
+    note = {k: selection[k] for k in ("full", "reason", "omitted", "group")}
+    note.update(selected=selection["files"], ms=ms)
+    if passed and not selection["full"]:
+        try:
+            unit = mod.unit_of(((work._record(sdlc_dir, goal) or {}).get("base")))
+            stem = pathlib.Path(str(goal)).stem if str(goal).endswith(".md") else str(goal)
+            mod.record_group(root, pathlib.Path(sdlc_dir).name, unit, stem, selection["mapped"])
+        except (OSError, ValueError) as exc:
+            print("loop.py verify: affected group not updated: %s" % exc, file=sys.stderr)
+    return note
 
 
 def _known_flakes_verdict(sdlc_dir, config, root, base, returncode, test_first, output, before, after, python,
