@@ -241,9 +241,9 @@ and files nothing; what it does not finish it resumes 10 minutes later. It can c
 route is started by `--apply` (or `--judge`); on Claude Code give the brief to a fresh subagent:
 
 ```
-python3 skills/sigma-loop/scripts/epic_sweep.py brief .sdlc 123
-python3 skills/sigma-loop/scripts/epic_sweep.py sweep .sdlc --verdict-file answer.txt          # dry run
-python3 skills/sigma-loop/scripts/epic_sweep.py sweep .sdlc --verdict-file answer.txt --apply
+python3 <installed-sigma>/skills/sigma-loop/scripts/epic_sweep.py brief .sdlc 123
+python3 <installed-sigma>/skills/sigma-loop/scripts/epic_sweep.py sweep .sdlc --verdict-file answer.txt          # dry run
+python3 <installed-sigma>/skills/sigma-loop/scripts/epic_sweep.py sweep .sdlc --verdict-file answer.txt --apply
 ```
 
 `--verdict-file` answers are not stored, so the periodic run never acts on them. Before every write the epic and its
