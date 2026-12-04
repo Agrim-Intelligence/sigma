@@ -14,7 +14,7 @@ goal branch with `git show`, verifies every digest, and writes a local file ONLY
 empty. It never overwrites and never merges into a local record, so a restore cannot rewrite history that a
 container still holds.
 
-FAIL CLOSED. A missing manifest, a digest mismatch, an unreadable file or an ambiguous branch restores NOTHING and
+FAIL CLOSED. A missing manifest, a mismatched digest, an unreadable file or an ambiguous branch restores NOTHING and
 returns a typed reason; the caller's gate then refuses exactly as before. Nothing here can make a goal with no
 real evidence pass: restored rows are judged by the same checks as local ones (a witness row still has to match
 the current test bytes and precede the observed green).
@@ -24,7 +24,7 @@ write access to the goal branch from committing a forged journal, exactly as a l
 
 SHADOWING. `.sdlc` is resolved to an absolute path. When it sits inside a LINKED git worktree (not the main
 checkout) both verbs refuse with `worktree_sdlc`, rather than write the evidence into a directory the next
-container will not read (onshot-ai#5768).
+container will not read.
 
 GROWTH. One directory per goal, three files, each capped at MAX_BYTES; a larger file is not copied and the note says
 so. Nothing prunes merged goals' directories: the lever is `git rm -r .sdlc/evidence/goals/<stem>` in an ordinary

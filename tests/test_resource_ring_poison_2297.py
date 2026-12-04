@@ -5,6 +5,7 @@ cap 9.6 GiB). Controls (break one clause alone, see red) are named in each docst
 trusted. UNMEASURED: the real 8 GB macOS laptop in the issue; only the faked machine was run.
 """
 import json
+import os
 import subprocess
 import sys
 
@@ -17,9 +18,11 @@ def sleepers_only(pid):
     """A fake footprint: 1 GiB for each `sleep` (the stand-in workers), nothing for the shell, `ps` or the runner."""
     try:
         with open("/proc/%d/comm" % pid) as fh:
-            return (GIB, 0) if fh.read().strip() == "sleep" else (0, 0)
-    except OSError:
-        return (0, 0)
+            name = fh.read()
+    except OSError:                                    # no /proc (macOS): ask `ps`; a gone pid prints nothing
+        name = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=10).stdout
+    return (GIB, 0) if os.path.basename(name.strip()) == "sleep" else (0, 0)
 
 
 def write_ring(env, **rings):
