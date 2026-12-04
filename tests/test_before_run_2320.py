@@ -209,6 +209,16 @@ def test_a_verify_that_rewrites_a_tracked_file_is_recorded_with_what_it_touched(
     assert start(root).returncode == 0
 
 
+def test_the_touched_message_restores_a_tracked_file_only_if_you_did_not_edit_it(tmp_path):
+    root = rewriting(tmp_path, "echo new > package-lock.json\necho x > coverage.xml\necho n > NOTES.md\n")
+    r = record(root)
+    assert r.returncode == 0, r.stderr
+    assert "only if you did not edit it yourself" in r.stdout
+    assert "not your change" not in r.stdout
+    assert "git diff" in r.stdout and "git checkout -- <file>" in r.stdout
+    assert rows(root)[-1]["touched"] == ["coverage.xml", "package-lock.json"]
+
+
 def test_a_tree_changed_before_the_run_still_refuses_and_says_how_to_restore(tmp_path):
     root = rewriting(tmp_path, "echo new > package-lock.json\n")
     assert record(root).returncode == 0

@@ -319,8 +319,9 @@ def main(argv):
         "" if row["failing_complete"] else " (not all could be read)",
         ", affected selection of %d file(s)" % len(row["selection"]) if row["selection"] else ""))
     if row["touched"]:
-        print("BEFORE-RUN the verify command itself created or changed: %s. They are not your change: restore a "
-              "tracked file with `git checkout -- <file>`, delete or .gitignore the rest" % ", ".join(row["touched"]))
+        print("BEFORE-RUN files created or changed during the verify run: %s. Someone else may have edited them, so "
+              "check `git diff` first. Restore a tracked file with `git checkout -- <file>` only if you did not edit "
+              "it yourself; delete or .gitignore test output" % ", ".join(row["touched"]))
     return 0
 
 
