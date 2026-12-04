@@ -377,6 +377,10 @@ _NOT_MARKERS = ("sigma-doctor", "sigma-doctor:", "sigma-init", "sigma-init:", "s
                 "sigma-setup", "sigma-setup:", "sigma-velocity",    # skill names in printed output (#523)
                 "sigma-managed-enrolled-", "sigma-demo", "sigma-dossier", "sigma-flake-", "sigma-merge-queue-", "sigma-push-refused",
                 "sigma-receipt-snapshot-",
+                "sigma-epic-",    # temp-directory prefix of the epic sweep's reviewer scratch, not a marker
+                # new with the epic sweep (#2274): no earlier release wrote them, so no legacy spelling to read
+                "<!-- sigma:epic-followup", "sigma:epic-followup", "sigma:epic-closed", "sigma:epic-gaps",
+                "sigma:epic-met", "sigma:keep-open",
                 "sigma:spend-approved", "sigma:spend-approval-used",   # new with #722: no legacy spelling
                 "<!-- sigma:followup-reason:",   # new with #2224: names why a follow-up was filed, no legacy spelling
                 "sigma-resolution",   # new with #945: a commit-body trailer key, lowercase, no legacy spelling
