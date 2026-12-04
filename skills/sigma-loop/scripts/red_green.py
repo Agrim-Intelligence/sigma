@@ -381,6 +381,15 @@ def _harmless_additions(base, cur):
     return out
 
 
+def _parametrize_values(dec):
+    """The `argvalues` expressions of a `pytest.mark.parametrize(...)` call: the second positional argument and the
+    `argvalues=` keyword. None when a starred argument or a `**` mapping hides them (#2346)."""
+    import ast
+    if any(isinstance(a, ast.Starred) for a in dec.args) or any(k.arg is None for k in dec.keywords):
+        return None
+    return dec.args[1:2] + [k.value for k in dec.keywords if k.arg == 'argvalues']
+
+
 def _unchanged_old(tree, rest):
     """For a file whose text did not change: True when `rest` (`test`, `test[id]`, `Class`, `Class::method`) is
     defined in it and nothing cheap to see lets another file decide what it collects: no base class, no decorator but
@@ -414,7 +423,8 @@ def _unchanged_old(tree, rest):
             return False
         for dec in node.decorator_list:
             if isinstance(dec, ast.Call) and ast.unparse(dec.func) == 'pytest.mark.parametrize':
-                if not all(literal(v) for v in dec.args[1:2]):
+                values = _parametrize_values(dec)
+                if values is None or not all(literal(v) for v in values):
                     return False
     return True
 
