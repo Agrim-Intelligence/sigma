@@ -4,11 +4,11 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
-- **Affected-only derives a selection command from common pytest options, and the planning skill says to write the `## Test map` (#2336)**: `-p <plugin>` and `-n <auto|logical|N>` (and the `{workers}` placeholder) now derive; any other separate flag value, a missing value or a trailing path still runs the full command. The trust rule is unchanged (still only the git-local grant). Not measured: any speedup, or a run on a real downstream suite.
+- **Affected-only derives a selection command from common pytest options, and the planning skill says to write the `## Test map` (#2336)**: `-p <plugin>` and `-n <auto|logical|N>` (and the `{workers}` placeholder) now derive; any other separate flag value, a missing value or a trailing path still runs the full command. The trust rule is unchanged (still only the git-local grant). The plan skill's text was trimmed elsewhere (the plan-review hand-off sentence, two clauses) to stay under the plan phase ceiling; no ceiling was raised. Not measured: any speedup, or a run on a real downstream suite.
 - **The before run says why it ran the full suite (#2337)**: `before_run.py record` prints `BEFORE-RUN ran the full verify command, not a selection: <reason>` and stores `selection_reason` in the row, for a goal off a feature base, with affected-only off, or where the selector fell back (no Test map and so on). Rows written before this change have no reason.
 - **The implement refusal prints a before_run command that runs as printed (#2338)**: it names the script's absolute path, quoted, instead of an unresolved `${CLAUDE_SKILL_DIR}`. Run through a shell from the project root in the test; not tried on a host that moves the skill directory afterwards.
 - **A one-sentence Done when is refused with the next command (#2339)**: `acceptance.py record` names the exact `acceptance.py record <sdlc> <goal> --draft draft.md` command, says a drafted record is marked drafted, and invents no criterion; the operator still writes the draft file.
-- **`work.py commit -m` uses the message (#2340)**: `-m` is accepted as `--message`; either with no text, or both with different text, is refused with exit 2 and nothing is committed.
+- **`work.py commit -m` uses the message (#2340)**: `-m` is accepted as `--message`; either with no text, or both with different text, is refused with exit 2 and nothing is committed (`-m ""` is now refused instead of using the default message).
 
 ## 1.0.39 — 2026-12-04 — proof before building, affected-only tests by default, goal evidence that survives a relaunch
 

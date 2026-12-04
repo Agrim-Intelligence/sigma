@@ -65,7 +65,7 @@ def test_2336_the_plan_skill_says_to_write_the_test_map():
     text = (ROOT / "skills/sigma-plan/SKILL.md").read_text(encoding="utf-8")
     assert "## Test map" in text
     # the instruction runs a command that exists
-    m = re.search(r'reuse\.py" brief \.sdlc "<goal>" plan', text)
+    m = re.search(r'sigma-loop/scripts/reuse\.py brief \.sdlc "<goal>" plan', text)
     assert m, "the skill should name the command that prints the Test map skeleton"
     assert (S / "reuse.py").is_file()
 
