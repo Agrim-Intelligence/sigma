@@ -220,6 +220,38 @@ A project lead can approve a time-limited exception for flaky tests. Record it h
 - `/sigma-doctor` lists each entry with its expiry and warns about expired ones.
 - **Limits.** Ids are read from pytest's output and the run must END with pytest's final count line (`=== 1 failed, 3 passed in 2s ===` or the bare `-q` form `1 failed, 3 passed in 2s`) whose failed count equals the ids read; any output after it (another tool in the same command), a missing line or a different count stays red. Every declared verify command must have run: a red command that stopped the rest keeps the verify red. The solo re-run is plain `<python> -m pytest -q <id>`, WITHOUT the verify command's flags, plugins or environment, so a test that only fails or passes under those flags can differ; it must exit 0 and report the test as passed (a skip, xfail or deselection is red). The integration branch is never covered by a wildcard: it is `work.base` when set; when `work.base` is unset, the goal's own recorded base counts as the integration branch, so `feature/*` never covers such a goal and the entry must name the base exactly; `work.base: origin/main` is protected in both forms, `origin/main` and `main`; and the remote default branch, when the local clone knows it, always does. Another runner reads as "no failing id" and stays red. A PR body already carrying the section is replaced on the next `work.py pr` only while the evidence is still known-flake evidence. The review's `KNOWN-FLAKES:` line needs a real reason: the template text `<why>` or an empty reason does not count. Not measured against a real cloud batch.
 
+## Epic sweep: `epics`
+
+GitHub does not close an epic when its last sub-issue closes. The sweep (#2274, GitHub source only) looks at open
+epics whose sub-issues are all closed, reads every issue the body names, takes a reviewer's verdict on the done-when,
+and flags or closes. It is opt-in.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `epics.auto_close` | `off` | `off` (also absent or any unknown value): no call at all. `flag`: one comment per changed gap set; never closes or files. `close`: also closes a met epic as completed; a CLI `--apply` run also files one follow-up per untracked gap, as its sub-issue. |
+| `epics.labels` | `[]` | Extra epic labels beside `epic`. |
+
+Never closed or commented: a reopened epic, one the sweep already closed, and one marked `<!-- sigma:keep-open -->`
+(body or comment) or labelled `sigma:keep-open`. The epic's own parent and `Originates from Story #N` are not gaps.
+The sweep trusts its own state markers only from the account `gh` is logged in as.
+
+The periodic run (`loop.py next` and `next-batch`, once every 6 hours) is bounded to 20 seconds, starts no reviewer
+and files nothing; what it does not finish it resumes 10 minutes later. It can close only on a verdict an earlier
+`sweep --apply` stored. The judge is the `review.independent` mechanism, run from the CLI: a `process` or `command`
+route is started by `--apply` (or `--judge`); on Claude Code give the brief to a fresh subagent:
+
+```
+python3 skills/sigma-loop/scripts/epic_sweep.py brief .sdlc 123
+python3 skills/sigma-loop/scripts/epic_sweep.py sweep .sdlc --verdict-file answer.txt          # dry run
+python3 skills/sigma-loop/scripts/epic_sweep.py sweep .sdlc --verdict-file answer.txt --apply
+```
+
+`--verdict-file` answers are not stored, so the periodic run never acts on them. Before every write the epic and its
+sub-issues are read again, and any change skips it.
+
+`sweep` writes nothing without `--apply`. Close and flag actions are ledger `note` entries when the ledger is on.
+State is `.sdlc/state/epic-sweep.json`; if it is unreadable nothing is filed or closed, and deleting it recovers.
+
 ## Where a follow-up goes: `followups.mode`
 
 `followups.mode` is `"in-goal"` (the default since #2224) or `"file"` (the opt-out, and what every project did before

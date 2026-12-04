@@ -1410,6 +1410,18 @@ def _auto_unpark_sweep(sdlc_dir, config, run=None, session_pid=None):
         return frozenset()
 
 
+def _epic_sweep_tick(sdlc_dir, source, config):
+    """#2274: the throttled epic sweep (`epic_host.tick`: `epics.auto_close`, default off; its own interval, quota
+    deferral, lock and time budget; starts no reviewer). GitHub sources only. FAIL-OPEN like `_auto_unpark_sweep`."""
+    try:
+        if not isinstance(source, sources.GitHubSource):
+            return
+        with gh_calls.component("epic_sweep"):
+            _load("epic_host").tick(sdlc_dir, config, source)
+    except Exception as exc:                        # noqa: BLE001 - a sweep must never stop a pick
+        print(f"loop.py: epic sweep failed non-fatally ({exc}) — continuing", file=sys.stderr)
+
+
 def _release_dependents_after_done(sdlc_dir, source, goal, run=None, config=None, release_module=None):
     """#2223: the goal just closed, so release the open `sdlc:blocked` goals that were waiting on it
     (`release_dependents.py`: removes only `sdlc:blocked`, never resumes a park, any failed read releases
@@ -3071,6 +3083,7 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
         _dag_order_pick(sdlc_dir, config, source)
         if land is None:
             _reconcile_sweep(sdlc_dir, config)
+            _epic_sweep_tick(sdlc_dir, source, config)
     rec.mark("auto_unpark")
     if land is not None:
         just_unparked = frozenset()
@@ -3467,6 +3480,7 @@ def next_batch(sdlc_dir, source, config, max_concurrent=None, extra_skip=(), ses
     batch = {"map": {}, "unparked": None}          # #1621: one map load, one unpark sweep per batch
     _dag_order_pick(sdlc_dir, config, source, cache=batch["map"])
     _reconcile_sweep(sdlc_dir, config)
+    _epic_sweep_tick(sdlc_dir, source, config)
     capped_by_config = max_concurrent is None      # #1531: free slots count only against the configured cap
     if max_concurrent is None:
         enabled, cap = goals_parallel(config)
