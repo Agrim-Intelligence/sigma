@@ -41,6 +41,7 @@ MET_MARKER = "sigma:epic-met"
 EPIC_LABEL = "epic"
 
 _REF = re.compile(r"(?<![\w/&])#(\d+)\b")
+_KEEP_RE = re.compile(r"<!--\s*%s\s*-->" % re.escape(KEEP_OPEN_MARKER))
 _GAPS_RE = re.compile(r"<!--\s*%s keys=([^ >]*)(?: filed=([^ >]*))?\s*-->" % re.escape(GAPS_MARKER))
 
 
@@ -95,12 +96,13 @@ def _split(text):
 
 
 def _last_marker(comments):
-    """(keys, filed) of the most recent gap marker, or (empty, empty). Only the latest counts for silence."""
-    found = (set(), set())
+    """(keys of the most recent gap marker, every key a follow-up was EVER filed for). Only the latest keys count
+    for silence; filed is the union over all markers, so a gap that leaves and returns is never filed twice."""
+    keys, filed = set(), set()
     for body in comments:
         for m in _GAPS_RE.finditer(body or ""):
-            found = (_split(m.group(1)), _split(m.group(2)))
-    return found
+            keys, filed = _split(m.group(1)), filed | _split(m.group(2))
+    return keys, filed
 
 
 def _gap_comment(gaps, filed):
@@ -120,27 +122,36 @@ def _met_comment(children, flag_only):
 
 def sweep(host, config, apply=False):
     m = mode(config)
-    out = {"mode": m, "closed": [], "would_close": [], "flagged": [], "skipped": {}, "followups": []}
+    out = {"mode": m, "closed": [], "would_close": [], "flagged": [], "skipped": {}, "followups": [], "errors": {}}
     if m == "off":
         return out
     wanted = epic_labels(config)
     for epic in host.list_epics():
+        try:
+            _one(host, epic, m, wanted, apply, out)
+        except Exception as exc:                          # noqa: BLE001 - one epic's failure never stops the rest
+            out["errors"][epic.get("number")] = "%s: %s" % (type(exc).__name__, exc)
+    return out
+
+
+def _one(host, epic, m, wanted, apply, out):
+    if True:
         n, body = epic["number"], epic.get("body") or ""
         if not (_names(epic.get("labels")) & wanted):
-            continue
+            return
         kids = host.sub_issues(n)
         if not kids:
             out["skipped"][n] = "no_children"
-            continue
+            return
         if any((k.get("state") or "").lower() != "closed" for k in kids):
             out["skipped"][n] = ("open_child_epic" if any(
                 (k.get("state") or "").lower() != "closed" and (_names(k.get("labels")) & wanted)
                 for k in kids) else "open_children")
-            continue
+            return
         comments = host.comments(n)
-        if KEEP_OPEN_MARKER in "\n".join(comments) or KEEP_OPEN_MARKER in _names(epic.get("labels")):
+        if any(_KEEP_RE.search(c or "") for c in comments) or KEEP_OPEN_MARKER in _names(epic.get("labels")):
             out["skipped"][n] = "keep_open"
-            continue
+            return
         children = [{"number": k["number"], "reason": k.get("state_reason") or "completed"} for k in kids]
         gaps, refs = _deterministic_gaps(host, n, body, [c["number"] for c in children])
         try:
@@ -151,7 +162,7 @@ def sweep(host, config, apply=False):
         if not isinstance(verdict, dict) or not isinstance(verdict.get("met"), bool):
             if not gaps:                              # done-when unchecked and nothing else known: do nothing
                 out["skipped"][n] = "no_judge"
-                continue
+                return
         else:
             for g in verdict.get("gaps") or []:
                 item = str(g.get("item") or "").strip()
@@ -162,13 +173,14 @@ def sweep(host, config, apply=False):
         if gaps:
             seen, filed = _last_marker(comments)
             keys = {g["key"] for g in gaps}
-            owed = [g for g in gaps if m == "close" and g["kind"] != "moved" and g["key"] not in filed]
+            owed = [g for g in gaps if m == "close" and g["kind"] not in ("moved", "unreadable")
+                    and g["key"] not in filed]
             if keys == seen and not owed:
-                continue                                  # nothing changed since the last comment: silent
+                return                                  # nothing changed since the last comment: silent
             if not apply:
                 out["flagged"].append(n)
-                continue
-            filed = set(filed) & keys
+                return
+            filed = set(filed)
             for g in owed:                                # follow-ups BEFORE the marker: a failure retries next sweep
                 try:
                     host.file_followup(n, g)
@@ -180,12 +192,12 @@ def sweep(host, config, apply=False):
                 host.comment(n, _gap_comment(gaps, filed))
                 host.record(n, "epic sweep flagged #%d: %s" % (n, "; ".join(sorted(keys))))
             out["flagged"].append(n)
-            continue
+            return
         if m == "close":
             out["would_close"].append(n)
             if apply:
+                host.close(n, "completed")                # close first: a failed comment must not re-post forever
                 host.comment(n, _met_comment(children, False))
-                host.close(n, "completed")
                 host.record(n, "epic sweep closed #%d" % n)
                 out["closed"].append(n)
         elif MET_MARKER not in "\n".join(comments):
@@ -194,7 +206,6 @@ def sweep(host, config, apply=False):
                 host.comment(n, _met_comment(children, True))
                 host.record(n, "epic sweep flagged #%d as ready to close" % n)
                 out["flagged"].append(n)
-    return out
 
 
 def summary(r):

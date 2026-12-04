@@ -251,3 +251,32 @@ def test_a_raising_judge_is_no_verdict_and_other_epics_still_run():
     h = FakeHost([_epic(1), _epic(2)], {10: _closed(), 20: _closed()}, {1: [10], 2: [20]}, judge=judge)
     r = _sweep(h)
     assert r["closed"] == [2] and r["skipped"] == {1: "no_judge"}
+
+
+def test_gap_that_leaves_and_returns_is_never_filed_twice():
+    seq = iter([[11, 12], [12], [11, 12]])
+    h = FakeHost([_epic()], {10: _closed()}, {1: [10]},
+                 judge=lambda p: {"met": False, "gaps": [{"ref": r, "item": str(r)} for r in next(seq)]})
+    for _ in range(3):
+        _sweep(h)
+    assert sorted(k for _, k in h.followups) == ["judge:11", "judge:12"]
+
+
+def test_one_epics_failure_is_isolated_and_reported():
+    h = FakeHost([_epic(1), _epic(2)], {10: _closed(), 20: _closed()}, {1: [10], 2: [20]}, judge=_met)
+    real = h.close
+
+    def close(n, reason):
+        if n == 1:
+            raise RuntimeError("api down")
+        real(n, reason)
+    h.close = close
+    r = _sweep(h)
+    assert r["closed"] == [2] and list(r["errors"]) == [1]
+
+
+def test_unreadable_reference_files_no_followup_and_a_mention_of_the_marker_does_not_exempt():
+    h = FakeHost([_epic(body="Tracks: #77"), _epic(2)], {10: _closed(), 20: _closed()}, {1: [10], 2: [20]},
+                 comments={2: ["do not add sigma:keep-open here"]}, judge=_met)
+    r = _sweep(h)
+    assert h.followups == [] and [n for n, _ in h.posted] == [1, 2] and r["closed"] == [2]
