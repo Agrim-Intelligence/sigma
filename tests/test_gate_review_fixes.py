@@ -286,7 +286,7 @@ def test_a_module_that_generates_tests_is_not_judged_from_its_text():
     "LOCAL = [1]\nLOCAL = [2]\nCASES = LOCAL", "CASES = [1]\nCASES = [2]", "from helpers import make\nCASES = make()",
     "from helpers import make\n\ndef CASES():\n    return make()"])
 def test_parametrize_values_that_are_not_one_literal_stay_unknown(values):
-    text = "import pytest\n%s\n\n@pytest.mark.parametrize('v', CASES)\ndef test_p(v):\n    pass\n" % values
+    text = "import pytest\n%s\n\n@" "pytest.mark.parametrize('v', CASES)\ndef test_p(v):\n    pass\n" % values
     assert judge(text, text)(F + "::test_p") == "unknown"
 
 

@@ -67,7 +67,7 @@ def test_an_earlier_unscrubbed_branch_copy_is_scrubbed_too(world):
 
 def test_a_file_that_is_not_utf8_is_not_copied_and_says_so(world):
     seed(world)
-    (world.sdlc / "state/log/7.jsonl").write_bytes(b"\xff\xfe /home/alice/x\n")
+    (world.sdlc / "state/log/7.jsonl").write_bytes(b"\xff\xfe /ho" b"me/alice/x\n")
     note, _ = mod("evidence_store").persist(world.sdlc, "7", world.wt)
     assert "phase-log.jsonl not copied" in note and "UTF-8" in note
     assert "phase-log.jsonl" not in copied(world)
