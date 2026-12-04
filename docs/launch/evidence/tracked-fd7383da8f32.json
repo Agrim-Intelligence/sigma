@@ -1,0 +1,76 @@
+{
+  "allowlist": {
+    "blob": "ea7d36939f75dbc251fd631c70866613cfc440ed",
+    "covered_findings": 74,
+    "entries": 74,
+    "source": "HEAD"
+  },
+  "counts": {
+    "legacy_issue_references": 12250
+  },
+  "findings": [
+    {
+      "blob": "c68324b2b75dfb92fb396ffe1f5f2239c8911582",
+      "commits": [
+        "fd7383da8f323cb21b9c86ab6a755269c8f663d4"
+      ],
+      "line": 2,
+      "matches": 1,
+      "path": "tests/test_evidence_paths_2341.py",
+      "paths": [
+        "tests/test_evidence_paths_2341.py"
+      ],
+      "preview": "restored copy is still accepted ([REDACTED:auth], same gates).\"\"\"",
+      "rule": "auth"
+    },
+    {
+      "blob": "c68324b2b75dfb92fb396ffe1f5f2239c8911582",
+      "commits": [
+        "fd7383da8f323cb21b9c86ab6a755269c8f663d4"
+      ],
+      "line": 7,
+      "matches": 2,
+      "path": "tests/test_evidence_paths_2341.py",
+      "paths": [
+        "tests/test_evidence_paths_2341.py"
+      ],
+      "preview": "HOME = \"[REDACTED:absolute-home-path]work/repo\"",
+      "rule": "absolute-home-path"
+    },
+    {
+      "blob": "9bd5cb0fd8a2291cef3b3129e8d016978254d3d4",
+      "commits": [
+        "fd7383da8f323cb21b9c86ab6a755269c8f663d4"
+      ],
+      "line": 55,
+      "matches": 3,
+      "path": "tests/test_gate_review_fixes.py",
+      "paths": [
+        "tests/test_gate_review_fixes.py"
+      ],
+      "preview": "           + \"\\ndef _helper():\\n    pass\\n\\[REDACTED:email-address]('v', [1, 2])\\ndef test_added(v):\\n    assert 0\\n\")",
+      "rule": "email-address"
+    },
+    {
+      "blob": "73e4c5bdc86f67d7aca305502ad889fe4661b363",
+      "commits": [
+        "fd7383da8f323cb21b9c86ab6a755269c8f663d4"
+      ],
+      "line": 92,
+      "matches": 1,
+      "path": "tests/test_red_gates_2333.py",
+      "paths": [
+        "tests/test_red_gates_2333.py"
+      ],
+      "preview": "    (world.wt / \".sdlc/evidence/goals/7/plan.md\").write_text(\"tampered\\n\")     # [REDACTED:auth]: nothing restores",
+      "rule": "auth"
+    }
+  ],
+  "mode": "tracked",
+  "schema": "sigma.launch-exposure/v1",
+  "skipped": {
+    "binary": 0,
+    "oversized": 0
+  },
+  "stale_allowlist": []
+}

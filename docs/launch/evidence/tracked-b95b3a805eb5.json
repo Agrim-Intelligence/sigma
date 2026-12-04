@@ -1,0 +1,34 @@
+{
+  "allowlist": {
+    "blob": "ea7d36939f75dbc251fd631c70866613cfc440ed",
+    "covered_findings": 74,
+    "entries": 74,
+    "source": "HEAD"
+  },
+  "counts": {
+    "legacy_issue_references": 12250
+  },
+  "findings": [
+    {
+      "blob": "8ca474b8694fbec1c01f02b1ca98bf0a45b07146",
+      "commits": [
+        "b95b3a805eb5c892424c26310556624c1681c403"
+      ],
+      "line": 294,
+      "matches": 1,
+      "path": "tests/test_gate_review_fixes.py",
+      "paths": [
+        "tests/test_gate_review_fixes.py"
+      ],
+      "preview": "    text = \"import pytest\\n\\[REDACTED:email-address]('v', make())\\ndef test_p(v):\\n    pass\\n\"",
+      "rule": "email-address"
+    }
+  ],
+  "mode": "tracked",
+  "schema": "sigma.launch-exposure/v1",
+  "skipped": {
+    "binary": 0,
+    "oversized": 0
+  },
+  "stale_allowlist": []
+}
