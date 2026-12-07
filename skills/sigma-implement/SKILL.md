@@ -17,9 +17,10 @@ Detailed selection triggers: [selection](references/selection.md).
 ## Context-efficient inspection
 
 Locate first: `rg --files` for paths, `rg -n` for symbols or claims. Read only the
-relevant lines, widening only when the boundary is unclear; never dump whole files or broad
-search output. Save bulky output to a scratch file and inspect its exit status and focused
-matches or a bounded tail. Do not hide failures or put secrets in it. Guidance, not a measured savings claim.
+relevant lines in a bounded range, widening only when the boundary is unclear; never
+dump whole files or broad search output. Save bulky test or diagnostic output to a
+scratch file and inspect its exit status and focused matches or a bounded tail. Do
+not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
 This file is the whole Implement phase, with three sections below: **`## Security defaults (fail-closed, untrusted input)`**, **`## Mutation testing (prove the
 guard, don't assert it)`** and **`## Announce each step`**. Read them before you start.
@@ -50,7 +51,7 @@ python3 "$loop" red .sdlc "$goal"
 python3 "$loop" verify .sdlc "$goal"
 ```
 
-Run from the main checkout (`red` refuses a worktree's `.sdlc`); after re-recording red, `work.py commit` before `pr`.
+Run from the main checkout: `red` refuses a worktree's `.sdlc`.
 Plain commands record neither; changed tests need new red.
 Refactors: break, red, restore, green.
 
