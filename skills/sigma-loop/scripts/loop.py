@@ -8563,7 +8563,7 @@ _GOAL_STATE_VERBS = {"red": True, "note": False, "log": False, "emit": False, "a
                      "waive-phases": False}
 
 
-def _goal_sdlc_refusal(verb, sdlc_dir, need_config):
+def _goal_sdlc_problem(verb, sdlc_dir, need_config):
     """#2354: why `verb` must not write goal state under `sdlc_dir`, or ''. A linked worktree's `.sdlc` is not the
     directory review, merge and verify read; a directory with no config.json was never initialised."""
     has_config = (pathlib.Path(sdlc_dir) / "config.json").is_file()
@@ -8594,7 +8594,7 @@ def _main_body(argv, *, _merge_lock_held=False):
             # own never-follow guard (tests/test_state_retention.py), and is how a bad tree is cleaned.
             state.refuse_symlinked_tree(argv[2])
         if len(argv) >= 4 and argv[1] in _GOAL_STATE_VERBS and os.path.isdir(argv[2]):
-            refusal = _goal_sdlc_refusal(argv[1], argv[2], _GOAL_STATE_VERBS[argv[1]])    # #2354
+            refusal = _goal_sdlc_problem(argv[1], argv[2], _GOAL_STATE_VERBS[argv[1]])    # #2354
             if refusal:
                 print(refusal, file=sys.stderr)
                 return 2
