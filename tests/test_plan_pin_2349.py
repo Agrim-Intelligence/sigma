@@ -48,6 +48,14 @@ def test_pin_without_a_reason_is_refused(tmp_path):
         assert rg.tests_section_error(plan), bad
 
 
+def test_a_file_pin_over_an_unpinned_bullet_is_refused(tmp_path):
+    """Review of #2357: `tests/test_p.py pin:` would have exempted the unpinned `test_new` bullet from its red."""
+    _, plan = plan_at(tmp_path, f"`{NEW}`", "`tests/test_p.py` pin: existing tests")
+    assert "covers another" in rg.tests_section_error(plan)
+    _, ok = plan_at(tmp_path / "ok", f"`{NEW}`", f"`{PIN}` pin: green on base")
+    assert rg.tests_section_error(ok) == ""
+
+
 def test_a_plan_of_pins_only_is_refused(tmp_path):
     _, plan = plan_at(tmp_path, f"`{PIN}` pin: green on base")
     assert "pin" in rg.tests_section_error(plan)

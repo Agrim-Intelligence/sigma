@@ -1755,8 +1755,8 @@ class GitHubSource:
                 self._inferred_owner_name = self._origin_owner_name()    # #2350: gh cannot say; `origin` can
         return self._inferred_owner_name
 
-    #: #2350: `origin` as an https, scp-like or ssh URL; any credential in it is ignored and never printed.
-    _ORIGIN_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://(?:[^/@]*@)?[^/:]+(?::\d+)?/|[^/@\s]+@[^/:\s]+:)"
+    #: #2350: `origin` on github.com as an https, scp-like or ssh URL (another host is not guessed); any credential in it is ignored and never printed.
+    _ORIGIN_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://(?:[^/@]*@)?github\.com(?::\d+)?/|[^/@\s]+@github\.com:)"
                             r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<name>[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 
     def _origin_owner_name(self):
@@ -3346,6 +3346,7 @@ class GitHubSource:
         # comment for why it gets ITS OWN, larger retry budget instead of the generic
         # `_LABEL_SWAP_RETRIES`/`_LABEL_SWAP_RETRY_BASE` every other `_swap_labels_best_effort` caller
         # still uses, untouched.
+        self._last_swap_error = None
         ok = self._swap_labels_best_effort(goal, add=[self.in_progress_label], what="claim",
                                            retries=self._CLAIM_LABEL_RETRIES,
                                            retry_base=self._CLAIM_LABEL_RETRY_BASE)

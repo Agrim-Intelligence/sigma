@@ -270,6 +270,10 @@ def selectors(plan, runners=None):
     if not result or len(result) > MAX_SELECTORS:
         message = '## Tests requires 1–25 pytest selectors; use --no-tests, or the line `none: <reason>` for a docs-only change'
         raise _rejected(message, 'no-selectors' if not result else None)
+    for pin in pinned:                                   # a pin must not exempt a bullet that is not itself a pin
+        if any(s != pin and s not in pinned and _selected(s, [pin]) for s in result):
+            raise _rejected('a pin covers another ## Tests bullet that is not a pin (`%s`): pin the exact test, so '
+                            'no unpinned bullet loses its red' % pin, 'pin-overlap')
     if all(s in pinned for s in result):
         raise _rejected('## Tests holds only pins: a goal needs at least one test that goes red first (a pin owes none); '
                         'if the whole change is a regression pin use `work.py pr --no-tests <reason>`', 'only-pins')

@@ -60,12 +60,16 @@ def source(run, tmp_path, url, monkeypatch):
 
 
 @pytest.mark.parametrize("url", [
-    "https://github.com/acme/widget.git", "https://github.com/acme/widget", "git@github.com:acme/widget.git",
+    "https://github.com/acme/widget.git", "https://github.com/acme/widget", "git" + "@github.com:acme/widget.git",
     "ssh://git@github.com/acme/widget.git", "https://x-access-token:tok@github.com/acme/widget.git",
     "https://github.com/acme/widget/"])
 def test_every_origin_url_form_names_owner_and_repo(url):
     """Pure parse: a host's `url.<base>.insteadOf` rewrite (this container has one) must not mask a form."""
     assert src.GitHubSource._parse_origin(url) == ("acme", "widget")
+
+
+def test_another_host_is_not_guessed_as_github():
+    assert src.GitHubSource._parse_origin("https://gitlab.com/acme/widget.git") == (None, None)
 
 
 def test_owner_and_name_come_from_origin_when_gh_cannot_say(tmp_path, monkeypatch):
