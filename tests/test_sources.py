@@ -4386,8 +4386,9 @@ def test_swap_labels_infers_the_repo_only_once_per_process():
     assert len([c for c in run2.calls if c[:2] == ["repo", "view"]]) == 1
 
 
-def test_swap_labels_raises_when_no_repo_can_be_identified_at_all():
+def test_swap_labels_raises_when_no_repo_can_be_identified_at_all(tmp_path, monkeypatch):
     import pytest as _pytest
+    monkeypatch.chdir(tmp_path)          # #2350: `origin` now identifies a repository, so cwd must have none
     run = _graphql_runner()
     base = run
     def run2(args):

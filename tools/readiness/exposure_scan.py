@@ -3,6 +3,8 @@
 
 Usage: exposure_scan.py {history|tracked|refs} REPO [--json PATH] [--propose PATH]
 
+Evidence (`PATH` and its `.md` twin) is written only with `--json`; without it nothing is written into REPO.
+
 `history` examines reachable text blobs, while `tracked` examines HEAD only.  It never prints a
 matched value: reports identify the rule, location and a redacted preview.  Exit 0 means clean,
 1 means findings (including stale allowlist entries), and 2 means bad input or git failure.
@@ -413,22 +415,23 @@ def main(argv=None):
         report = scan_refs(args.repo) if args.verb == "refs" else scan(args.repo, args.verb, args.allowlist, args.patterns, drafts, allowed)
     except ValueError as exc:
         print("exposure-scan: " + str(exc), file=sys.stderr); return 2
+    # #2352: evidence is written only where asked (`--json PATH`). The old default, `docs/launch/evidence/<mode>-<sha>`
+    # inside REPO, left untracked files in whatever checkout was scanned.
     if args.json:
-        evidence = args.json
-    else:
-        sha = _run("git", "rev-parse", "HEAD", cwd=args.repo).strip()[:12]
-        stem = "exposure" if args.verb == "history" else args.verb
-        evidence = pathlib.Path(args.repo) / "docs" / "launch" / "evidence" / (stem + "-" + sha + ".json")
-    _write(report, evidence)
+        _write(report, args.json)
     if args.propose:
         pathlib.Path(args.propose).write_text(json.dumps(
             [{"path": path, "rule": rule, "reason": DRAFT_REASON, "lines": sorted(digests.elements())}
              for (path, rule), digests in sorted(drafts.items())], indent=2) + "\n", encoding="utf-8")
     if args.verb == "refs":
         print("refs: %d remote; %d local-only tags" % (len(report["remote"]), len(report["local_only_tags"])))
+        if not args.json:
+            print("evidence not written (pass --json PATH to keep the report)")
         return 0
     for item in report["findings"]:
         print("%s %s:%d %s %s" % (item["rule"], item["path"], item["line"], item["blob"][:12], item["preview"]))
+    if not args.json:
+        print("evidence not written (pass --json PATH to keep the report)")
     for rule, path, line, sha, preview in sorted(allowed or []):
         print("allowed %s %s:%d %s %s" % (rule, path, line, sha[:12], preview))
     for item in report["stale_allowlist"]:

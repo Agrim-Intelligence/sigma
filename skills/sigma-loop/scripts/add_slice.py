@@ -90,7 +90,7 @@ def _tests_span(lines):
 def _selectors(lines, span):
     found = []
     for line in lines[span[0] + 1:span[1]]:
-        match = re.fullmatch(r"\s*- `([^`]+)`\s*", line)
+        match = re.fullmatch(r"\s*- `([^`]+)`(?: pin: \S.*?)?\s*", line)
         if match:
             found.append(match[1])
     return found

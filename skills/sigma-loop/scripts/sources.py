@@ -9,7 +9,7 @@ status transitions are recorded, behind four ops: next_pending / mark_in_progres
 GitHubSource reaches GitHub only through an injectable `run` callable, so it is unit-testable
 without the network or `gh`.
 """
-import contextlib, hashlib, json, os, pathlib, importlib.util, re, sys, time
+import contextlib, hashlib, json, os, pathlib, importlib.util, re, subprocess, sys, time
 from datetime import datetime, timezone
 
 _UNRESOLVED = object()   # #1216: "not yet resolved", distinct from a resolved None
@@ -996,6 +996,12 @@ BOARD_COLUMNS = (("backlog", "Backlog"), ("ready", "Ready"), ("in_progress", "In
                  ("qc", "QC"), ("done", "Done"), ("blocked", "Blocked"), ("parked", "Parked"))
 
 
+class UnidentifiedRepositoryError(RuntimeError):
+    """#2350: the repository cannot be identified (no `discovery.github.repo`, no answer from `gh`, no usable `origin`).
+    Deterministic: retrying cannot change it, so nothing retries it and the claim escalation says so."""
+    no_retry = True
+
+
 class GitHubSource:
     """Goals are open GitHub issues labelled `goal_label`, ordered by issue number. Status via labels;
     done closes the issue; parked labels + comments it. Talks to GitHub through `run` (default _run_gh)."""
@@ -1745,7 +1751,29 @@ class GitHubSource:
                 self._inferred_owner_name = (owner, name) if owner and name else (None, None)
             except Exception:
                 self._inferred_owner_name = (None, None)
+            if not self._inferred_owner_name[0]:
+                self._inferred_owner_name = self._origin_owner_name()    # #2350: gh cannot say; `origin` can
         return self._inferred_owner_name
+
+    #: #2350: `origin` on github.com as an https, scp-like or ssh URL (another host is not guessed); any credential in it is ignored and never printed.
+    _ORIGIN_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://(?:[^/@]*@)?github\.com(?::\d+)?/|[^/@\s]+@github\.com:)"
+                            r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<name>[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+
+    def _origin_owner_name(self):
+        """#2350: `(owner, name)` read from `git remote get-url origin` (cwd, or the project root when `sdlc_dir`
+        is known), else `(None, None)`. One local git call, no network, nothing printed."""
+        cwd = str(pathlib.Path(self.sdlc_dir).resolve().parent) if getattr(self, "sdlc_dir", None) else None
+        try:
+            url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=cwd, capture_output=True, text=True,
+                                 timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return (None, None)
+        return self._parse_origin(url)
+
+    @classmethod
+    def _parse_origin(cls, url):
+        match = cls._ORIGIN_RE.match(url or "")
+        return (match["owner"], match["name"]) if match else (None, None)
 
     def _graphql(self, document):
         """One `gh api graphql` call returning parsed `data`, raising on a GraphQL-level error.
@@ -1805,7 +1833,7 @@ class GitHubSource:
         if unknown:
             owner, name = self._owner_name()
             if not owner:
-                raise RuntimeError("label swap could not identify a repository: set discovery.github.repo to owner/name, or run from inside the repo")
+                raise UnidentifiedRepositoryError("label swap could not identify a repository: set discovery.github.repo to owner/name, or run from inside the repo")
             fields = " ".join('a%d: label(name: "%s") { id name }' % (i, self._gql_string(l))
                               for i, l in enumerate(unknown))
             data = self._graphql('query { repository(owner: "%s", name: "%s") { %s } }'
@@ -1881,7 +1909,7 @@ class GitHubSource:
         """The GraphQL node id for an issue NUMBER (the only handle the rest of this class uses)."""
         owner, name = self._owner_name()
         if not owner:
-            raise RuntimeError("label swap could not identify a repository: set discovery.github.repo to owner/name, or run from inside the repo")
+            raise UnidentifiedRepositoryError("label swap could not identify a repository: set discovery.github.repo to owner/name, or run from inside the repo")
         data = self._graphql('query { repository(owner: "%s", name: "%s") { issue(number: %d) '
                              '{ id } } }' % (owner, name, int(issue)))
         node = ((data.get("repository") or {}).get("issue") or {}).get("id")
@@ -1999,6 +2027,7 @@ class GitHubSource:
             return bool(self._swap_labels(goal, add=add, remove=remove,
                                           retries=retries, retry_base=retry_base))
         except Exception as exc:                 # noqa: BLE001 - see docstring; must never propagate
+            self._last_swap_error = exc          # #2350: the claim escalation says whether it was retryable
             if quiet:                            # #1403: the caller prints once, after its own fallback
                 return False
             try:
@@ -3317,15 +3346,16 @@ class GitHubSource:
         # comment for why it gets ITS OWN, larger retry budget instead of the generic
         # `_LABEL_SWAP_RETRIES`/`_LABEL_SWAP_RETRY_BASE` every other `_swap_labels_best_effort` caller
         # still uses, untouched.
+        self._last_swap_error = None
         ok = self._swap_labels_best_effort(goal, add=[self.in_progress_label], what="claim",
                                            retries=self._CLAIM_LABEL_RETRIES,
                                            retry_base=self._CLAIM_LABEL_RETRY_BASE)
         if not ok:
-            self._escalate_claim_label_failure(goal)
+            self._escalate_claim_label_failure(goal, getattr(self, "_last_swap_error", None))
         self._set_board_status(goal, self.col["in_progress"])
         return ok
 
-    def _escalate_claim_label_failure(self, goal):
+    def _escalate_claim_label_failure(self, goal, error=None):
         """#2392 -- a real, live incident: two sessions on different machines picked the SAME issue
         within 45 seconds of each other, root-caused to this exact write failing under a GraphQL
         secondary rate limit and the failure going unnoticed. `_swap_labels_best_effort` already
@@ -3351,6 +3381,13 @@ class GitHubSource:
         Never raises -- an escalation that itself crashes the pick would be a strictly worse outcome
         than the silent line it replaces."""
         try:
+            if getattr(error, "no_retry", False):    # #2350: a configuration error was never retried: say that, not "N attempts"
+                sys.stderr.write(
+                    "sigma: %s #%s -- the durable, cross-session claim signal (%s) did NOT land: %s. This is a "
+                    "configuration error, so it was not retried; another session's picker may not see this claim "
+                    "until the repository is identified and the label is set by hand or `/sigma-doctor` confirms it.\n"
+                    % (self._CLAIM_LABEL_FAILURE_MARKER, goal, self.in_progress_label, _fx(error)))
+                return
             waited = sum(self._CLAIM_LABEL_RETRY_BASE * (2 ** i)
                         for i in range(max(self._CLAIM_LABEL_RETRIES - 1, 0)))
             sys.stderr.write(

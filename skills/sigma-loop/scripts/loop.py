@@ -7088,8 +7088,15 @@ def red_goal(sdlc_dir, goal):
     rec = work._record(sdlc_dir, stem)
     new_files = work.goal_added_files(rec) if rec else None
     judge = work.goal_node_judge(rec) if rec else None
-    required = rg.required_red(nodes, new_files, judge)[0]
-    print("loop.py red: " + rg.classification_line(nodes, new_files, judge), file=sys.stderr)
+    pinned = rg.pins(plan)                                # #2349: reviewable `pin: <reason>` bullets owe no red
+    scope = seen.get("selectors") or []
+    required = rg.required_red(nodes, new_files, judge, pinned)[0]
+    print("loop.py red: " + rg.classification_line(nodes, new_files, judge, pinned, scope), file=sys.stderr)
+    broken = [n for n in nodes if rg._selected(n, list(pinned)) and n not in (seen.get("passed_nodes") or [])]
+    if broken:                                            # a pin claims green on the base; one that is not is not a pin
+        print("loop.py red: a pinned test did not pass, so it is not a regression pin (drop `pin:` and let it go "
+              "red first, or fix the test): " + ", ".join(rg.shorten(broken, scope)), file=sys.stderr)
+        return 1
     recorded = [n for n in required if n in done]
     if seen.get("passed"):
         print("loop.py red: nothing is red -- every planned test passes, and a test that already "
@@ -7102,8 +7109,8 @@ def red_goal(sdlc_dir, goal):
         return 1
     if len(recorded) < len(required):
         print("loop.py red: PARTIAL -- the gate needs every required node red.\n  recorded: "
-              + ", ".join(recorded) + "\n  not recorded: "
-              + ", ".join(n for n in required if n not in done), file=sys.stderr)
+              + ", ".join(rg.shorten(recorded, scope)) + "\n  not recorded: "
+              + ", ".join(rg.shorten([n for n in required if n not in done], scope)), file=sys.stderr)
         return 1
     weak = [n for n in recorded if (seen.get("runners") or {}).get(n, {}).get("red") == "exit"]
     print(f"loop.py red: recorded assertion red for {len(recorded)} planned test(s); make them pass, "
