@@ -273,6 +273,42 @@ def persist(sdlc_dir, goal, worktree):
     return "; ".join(["evidence copied: " + ", ".join(sorted(files))] + notes), ""
 
 
+#: #2355: the journals `work.py pr` holds to the commit. The phase log is NOT here: `commit` itself and every phase
+#: boundary append to it after the copy, so checking it would refuse right after a successful commit.
+JOURNALS_CHECKED_AT_PR = ("witness.jsonl", "before-run.jsonl")
+
+
+def stale(sdlc_dir, goal, worktree):
+    """#2355: the journals whose local rows the worktree's evidence copy does not hold, e.g. `["witness.jsonl"]`.
+
+    `work.py commit` is what copies local journals into the goal branch, so a red re-recorded after it never
+    reaches the branch unless commit runs again. A journal counts only when it has a non-blank local row (after the
+    same scrubbing `persist` applies) that the copy lacks, or the copy is absent. A copy holding MORE than the local
+    journal is not stale, which is how a fresh container's partial journal stays harmless. The plan and the phase log are
+    not checked (the log is appended to after every commit). Unknown (an unreadable file) reads as not stale: this names a known hazard, it gates nothing
+    alone. The caller refuses with the one fix, `work.py commit`."""
+    stem = _stem(goal)
+    target = pathlib.Path(worktree) / EVIDENCE_DIR / stem
+    ap = _load("artifact_paths")
+    roots = (pathlib.Path(sdlc_dir).resolve().parent, worktree)
+    out = []
+    for name in FILES:
+        if name not in JOURNALS_CHECKED_AT_PR:
+            continue
+        try:
+            local = _local_path(sdlc_dir, stem, name)
+            mine = local.read_bytes() if local.exists() else b""
+            dest = target / name
+            kept = dest.read_bytes() if dest.exists() else b""
+            have = set(_scrubbed(ap, kept, roots, name)[0].encode("utf-8").splitlines())
+            rows = _scrubbed(ap, mine, roots, name)[0].encode("utf-8").splitlines()
+        except (OSError, ValueError):
+            continue
+        if any(line.strip() and line not in have for line in rows):
+            out.append(name)
+    return out
+
+
 def _candidate_revs(sdlc_dir, goal):
     stem = _stem(goal)
     revs = []

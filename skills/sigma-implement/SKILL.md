@@ -22,8 +22,8 @@ dump whole files or broad search output. Save bulky test or diagnostic output to
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
-This file is the whole Implement phase, including three sections further down: **`## Security defaults (fail-closed, untrusted input)`**, **`## Mutation testing (prove the
-guard, don't assert it)`** and **`## Announce each step`** (Sigma's console banner). Read them before you start.
+This file is the whole Implement phase, with three sections below: **`## Security defaults (fail-closed, untrusted input)`**, **`## Mutation testing (prove the
+guard, don't assert it)`** and **`## Announce each step`**. Read them before you start.
 
 ## Test-first (TDD)
 **No production code without a failing test first.** If you didn't watch the test fail, you don't know
@@ -51,10 +51,11 @@ python3 "$loop" red .sdlc "$goal"
 python3 "$loop" verify .sdlc "$goal"
 ```
 
+Run from the main checkout: `red` refuses a worktree's `.sdlc`.
 Plain commands record neither; changed tests need new red.
 Refactors: break, red, restore, green.
 
-Skip TDD only for throwaway prototypes, generated code, or config; name which. With `verify.enforce`, `work.py pr --no-tests <reason>` is a PR-body exception bypassing only test-first proof, never other gates.
+Skip TDD only for throwaway prototypes, generated code, or config; name which. With `verify.enforce`, `work.py pr --no-tests <reason>` is a PR-body exception for test-first proof only, never other gates.
 
 ## Sources
 Kent Beck's *Test-Driven Development: By Example* defines TDD; Martin Fowler's *Refactoring: Improving the Design of Existing Code* names refactor smells.

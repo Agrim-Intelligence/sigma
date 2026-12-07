@@ -8557,6 +8557,25 @@ def main(argv, *, _merge_lock_held=False):
             _flush_pending_publish(argv[2])
 
 
+#: #2354: verbs that write a goal's state under `<sdlc>/state` and never read `config.json` first. Run with a goal
+#: worktree's own `.sdlc` they wrote where review does not read. `red` also needs the config (it says so, as verify does).
+_GOAL_STATE_VERBS = {"red": True, "note": False, "log": False, "emit": False, "agent-beat": False,
+                     "waive-phases": False}
+
+
+def _goal_sdlc_problem(verb, sdlc_dir, need_config):
+    """#2354: why `verb` must not write goal state under `sdlc_dir`, or ''. A linked worktree's `.sdlc` is not the
+    directory review, merge and verify read; a directory with no config.json was never initialised."""
+    has_config = (pathlib.Path(sdlc_dir) / "config.json").is_file()
+    reason = _load("evidence_store").shadow_reason(sdlc_dir)
+    if reason and not (has_config and not need_config):     # a worktree checkout that carries its own config keeps working
+        return f"loop.py {verb}: REFUSED: {reason}"
+    if need_config and not has_config:
+        return (f"loop.py {verb}: REFUSED: no config.json under {sdlc_dir}; this is not the directory verify and "
+                "review read. Run from the main checkout, or pass its absolute .sdlc path")
+    return ""
+
+
 def _main_body(argv, *, _merge_lock_held=False):
     """Thin wrapper around `_dispatch` — the ONE place a never-`/sigma-init`'d `.sdlc` dir (no
     config.json at all) turns into a clear one-line stderr message instead of a raw traceback
@@ -8574,6 +8593,11 @@ def _main_body(argv, *, _merge_lock_held=False):
             # #708: one choke point, every verb. `prune-state` is exempt: it only DELETES, with its
             # own never-follow guard (tests/test_state_retention.py), and is how a bad tree is cleaned.
             state.refuse_symlinked_tree(argv[2])
+        if len(argv) >= 4 and argv[1] in _GOAL_STATE_VERBS and os.path.isdir(argv[2]):
+            refusal = _goal_sdlc_problem(argv[1], argv[2], _GOAL_STATE_VERBS[argv[1]])    # #2354
+            if refusal:
+                print(refusal, file=sys.stderr)
+                return 2
         # #324: with work enabled (the pass's scope), lock before any done side effect.
         # Work-disabled local recorders keep their existing concurrent cursor-update contract.
         # Re-entry is lexical, not a process-global exemption that would let another caller through.
