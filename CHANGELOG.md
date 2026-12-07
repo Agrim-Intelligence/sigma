@@ -4,8 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
-- **`loop.py red` and the other goal-state verbs refuse a goal worktree's `.sdlc` (#2354)**: `red`, `note`, `log`, `emit`, `agent-beat` and `waive-phases` now refuse (exit 2) when the `.sdlc` is inside a linked worktree, naming the main checkout's path, and `red` also refuses a directory with no `config.json`, as `verify` does. Before, `red` from a worktree printed "recorded" into a journal review never reads. `sigma-implement` says to run from the main checkout. Not measured: a real cloud container run
-- **`work.py pr` refuses to push evidence older than the local journals (#2355)**: when a local red journal, phase log or before run holds rows the committed evidence copy lacks, `pr` stops before the push and names `work.py commit <sdlc> <goal>`. A copy holding more than the local journal, or no local journal, does not refuse. Not measured: a real cloud relaunch
+- **`loop.py red` and the other goal-state verbs refuse a goal worktree's `.sdlc` (#2354)**: `red`, `note`, `log`, `emit`, `agent-beat` and `waive-phases` now refuse (exit 2) when the `.sdlc` is inside a linked worktree and has no `config.json` (`red` refuses a linked worktree whatever it holds), naming the main checkout's path, and `red` also refuses a directory with no `config.json`, as `verify` does. Before, `red` from a worktree printed "recorded" into a journal review never reads. `sigma-implement` says to run from the main checkout. Not measured: a real cloud container run
+- **`work.py pr` refuses to push evidence older than the local journals (#2355)**: when the local red journal or before run holds rows the committed evidence copy lacks, `pr` stops before the push and names `work.py commit <sdlc> <goal>`. A copy holding more than the local journal, or no local journal, does not refuse. Not measured: a real cloud relaunch
 
 ## 1.0.40 — 2026-12-05 — no local paths in saved evidence, a missing plan refuses review, red only for added tests
 

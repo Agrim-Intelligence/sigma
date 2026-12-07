@@ -8566,10 +8566,11 @@ _GOAL_STATE_VERBS = {"red": True, "note": False, "log": False, "emit": False, "a
 def _goal_sdlc_refusal(verb, sdlc_dir, need_config):
     """#2354: why `verb` must not write goal state under `sdlc_dir`, or ''. A linked worktree's `.sdlc` is not the
     directory review, merge and verify read; a directory with no config.json was never initialised."""
+    has_config = (pathlib.Path(sdlc_dir) / "config.json").is_file()
     reason = _load("evidence_store").shadow_reason(sdlc_dir)
-    if reason:
+    if reason and not (has_config and not need_config):     # a worktree checkout that carries its own config keeps working
         return f"loop.py {verb}: REFUSED: {reason}"
-    if need_config and not (pathlib.Path(sdlc_dir) / "config.json").is_file():
+    if need_config and not has_config:
         return (f"loop.py {verb}: REFUSED: no config.json under {sdlc_dir}; this is not the directory verify and "
                 "review read. Run from the main checkout, or pass its absolute .sdlc path")
     return ""

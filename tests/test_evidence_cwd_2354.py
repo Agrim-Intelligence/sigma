@@ -122,3 +122,27 @@ def test_pr_refuses_when_local_witness_is_newer_than_the_committed_copy(tmp_path
     monkeypatch.setattr(es, "stale", lambda *a, **k: ["witness.jsonl"])
     out = tw.work.pr(d, tw.ON, goal, run=tw._runner([]))
     assert "witness.jsonl" in out and f"`work.py commit {d} {goal}`" in out and "nothing pushed" in out
+
+
+def test_stale_ignores_the_phase_log(world):
+    es = mod("evidence_store")
+    _journal(world, "phase-log.jsonl", [{"kind": "phase"}])
+    assert es.stale(world.sdlc, "7", world.wt) == []
+
+
+def test_stale_names_before_run(world):
+    _journal(world, "before-run.jsonl", [{"cmd": "x"}])
+    assert mod("evidence_store").stale(world.sdlc, "7", world.wt) == ["before-run.jsonl"]
+
+
+@pytest.mark.parametrize("verb,args", [("note", ["7", "journey", "x"]), ("agent-beat", ["7"])])
+def test_a_worktree_checkout_with_its_own_config_is_not_refused(world, verb, args, capsys):
+    (world.wsdlc / "config.json").write_text("{}")
+    mod("loop").main(["loop.py", verb, str(world.wsdlc), *args])
+    assert "worktree_sdlc" not in capsys.readouterr().err
+
+
+def test_red_refuses_a_worktree_sdlc_even_with_a_config(world, capsys):
+    (world.wsdlc / "config.json").write_text("{}")
+    assert mod("loop").main(["loop.py", "red", str(world.wsdlc), "7"]) == 2
+    assert "worktree_sdlc" in capsys.readouterr().err
