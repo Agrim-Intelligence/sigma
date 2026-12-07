@@ -5323,6 +5323,14 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
     leak = _artifact_leak_stop(sdlc_dir, rec, goal, run)       # #2243: `commit()` can be skipped
     if leak:
         return leak
+    try:                                                       # #2355: a red re-recorded after `commit()` is not on the branch
+        stale = _load("evidence_store").stale(sdlc_dir, goal, path)
+    except Exception:                                          # noqa: BLE001 - a read failure must not block a push alone
+        stale = []
+    if stale:
+        return (f"REFUSED: the local {', '.join(stale)} holds rows the committed evidence copy lacks, so a fresh "
+                f"clone would refuse review; run `work.py commit {sdlc_dir} {goal}`, then `work.py pr` again "
+                "(nothing pushed)")
     missing_plan = _plan_missing_from_branch(sdlc_dir, rec, goal, run)
     if missing_plan:
         return missing_plan
