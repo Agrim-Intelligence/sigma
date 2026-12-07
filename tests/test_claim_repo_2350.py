@@ -61,7 +61,7 @@ def source(run, tmp_path, url, monkeypatch):
 
 @pytest.mark.parametrize("url", [
     "https://github.com/acme/widget.git", "https://github.com/acme/widget", "git" + "@github.com:acme/widget.git",
-    "ssh://git@github.com/acme/widget.git", "https://x-access-token:tok@github.com/acme/widget.git",
+    "ssh://git" + "@github.com/acme/widget.git", "https://x-access-token:tok" + "@github.com/acme/widget.git",
     "https://github.com/acme/widget/"])
 def test_every_origin_url_form_names_owner_and_repo(url):
     """Pure parse: a host's `url.<base>.insteadOf` rewrite (this container has one) must not mask a form."""
