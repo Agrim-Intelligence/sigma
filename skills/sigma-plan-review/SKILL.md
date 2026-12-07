@@ -21,7 +21,7 @@ dump whole files or broad search output. Save bulky test or diagnostic output to
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
-The last gate before code. Review the active plan with two lenses; finish with one verdict.
+The last gate before code. Review the active plan with two lenses; finish with one verdict. Check every `## Tests` bullet ending `pin: <reason>`: it owes no red, so the reason must show the test is green on the base and not new behaviour.
 
 **The reviewer must not be the author** — and that is a property of how this review is RUN, not a
 claim you can make about yourself. Resolve it before judging anything:

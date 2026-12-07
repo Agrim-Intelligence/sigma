@@ -447,3 +447,32 @@ def test_default_allowlist_is_read_from_head_not_the_working_tree(tmp_path):
     assert report["allowlist"]["source"] == "HEAD" and report["allowlist"]["covered_findings"] == 1
     assert report["allowlist"]["blob"] == _git(repo, "rev-parse", "HEAD:docs/launch/exposure-allowlist.json")
     assert _h(reviewed) not in out.read_text()                      # counts and a blob id, never a hash of a line
+
+
+def _clean_commit(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "README.md").write_text("hello\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-qm", "base")
+    return repo
+
+
+@pytest.mark.parametrize("verb", ["tracked", "history"])
+def test_a_scan_without_json_leaves_no_untracked_file(tmp_path, verb):
+    """#2352: `exposure_scan.py tracked .` used to write docs/launch/evidence/<mode>-<sha>.{json,md} into the checkout
+    on every run, so a scan in a goal worktree or the root checkout left files `git status` shows as untracked.
+    Control (seen red): restore the default evidence path."""
+    repo = _clean_commit(tmp_path)
+    result = _run(verb, repo)
+    assert result.returncode == 0, result.stderr
+    assert _git(repo, "status", "--porcelain", "--untracked-files=all") == ""
+    assert not (repo / "docs").exists()
+    assert "evidence not written" in result.stdout and "--json" in result.stdout
+
+
+def test_json_still_writes_both_evidence_files_where_asked(tmp_path):
+    repo = _clean_commit(tmp_path)
+    out = tmp_path / "kept" / "ev.json"
+    assert _run("tracked", repo, "--json", out).returncode == 0
+    assert out.exists() and out.with_suffix(".md").exists()
+    assert _git(repo, "status", "--porcelain", "--untracked-files=all") == ""

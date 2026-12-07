@@ -47,31 +47,41 @@ _FLAG = re.compile(r"--?[A-Za-z][A-Za-z0-9_=.,:+/-]*")
 _VALUE_FLAGS = {"-p": re.compile(r"(no:)?[A-Za-z_][A-Za-z0-9_.]*"), "-n": re.compile(r"auto|logical|[0-9]+")}
 
 
-def derive(command):
-    """-> `<command> {files}` when `command` is `pytest` or `python[3] -m pytest` followed only by self-contained
-    flags, else None. `-p <plugin>` and `-n <workers>` take their value as the next word, accepted only in the shape
-    in `_VALUE_FLAGS`; any other separate value reads like a path, so it is not derived (#2336)."""
-    if not isinstance(command, str) or "\n" in command or "\r" in command:
-        return None
+def _derive(command):
+    """-> (`<command> {files}`, None) or (None, the real reason `command` cannot be derived from, #2351)."""
+    if not isinstance(command, str) or not command.strip():
+        return None, "verify.command is not set"
+    if "\n" in command or "\r" in command:
+        return None, "verify.command spans more than one line"
     words = command.split()
     if words[:1] == ["pytest"]:
         flags = words[1:]
     elif words[:1] in (["python"], ["python3"]) and words[1:3] == ["-m", "pytest"]:
         flags = words[3:]
     else:
-        return None
+        return None, "verify.command is not `pytest` or `python -m pytest`"
     pending = None
     for flag in flags:
         flag = flag.replace("{workers}", "1")
         if pending is not None:
             if not pending.fullmatch(flag):
-                return None
+                return None, "the value `%s` after the option is not a plugin name or a worker count" % flag
             pending = None
         elif flag in _VALUE_FLAGS:
             pending = _VALUE_FLAGS[flag]
         elif not _FLAG.fullmatch(flag):
-            return None
-    return None if pending is not None else command.strip() + " {files}"
+            return None, ("verify.command has a trailing path or other argument (`%s`), so pytest would run that "
+                          "and nothing else: it runs in full" % flag)
+    if pending is not None:
+        return None, "an option at the end of verify.command is missing its value"
+    return command.strip() + " {files}", None
+
+
+def derive(command):
+    """-> `<command> {files}` when `command` is `pytest` or `python[3] -m pytest` followed only by self-contained
+    flags, else None. `-p <plugin>` and `-n <workers>` take their value as the next word, accepted only in the shape
+    in `_VALUE_FLAGS`; any other separate value reads like a path, so it is not derived (#2336)."""
+    return _derive(command)[0]
 
 
 def settings(config):
@@ -88,9 +98,9 @@ def settings(config):
         return {"error": "verify.affected.enabled is neither true nor false"}
     command = block.get("command")
     if command in (None, ""):
-        command = derive(verify.get("command"))
+        command, why = _derive(verify.get("command"))
         if command is None:
-            return {"error": "no verify.affected.command, and verify.command is not a plain pytest run (flags only)"}
+            return {"error": "no verify.affected.command, and " + why}
     if not isinstance(command, str) or "{files}" not in command:
         return {"error": "verify.affected.command must be a string containing {files}"}
     return {"command": command}

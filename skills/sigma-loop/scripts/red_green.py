@@ -83,6 +83,8 @@ def digest(path):
 
 
 _NONE = re.compile(r'none: (\S.*)')
+#: #2349: a `## Tests` bullet, optionally ending ` pin: <reason>` (a regression pin that is green on the base).
+_BULLET = re.compile(r'\s*- `([^`]+)`(?: pin: (\S.*?))?\s*')
 #: #1970: `.sdlc/features/` is the unit registry, which #1941 puts in every unit goal's own commit; it is Sigma's
 #: membership record, not code, so a docs-only goal inside a unit is still docs-only.
 _DOC_DIRS = ('docs/', '.sdlc/plans/', '.sdlc/research/', '.sdlc/acceptance/', '.sdlc/features/')
@@ -213,7 +215,7 @@ def has_runner_bullets(plan):
                 active = True
             elif line.startswith('## '):
                 active = False
-            found = re.fullmatch(r'\s*- `([^`]+)`\s*', line) if active else None
+            found = _BULLET.fullmatch(line) if active else None
             if found and parse_runner(found[1]):
                 return True
     except (OSError, ValueError, TypeError):
@@ -226,7 +228,7 @@ def selectors(plan, runners=None):
     bullet `runner: path > suite > test` whose runner is configured in `runners` ({name: {command, red_pattern}})."""
     if plan is None:
         raise ValueError('plan has no ## Tests section')
-    active, found, result = False, False, []
+    active, found, result, pinned = False, False, [], []
     for line in pathlib.Path(plan).read_text().splitlines():
         if line.strip() == '## Tests':
             if found:
@@ -237,10 +239,12 @@ def selectors(plan, runners=None):
             active = False
         if not active or not line.strip():
             continue
-        match = re.fullmatch(r'\s*- `([^`]+)`\s*', line)
+        match = _BULLET.fullmatch(line)
         if not match:
             raise ValueError('## Tests requires one backticked pytest selector per bullet')
         selector = match[1]
+        if match[2]:
+            pinned.append(selector)
         runner = parse_runner(selector)
         if runner:
             spec = (runners or {}).get(runner.runner)
@@ -266,6 +270,27 @@ def selectors(plan, runners=None):
     if not result or len(result) > MAX_SELECTORS:
         message = '## Tests requires 1–25 pytest selectors; use --no-tests, or the line `none: <reason>` for a docs-only change'
         raise _rejected(message, 'no-selectors' if not result else None)
+    if all(s in pinned for s in result):
+        raise _rejected('## Tests holds only pins: a goal needs at least one test that goes red first (a pin owes none); '
+                        'if the whole change is a regression pin use `work.py pr --no-tests <reason>`', 'only-pins')
+    return result
+
+
+def pins(plan):
+    """#2349: {selector: reason} for the `## Tests` bullets marked ``pin: <reason>``. Total: an unreadable plan has none.
+    A pin is a test that is already green on the base, so it owes no assertion red; it is still run and held to green."""
+    result, active = {}, False
+    try:
+        for line in pathlib.Path(plan).read_text().splitlines():
+            if line.strip() == '## Tests':
+                active = True
+            elif line.startswith('## '):
+                active = False
+            found = _BULLET.fullmatch(line) if active else None
+            if found and found[2]:
+                result[found[1]] = found[2]
+    except (OSError, ValueError, TypeError):
+        pass
     return result
 
 
@@ -479,15 +504,19 @@ def node_judge(read_base, read_cur):
     return judge
 
 
-def required_red(items, new_files, judge=None):
+def required_red(items, new_files, judge=None, pins=()):
     """#2313/#2333: (required, existing) split of node ids or selectors by whether THIS GOAL added them.
 
     A node owes a red unless it existed on the base: a node in a file the goal added is required, and so is every
     node `judge` does not call `old` (no judge, or one that cannot tell, means required). Only a test that was already
     there can never go assertion-red first, so only those are held to green. FAIL CLOSED: `new_files` of None (the
     diff could not be read), or no item known to be new, makes EVERY item required, exactly as before -- the
-    relaxation applies only when there is at least one new test to hold the gate on."""
-    items = list(items)
+    relaxation applies only when there is at least one new test to hold the gate on.
+
+    #2349: an item a plan `pins` entry selects owes no red and is in neither list; it is removed BEFORE the split, so a
+    pin can never be the new test that anchors the relaxation for the others."""
+    pins = list(pins)
+    items = [i for i in items if not _selected(i, pins)]
     if new_files is None:
         return items, []
     verdicts = [OLD if node_file(i) not in new_files and judge is not None and judge(i) == OLD
@@ -498,11 +527,35 @@ def required_red(items, new_files, judge=None):
     return ([i for i, v in zip(items, verdicts) if v != OLD], [i for i, v in zip(items, verdicts) if v == OLD])
 
 
-def classification_line(items, new_files, judge=None):
-    """The one line that says which planned nodes are held to red and which only to green (#2313, #2333)."""
-    required, existing = required_red(items, new_files, judge)
-    return 'red required (added by this goal, or not judged): %s; green only (already existed): %s' % (
-        ', '.join(required) or 'none', ', '.join(existing) or 'none')
+def shorten(nodes, scope):
+    """#2349: the plan selectors that cover `nodes`, for a message: `tests/t.py::test_x (3 cases)` instead of three
+    collected parametrize ids. A node no selector covers keeps its own id."""
+    out, seen = [], {}
+    for node in nodes:
+        cover = next((s for s in scope if _selected(node, [s])), None)
+        if cover is None:
+            out.append(node)
+        elif cover not in seen:
+            seen[cover] = []
+            out.append(cover)
+        if cover is not None:
+            seen[cover].append(node)
+    return [o if o not in seen or seen[o] == [o] else '%s (%d case%s)' % (o, len(seen[o]), '' if len(seen[o]) == 1 else 's')
+            for o in out]
+
+
+def classification_line(items, new_files, judge=None, pins=None, scope=None):
+    """The one line that says which planned nodes are held to red and which only to green (#2313, #2333).
+    #2349: `pins` ({selector: reason}) are named with their reason; `scope` shortens ids to plan selectors."""
+    pins = pins or {}
+    required, existing = required_red(items, new_files, judge, pins)
+    show = (lambda xs: shorten(xs, scope)) if scope else list
+    line = 'red required (added by this goal, or not judged): %s; green only (already existed): %s' % (
+        ', '.join(show(required)) or 'none', ', '.join(show(existing)) or 'none')
+    if pins:
+        line += '; pinned, owe no red (reason recorded in the plan): ' + '; '.join(
+            '%s -- %s' % (s, r) for s, r in pins.items())
+    return line
 
 
 def planned_without_red(sdlc_dir, goal, plan, new_files=None, judge=None):
@@ -518,7 +571,7 @@ def planned_without_red(sdlc_dir, goal, plan, new_files=None, judge=None):
         return []
     reds = [row.get('test') for row in _witness().witnesses(sdlc_dir, goal)
             if (row.get('provenance'), row.get('kind')) in RED_PAIRS]
-    required = required_red(scope, new_files, judge)[0]         # #2313/#2333: tests that already existed are held to green only
+    required = required_red(scope, new_files, judge, pins(plan))[0]    # #2313/#2333/#2349: only tests that can go red first owe one
     return [s for s in required if not any(isinstance(t, str) and _selected(t, [s]) for t in reds)]
 
 
@@ -742,7 +795,9 @@ def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, ex
                          provenance=RUNNER_PROVENANCE if strong else RUNNER_EXIT_PROVENANCE,
                          file_hash=hashes[node], observed_at=completed)
         result = {'provenance': PROVENANCE, 'plan_sha256': plan_hash, 'selectors': scope,
-                  'nodes': hashes, 'started_at': started, 'completed_at': completed,
+                  'nodes': hashes, 'passed_nodes': sorted((passed | accounted if proc is not None else set())
+                                       | {n for n in runner_nodes if n not in bad}),
+                  'started_at': started, 'completed_at': completed,
                   'passed': (proc is None or (proc.returncode == 0 and not missing)) and not bad,
                   'exit': exits[0] if exits else 0,
                   'error': '; '.join(errors)}
@@ -798,7 +853,7 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
         started, completed = proof.get('started_at'), proof.get('completed_at')
         if not _timestamp(started) or not _timestamp(completed) or completed < started:
             return 'invalid observed green ordering'
-        missing, rebound = set(required_red(nodes, new_files, judge)[0]), set()    # #2313/#2333: only added tests owe a red
+        missing, rebound = set(required_red(nodes, new_files, judge, pins(plan))[0]), set()    # #2313/#2333: only added tests owe a red
         try:
             with _witness().path(sdlc_dir, goal).open() as journal:
                 for line in journal:
@@ -826,8 +881,8 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
         if missing & rebound:
             return 'runner command changed since observed: ' + ', '.join(sorted(missing & rebound))
         if missing:
-            return ('no matching assertion red before green: ' + ', '.join(sorted(missing)) + ' ('
-                    + classification_line(nodes, new_files, judge) + ')')
+            return ('no matching assertion red before green: ' + ', '.join(shorten(sorted(missing), scope)) + ' ('
+                    + classification_line(nodes, new_files, judge, pins(plan), scope) + ')')
         return ''
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         return 'cannot validate planned test proof: ' + str(exc)

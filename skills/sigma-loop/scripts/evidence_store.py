@@ -46,6 +46,7 @@ import hashlib
 import json
 import pathlib
 import subprocess
+import sys
 
 _HERE = pathlib.Path(__file__).resolve().parent
 EVIDENCE_DIR = ".sdlc/evidence/goals"
@@ -344,6 +345,20 @@ def restore(sdlc_dir, goal, revs=None):
         return _restore(sdlc_dir, goal, revs)
     except Exception as exc:            # noqa: BLE001 - a restore failure is a reason, never a pass
         return [], "%s: %s" % (NOT_RESTORED, exc)
+
+
+def restore_noted(sdlc_dir, goal, revs=None):
+    """#2353: `restore`, plus ONE stderr line naming what came back from the goal branch (never a path, never a
+    value), so a phase start that restores a missing plan or journal is not silent. Silent when nothing was
+    restored. Same `(restored_names, reason)` result; never raises."""
+    got, reason = restore(sdlc_dir, goal, revs)
+    if got:
+        try:
+            sys.stderr.write("sigma: restored from the goal branch (not found in this checkout): %s\n"
+                             % ", ".join(sorted(got)))
+        except Exception:                # noqa: BLE001 - a closed stderr must not undo a restore
+            pass
+    return got, reason
 
 
 def _restore(sdlc_dir, goal, revs):

@@ -78,7 +78,7 @@ def test_anything_else_is_not_derived(command):
 
 def test_an_underivable_command_runs_full_and_says_why_in_one_line(tree):
     got = pick(tree, config={"verify": {"command": "make test"}})
-    assert got["full"] is True and "plain pytest" in got["reason"]
+    assert got["full"] is True and "not `pytest` or `python -m pytest`" in got["reason"]
     assert "\n" not in at.describe(got, 1.0)
 
 

@@ -40,7 +40,7 @@ State each task's proof: command, expected output, the goal's `done_when`.
 
 Write `## Tests`: 1–25 backticked pytest selectors (or `runner: path > suite > test`), one per bullet, or `none: <reason>` (docs-only).
 
-A file selector covers every collected test. Else `work.py pr --no-tests <reason>`.
+A file selector covers every collected test. A test already green on the base ends its bullet ` pin: <reason>` and owes no red (at least one other test must); `loop.py red` prints it. Else `work.py pr --no-tests <reason>`.
 
 Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`); else all run.
 
