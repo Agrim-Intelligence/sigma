@@ -51,6 +51,7 @@ python3 "$loop" red .sdlc "$goal"
 python3 "$loop" verify .sdlc "$goal"
 ```
 
+Run both from the main checkout, or give the main checkout's absolute `.sdlc`: `red` refuses a goal worktree's own `.sdlc`, since review reads only the main one. After a red is re-recorded, run `work.py commit` before `work.py pr`, or `pr` refuses.
 Plain commands record neither; changed tests need new red.
 Refactors: break, red, restore, green.
 
