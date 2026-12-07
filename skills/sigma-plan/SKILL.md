@@ -32,22 +32,22 @@ extend it by sprout or wrap at one seam, sending dropped improvements to retro's
 State these when a plan creates or reshapes a module ([design principles](references/design-principles.md), [sources](references/design-principles-sources.md)): each new module's owning actor, split no finer (P1); one deep module over a thin chain, naming what it hides; role-shaped interfaces business code declares and receives by constructor, never instantiating DB/HTTP/LLM clients (P5, P4); retry/cache/logging as wrappers, not subclasses (P9); "tell" methods, not getters (P8); an extension point only for a recorded real variant or plan-review force (P2); one named home per new rule; a merge says why duplicates are one piece of knowledge (P10).
 
 ## 3. Tasks — right-sized + bite-sized
-- A **task** is the smallest unit with its own test cycle worth a reviewer's gate, ending in an **independently testable deliverable**; fold setup/config/docs into the task needing them. Split only where a reviewer could reject one and approve its neighbor.
+- A **task** is the smallest unit with its own test cycle worth a reviewer's gate, ending in an **independently testable deliverable**; fold setup/docs into the task needing them. Split only where a reviewer could reject one and approve its neighbor.
 - Each **step** is one action (~2–5 min): *write the failing test → run it, watch it fail → minimal code to pass → run, green.* Steps never end in a literal commit: `sigma-loop` step 6's `work.py commit` is the ONLY commit for this goal, made once by the orchestrator, and a step that runs `git commit` defeats its secret scan (`sigma-loop`'s no-phase-commits rule); leave the worktree uncommitted.
 
 ## 4. Definition of done
-State each task's proof: command, expected output, the goal's `done_when`.
+Each task's proof: command, expected output, the goal's `done_when`.
 
 Write `## Tests`: 1–25 backticked pytest selectors (or `runner: path > suite > test`), one per bullet, or `none: <reason>` (docs-only).
 
-A file selector covers every collected test. A test already green on the base ends its bullet ` pin: <reason>` and owes no red (at least one other test must); `loop.py red` prints it. Else `work.py pr --no-tests <reason>`.
+A file selector covers every collected test. A base-green test ends ` pin: <reason>` (owes no red). Else `work.py pr --no-tests <reason>`.
 
 Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`); else all run.
 
 After step 5, run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`: exit 2 fails Plan; fix what it names.
 
 ## 5. Write it to disk — `.sdlc/plans/<goal-stem>.md`
-The plan is an **artifact**, not a message: save it under `.sdlc/plans/`, named for the goal. Downstream reads the file:
+Save the plan to `.sdlc/plans/`, named for the goal; downstream reads the file:
 
 - **`sigma-plan-review` is asked to run author-blind** (`review.independent`): a fresh reviewer opens the plan from disk; code cannot prove it did.
 - **The hard plan-gate** (`gates.hard_plan_gate`) refuses unplanned source twice. On Claude Code the `PreToolUse` hook denies the EDIT unless a plan under `.sdlc/plans/` is fresher than `plan_freshness_hours`. On **every** host `work.py pr` refuses the PUSH unless **this goal** has a plan there. With `work.enabled` off only the hook applies (`/sigma-doctor` says so).
