@@ -229,6 +229,7 @@ def selectors(plan, runners=None):
     if plan is None:
         raise ValueError('plan has no ## Tests section')
     active, found, result, pinned = False, False, [], []
+    plain = []
     for line in pathlib.Path(plan).read_text().splitlines():
         if line.strip() == '## Tests':
             if found:
@@ -245,6 +246,8 @@ def selectors(plan, runners=None):
         selector = match[1]
         if match[2]:
             pinned.append(selector)
+        else:
+            plain.append(selector)
         runner = parse_runner(selector)
         if runner:
             spec = (runners or {}).get(runner.runner)
@@ -270,6 +273,9 @@ def selectors(plan, runners=None):
     if not result or len(result) > MAX_SELECTORS:
         message = '## Tests requires 1–25 pytest selectors; use --no-tests, or the line `none: <reason>` for a docs-only change'
         raise _rejected(message, 'no-selectors' if not result else None)
+    for twice in pinned:                                 # #2376: the pin used to win silently
+        if twice in plain:
+            raise _rejected('`%s` is listed plain and as a pin: keep one (a pin owes no red, a plain bullet does)' % twice, 'plain-and-pin')
     for pin in pinned:                                   # a pin must not exempt a bullet that is not itself a pin
         if any(s != pin and s not in pinned and _selected(s, [pin]) for s in result):
             raise _rejected('a pin covers another ## Tests bullet that is not a pin (`%s`): pin the exact test, so '
@@ -532,20 +538,21 @@ def required_red(items, new_files, judge=None, pins=()):
 
 
 def shorten(nodes, scope):
-    """#2349: the plan selectors that cover `nodes`, for a message: `tests/t.py::test_x (3 cases)` instead of three
-    collected parametrize ids. A node no selector covers keeps its own id."""
+    """#2349: collapse the parametrize cases of ONE test for a message: `tests/t.py::test_x (3 cases)` instead of three
+    collected ids carrying their full text. Only the `[...]` suffix is dropped, never a distinct test: a plan selector
+    that names a whole file or class still has each of its tests named, so a refusal says WHICH node is unrecorded.
+    A node no plan selector covers keeps its own id."""
     out, seen = [], {}
     for node in nodes:
-        cover = next((s for s in scope if _selected(node, [s])), None)
-        if cover is None:
+        if not any(_selected(node, [s]) for s in scope) or '[' not in node:
             out.append(node)
-        elif cover not in seen:
-            seen[cover] = []
-            out.append(cover)
-        if cover is not None:
-            seen[cover].append(node)
-    return [o if o not in seen or seen[o] == [o] else '%s (%d case%s)' % (o, len(seen[o]), '' if len(seen[o]) == 1 else 's')
-            for o in out]
+            continue
+        base = node.split('[', 1)[0]
+        if base not in seen:
+            seen[base] = 0
+            out.append(base)
+        seen[base] += 1
+    return [o if o not in seen else '%s (%d case%s)' % (o, seen[o], '' if seen[o] == 1 else 's') for o in out]
 
 
 def classification_line(items, new_files, judge=None, pins=None, scope=None):
@@ -832,7 +839,7 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
     or pattern after a red voids both."""
     restore_reason = ''
     try:
-        restore_reason = _sibling('evidence_store').restore(sdlc_dir, goal)[1]   # #2294: journal from the goal branch
+        restore_reason = _sibling('evidence_store').restore_noted(sdlc_dir, goal)[1]   # #2294: journal from the goal branch
     except Exception as exc:                                   # noqa: BLE001 - nothing restored -> judged as before
         restore_reason = str(exc)
     try:

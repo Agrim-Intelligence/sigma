@@ -74,8 +74,8 @@ def _derive(command):
         elif flag in _VALUE_FLAGS:
             pending = _VALUE_FLAGS[flag]
         elif not _FLAG.fullmatch(flag):
-            return None, ("verify.command has a trailing path or other argument (`%s`), so pytest would run that "
-                          "and nothing else: it runs in full" % flag)
+            return None, ("verify.command has a word that is not a flag (`%s`): a path pytest would run alone, or an option's "
+                          "value (as in `-k foo`) that narrows what it runs, so it runs in full" % flag)
     if pending is not None:
         return None, "an option at the end of verify.command is missing its value"
     return command.strip() + " {files}", None
