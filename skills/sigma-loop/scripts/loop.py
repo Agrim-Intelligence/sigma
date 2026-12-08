@@ -594,8 +594,8 @@ def _context_handoff_reason(handoff_config, context):
     value below a fresh start or the Codex cap on a big repo would HANDOFF at the first pick with
     zero claims and the supervisor would relaunch every 60 s forever.
     ponytail: a session that STARTS at or above its threshold still gets one first pick (one goal
-    or one batch) and then HANDOFF, every session -- bounded, but expensive; a doctor warning is
-    the follow-up."""
+    or one batch) and then HANDOFF, every session -- bounded, but expensive; `/sigma-doctor` warns when a measured
+    first pick is at or above the threshold (#2044)."""
     if not isinstance(context, dict) or context.get("source") != "host":
         return None
     tokens, first = _positive_int(context.get("tokens")), _positive_int(context.get("first_pick"))
@@ -3665,6 +3665,34 @@ def _record_context(sdlc_dir, session_pid):
             return _block()
         except Exception:                                # noqa: BLE001 - a meter never stops a pick
             return None
+
+
+def session_context_block(sdlc_dir, session):
+    """The heartbeat `context` block whose host `session` id is `session` (#2045), or None.
+
+    READ-ONLY and PID-free: `loop.py meter` and the doctor do not know the managing session's PID,
+    but the block carries the transcript id the meter itself reads, so the match is on that id. The
+    newest `at` wins when two heartbeats name one id. Never raises; an unreadable file is skipped."""
+    if not session:
+        return None
+    best = None
+    try:
+        names = sorted(os.listdir(_session_heartbeat_dir(sdlc_dir)))
+    except OSError:
+        return None
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            block = json.loads((_session_heartbeat_dir(sdlc_dir) / name).read_text()).get("context")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(block, dict) and block.get("session") == session and _positive_int(block.get("first_pick")):
+            at = block.get("at")
+            at = at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
+            if best is None or at >= best[0]:
+                best = (at, block)
+    return best[1] if best else None
 
 
 def refresh_registered_session_heartbeat(sdlc_dir, session_pid):
@@ -8057,10 +8085,11 @@ def _successor_brief(sdlc_dir, argv_tail, config):
 
 def _meter_line(sdlc_dir, argv_tail):
     """#2029 (M7): `(exit, line)` for `loop.py meter` -- this host session's context now, its
-    hand-off threshold and where that came from. READ-ONLY: a fresh reading, never the heartbeat,
-    no claim, no watcher. Only a top-level session's reading is its own: a subagent's shell
+    hand-off threshold and where that came from. READ-ONLY: a fresh reading (the heartbeat is only
+    READ, for its `first_pick`, #2045), no claim, no watcher. Only a top-level session's reading is its own: a subagent's shell
     inherits the parent's CLAUDE_CODE_SESSION_ID (M6). `--baseline` is the caller's own first
-    reading (a supervisor session never picks, so it has no heartbeat `first_pick`); it rides in a
+    reading (a supervisor session never picks, so it has no heartbeat `first_pick`; with no flag the session's own
+    heartbeat `first_pick` is used when one exists); it rides in a
     context-shaped block because `_context_threshold` reads `first_pick` and `window` from one."""
     raw = _flags(argv_tail).get("baseline")
     baseline = None
@@ -8079,13 +8108,21 @@ def _meter_line(sdlc_dir, argv_tail):
     except Exception:                                    # noqa: BLE001 - a meter never raises
         reading = {"source": "unavailable", "reason": "error"}
     tokens = _positive_int(reading.get("tokens")) if reading.get("source") == "host" else None
+    base_from = "--baseline"
+    if baseline is None:                      # #2045: the running session's own first pick
+        try:
+            beat = session_context_block(sdlc_dir, reading.get("session"))
+        except Exception:                                # noqa: BLE001 - a meter never raises
+            beat = None
+        if beat is not None:
+            baseline, base_from = _positive_int(beat.get("first_pick")), "heartbeat first_pick"
     found = _context_threshold(handoff, {**reading, "first_pick": baseline})
     if handoff.get("enabled") is False:
         origin = "handoff disabled"
     elif _explicit_context_tokens(handoff) is not None:
         origin = "handoff.after_context_tokens"
     elif found is not None:
-        origin = f"derived from --baseline: {found[1]}"
+        origin = f"derived from {base_from}: {found[1]}"
     elif "after_context_tokens" in handoff and baseline is not None:
         origin = "handoff.after_context_tokens 0: context hand-off off"
     else:

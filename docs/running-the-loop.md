@@ -148,6 +148,10 @@ python3 <installed-sigma>/skills/sigma-log/scripts/log.py slots .sdlc
 python3 <installed-sigma>/skills/sigma-loop/scripts/loop.py meter .sdlc --baseline <first-reading>
 ```
 
+Without `--baseline`, `meter` reads the `first_pick` in this session's own heartbeat when there is one
+(the output says `derived from heartbeat first_pick`); `--baseline` overrides it, and with no heartbeat the
+output is `threshold=none (no baseline)` as before.
+
 `loop.py meter` is read-only: it prints this session's context, its hand-off threshold with its
 origin, and `verdict=under|over|unknown`. It picks, claims and records nothing, apart from the
 bounded timing row every `loop.py` call writes under `.sdlc/state/time/`. `<first-reading>` is the
