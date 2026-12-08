@@ -1158,3 +1158,91 @@ def test_removing_the_progress_crash_gate_restores_the_941_bug():
     action = m.classify(tail, rng=_FixedRng())[0]
     assert action == "relaunch", \
         f"with _CRASH_SIG neutralised the #941 bug should return (relaunch), got {action}"
+
+
+# ---- #2042: the relaunch carries the run's --feature/--label scope --------------------------------
+
+def _loop_mod():
+    spec = importlib.util.spec_from_file_location("loop_2042", S / "loop.py")
+    m = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("loop_2042", m)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_scoped_run_relaunch_command_carries_feature_and_label():
+    d = _daemon_mod()
+    out = d._scoped_argv(["claude", "-p", "/sigma-loop"], {"feature": "voice", "label": "p1"})
+    assert out[:2] == ["claude", "-p"]
+    assert out[-1] == "/sigma-loop --feature voice --label p1"
+
+
+def test_unscoped_run_relaunch_command_carries_none():
+    d = _daemon_mod()
+    for scope in ({}, None, {"feature": None, "label": ""}):
+        assert d._scoped_argv(["claude", "-p", "/sigma-loop"], scope) == ["claude", "-p", "/sigma-loop"]
+
+
+def test_scope_value_with_spaces_and_quotes_is_one_quoted_token_not_shell():
+    import shlex
+    d = _daemon_mod()
+    nasty = "a b'; touch /tmp/pwned #\"$(x)"
+    out = d._scoped_argv(["claude", "-p", "/sigma-loop"], {"feature": nasty})
+    assert len(out) == 3                                    # still ONE argv element: no shell is involved
+    assert shlex.split(out[-1]) == ["/sigma-loop", "--feature", nasty]
+
+
+def test_an_operators_own_command_is_not_rewritten():
+    d = _daemon_mod()
+    assert d._scoped_argv(["mycmd", "--go"], {"feature": "x"}) == ["mycmd", "--go"]
+    already = ["claude", "-p", "/sigma-loop --feature y"]
+    assert d._scoped_argv(already, {"feature": "x"}) == already
+
+
+def test_scope_file_round_trip_is_keyed_to_the_run(tmp_path):
+    d, lp = _daemon_mod(), _loop_mod()
+    sdlc = tmp_path / ".sdlc"; (sdlc / "state").mkdir(parents=True)
+    lp._record_run_scope(str(sdlc), {"feature": "voice"}, run_id="r1")
+    assert d._read_run_scope(str(sdlc), "r1") == {"feature": "voice"}
+    assert d._read_run_scope(str(sdlc), "other-run") == {}     # a stale file from another run is ignored
+    lp._record_run_scope(str(sdlc), {}, run_id="r1")           # an unscoped session clears it
+    assert d._read_run_scope(str(sdlc), "r1") == {}
+    lp._record_run_scope(str(sdlc), {"feature": "x"}, run_id=None)   # not supervised: nothing written
+    assert d._read_run_scope(str(sdlc), "r1") == {}
+    (sdlc / "state" / "run-scope.json").unlink()
+    lp._record_run_scope(str(sdlc), {"feature": "x"}, run_id=None)
+    assert not (sdlc / "state" / "run-scope.json").exists()
+
+
+def test_daemon_relaunch_end_to_end_passes_scope(tmp_path):
+    """First session records the scope (as loop.py would), exits HANDOFF; the relaunch argv carries it."""
+    base = tmp_path / ".sdlc"; (base / "state").mkdir(parents=True)
+    out = tmp_path / "argv.txt"
+    fake = tmp_path / "fake.sh"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$@" >> {out}\n'
+        f'if [ "$(wc -l < {out})" = 1 ]; then\n'
+        f'  {sys.executable} -I -c "import json,os,sys;json.dump({{\'run_id\':os.environ[\'SIGMA_RUN_ID\'],'
+        f'\'scope\':{{\'feature\':\'a b\'}}}},open(\'{base}/state/run-scope.json\',\'w\'))"\n'
+        "  echo HANDOFF; exit 0\nfi\necho DONE\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "SIGMA_CLAUDE_CMD": f"{fake} -p /sigma-loop",
+           "SIGMA_SUPERVISE_MAX_RUNS": "5", "SIGMA_SUPERVISE_SLEEP_SCALE": "0"}
+    r = subprocess.run([sys.executable, str(S / "supervise_daemon.py"), str(base)],
+                       capture_output=True, text=True, env=env, timeout=60)
+    lines = out.read_text().splitlines()
+    assert lines[0] == "-p /sigma-loop", (lines, r.stderr)
+    assert lines[1] == "-p /sigma-loop --feature 'a b'", (lines, r.stderr)
+
+
+def test_cli_scopes_records_the_accepted_scope_for_a_supervised_run(tmp_path, monkeypatch):
+    lp, d = _loop_mod(), _daemon_mod()
+    sdlc = tmp_path / ".sdlc"; (sdlc / "state").mkdir(parents=True)
+    monkeypatch.setenv("SIGMA_RUN_ID", "run-9")
+    monkeypatch.setattr(lp, "_cli_feature", lambda *a: None)
+    monkeypatch.setattr(lp, "_cli_label", lambda *a: None)
+    assert lp._cli_scopes(["--feature", "voice", "--label", "p1"], object(), {}, "next", str(sdlc)) is None
+    assert d._read_run_scope(str(sdlc), "run-9") == {"feature": "voice", "label": "p1"}
+    assert lp._cli_scopes([], object(), {}, "next", str(sdlc)) is None
+    assert d._read_run_scope(str(sdlc), "run-9") == {}
