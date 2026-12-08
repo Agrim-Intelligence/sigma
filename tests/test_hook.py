@@ -328,3 +328,21 @@ def test_classifier_no_false_code_flag_on_readonly_corpus():
     asks = [p for p, e in _CORPUS if e == "ask"]
     flagged = [p for p in asks if "CODE CHANGE" in _run(p)["hookSpecificOutput"]["additionalContext"]]
     assert flagged == [], f"read-only prompts mis-flagged as code: {flagged}"
+
+
+def test_a_very_large_prompt_with_an_early_match_is_still_classified_code():
+    # #2348: `printf '%s' "$prompt" | grep -Eiq ...` under `set -o pipefail`: when the prompt is
+    # larger than the pipe buffer and the pattern matches early, grep -q exits, printf dies of
+    # SIGPIPE (141), the pipeline reads as "no match" and a code request fell through to standard.
+    prompt = "implement the parser fix\n" + ("padding line with no keywords\n" * 20000)
+    for _ in range(3):
+        ctx = _run(prompt)["hookSpecificOutput"]["additionalContext"]
+        assert "CODE CHANGE" in ctx
+
+
+def test_a_very_large_question_with_a_code_word_is_classified_code_not_ask():
+    # the `strong` upgrade of an ask-shaped first line goes through the same pipe
+    prompt = "how do we do this? create the module\n" + ("padding line with no keywords\n" * 20000)
+    ctx = _run(prompt)["hookSpecificOutput"]["additionalContext"]
+    assert "CODE CHANGE" in ctx
+

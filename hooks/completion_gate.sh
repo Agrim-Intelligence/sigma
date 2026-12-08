@@ -139,9 +139,11 @@ $changed
 EOF
 [ "$source_changed" -eq 1 ] || allow
 
+# `-print -quit`: find stops itself after one match, so `grep -q` closing the pipe can never
+# SIGPIPE it (141 under pipefail read as "no plan" in a fresh clone full of fresh plans, #2348).
 # A fresh plan anywhere under .sdlc/plans/ satisfies the gate.
 if [ -d "$PROJECT/.sdlc/plans" ] && \
-   find "$PROJECT/.sdlc/plans" -name '*.md' -mmin "-$((fresh_hours * 60))" 2>/dev/null | grep -q .; then
+   find "$PROJECT/.sdlc/plans" -name '*.md' -mmin "-$((fresh_hours * 60))" -print -quit 2>/dev/null | grep -q .; then
   allow
 fi
 
