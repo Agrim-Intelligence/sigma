@@ -12,7 +12,9 @@ the `verify.affected` selection where that is on (over the planned files that al
 git-local grant, or the operator's environment approval of exactly these commands; nothing new), the same resource
 guard and timeout. A RED run is a valid baseline: the exit status and, where pytest's summary can be read, the failing
 ids are recorded. A run that did not finish (timeout, guard refusal, stop, exit 126/127, a signal, including
-a shell's 128+N) is not one.
+a shell's 128+N) is not one. Exit above 128 is ambiguous (#2333): a shell's 128+N for a killed child looks like a
+normal `exit 137`; the refusal and the row's `exit_reading` say which reading applies (`signal` for a negative code,
+`signal-or-exit` above 128, `not-run` for 126/127). Which codes count is unchanged.
 
 REJECTED, nothing recorded: any change from the base BEFORE the run other than `.sdlc/`, `.gitignore`, documentation
 and NEWLY ADDED test files; no trust; a resource hold. What the run itself then creates or changes (a lockfile an
@@ -147,14 +149,39 @@ def _require_unchanged(root, sdlc_name, base_sha):
                   "out), record, then bring it back" % (base_sha[:12], ", ".join(bad[:5])))
 
 
+def exit_reading(returncode):
+    """How the runner reads an exit status it will not accept as a baseline (#2333); '' for one it accepts.
+
+    `signal`: a NEGATIVE return code, which only a process killed directly by a signal produces (POSIX).
+    `signal-or-exit`: 128 < code < 128+NSIG, which is what a shell reports for a child killed by signal N AND what a
+    process that simply exits with that code (a failure count, `exit 137`) returns; the runner cannot tell the two
+    apart, so it says so. `not-run`: 126/127. The set of codes is unchanged from #2320."""
+    if returncode < 0:
+        return "signal"
+    if 128 < returncode < 128 + signal.NSIG:
+        return "signal-or-exit"
+    if returncode in (126, 127):
+        return "not-run"
+    return ""
+
+
 def unfinished(returncode, guarded):
     """'' when the run is a baseline (it finished, green or red), else what stopped it from being one."""
     result = getattr(guarded, "result", None)
     outcome = getattr(result, "outcome", None)
     if outcome is not None and outcome not in ("ok", "failed"):
         return "the verify command did not finish (%s)" % outcome
-    # a shell reports a child killed by signal N as 128+N; 128 itself and codes past the last signal are ordinary
-    if returncode in (126, 127) or returncode < 0 or 128 < returncode < 128 + signal.NSIG:
+    reading = exit_reading(returncode)
+    if reading == "signal":
+        return ("the verify command was killed by signal %d (exit %d): the process itself died from a signal, so "
+                "it did not run to completion" % (-returncode, returncode))
+    if reading == "signal-or-exit":
+        n = returncode - 128
+        return ("the verify command exited %d, which is above 128: a shell reports a child killed by signal %d as "
+                "128+%d, and the runner cannot tell that from a normal exit with code %d, so it did not count it as a "
+                "finished run. If it was killed, rerun it; if the runner exits with a failure count, make it exit 1 "
+                "on failures" % (returncode, n, n, returncode))
+    if reading == "not-run":
         return "the verify command did not run to completion (exit %s)" % returncode
     return ""
 
@@ -241,6 +268,8 @@ def record(sdlc_dir, goal, cannot_run=None):
     row.update(trust=done["trust"], selection=done["selection"], selection_reason=done.get("selection_reason"), exit=code,
                touched=production_changes(root, sdlc_name, base_sha), modified_before=before)
     why = unfinished(code, done["guarded"])
+    if why and exit_reading(code):
+        row["exit_reading"] = exit_reading(code)
     if why:
         if not str(cannot_run or "").strip():
             raise Refused(why + '. Fix that, or if it cannot be fixed here record why with `--cannot-run "<why>"`')

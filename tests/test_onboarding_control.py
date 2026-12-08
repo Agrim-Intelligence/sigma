@@ -106,27 +106,59 @@ def _cli(*args, workdir=None):
     return proc.returncode, lines, blob, proc
 
 
+#: #2375: the plain gesture (`python3 tools/onboarding_control.py`) is the union of these single-stage
+#: gestures (`oc.planned_stages` states it, `test_the_plain_gesture_is_the_union_of_the_staged_gestures`
+#: holds it). Each stage is its own subprocess, so no one test carries the whole walk-through: measured, the
+#: whole run was one 100 s fixture and four tests of 216 to 429 s, and the longest test set the file's floor.
+#: Stage name -> the (--mode, --variant) that runs it; `readme-usage` runs in every stage, so it rides `local`.
+STAGE_ARGS = {"local": ("local", "confirm"), "github": ("github", "confirm"),
+              "local/no-command": ("local", "no-command"), "github/no-command": ("github", "no-command"),
+              "github/process": ("github", "process")}
+
+
+def _stage_cli(stage, *extra, workdir):
+    """One stage of the documented gesture: `--mode M --variant V` (+ extra args) -> `_cli`'s tuple."""
+    mode, variant = STAGE_ARGS[stage]
+    return _cli("--mode", mode, "--variant", variant, *extra, workdir=workdir)
+
+
 @pytest.fixture(scope="module")
 def cli_run(tmp_path_factory):
-    rc, lines, blob, proc = _cli(workdir=tmp_path_factory.mktemp("cli"))
-    assert rc == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
-    assert lines == {"readme-usage": "GREEN", "local": "GREEN", "github": "GREEN",
-                     "local/no-command": "GREEN", "github/no-command": "GREEN",
-                     "github/process": "GREEN"}, lines
-    return blob
+    """`cli_run(stage)` -> that stage's block of the green run's JSON, each stage run once, on first use
+    (`readme-usage` comes from the `local` run). A stage that is not GREEN fails the test that asked."""
+    cache = {}
+
+    def run(stage):
+        key = "local" if stage == "readme-usage" else stage
+        if key not in cache:
+            rc, lines, blob, proc = _stage_cli(key, workdir=tmp_path_factory.mktemp("cli"))
+            assert rc == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
+            assert lines == {"readme-usage": "GREEN", key: "GREEN"}, lines
+            cache[key] = blob
+        return cache[key]["modes"][stage]
+    return run
 
 
 @pytest.fixture(scope="module")
 def local_run(cli_run):
-    return cli_run["modes"]["local"]
+    return cli_run("local")
 
 
 @pytest.fixture(scope="module")
 def github_run(cli_run):
-    return cli_run["modes"]["github"]
+    return cli_run("github")
 
 
 # ------------------------------------------------------------------------------ green runs
+
+def test_the_plain_gesture_is_the_union_of_the_staged_gestures():
+    """#2375: the stages above are exactly what the flagless gesture runs, in its order, and each one's
+    own (--mode, --variant) selects only itself."""
+    plain = [name for name, _runner, _variant in oc.planned_stages("both", "all")]
+    assert plain == list(STAGE_ARGS)
+    for stage, (mode, variant) in STAGE_ARGS.items():
+        assert [name for name, _r, _v in oc.planned_stages(mode, variant)] == [stage]
+
 
 def test_readme_quickstart_parses_into_the_gestures_the_control_runs():
     qs = oc.parse_quickstart(README_TEXT)
@@ -219,7 +251,7 @@ def test_the_gesture_assertion_is_seen_red_once(github_run):
 # ------------------------------------------------------------ #277 review: README usage + effects
 
 def test_every_readme_script_gesture_fits_its_scripts_own_usage(cli_run):
-    usage = cli_run["modes"]["readme-usage"]
+    usage = cli_run("readme-usage")
     assert usage["ok"], usage["detail"]
     checked = [c["gesture"] for c in usage["checked"]]
     assert len(checked) >= 20, checked                  # the whole README, not just the init sections
@@ -313,8 +345,8 @@ def test_each_gesture_effect_is_seen_red(tmp_path):
 
 
 def test_no_command_variants_reach_done_with_enforce_off(cli_run):
-    local = next(g for g in cli_run["modes"]["local/no-command"]["goals"] if g["work"] == oc.WORK_FILE)
-    github = cli_run["modes"]["github/no-command"]["observations"]
+    local = next(g for g in cli_run("local/no-command")["goals"] if g["work"] == oc.WORK_FILE)
+    github = cli_run("github/no-command")["observations"]
     for obs in (local, github):
         assert obs["scaffolded_verify"] == {"command": "", "enforce": False}, obs
         assert obs["verify_rc"] == 3, obs
@@ -328,8 +360,17 @@ def test_no_command_variants_reach_done_with_enforce_off(cli_run):
 
 # ------------------------------------------------------------------------------ controls
 
-def test_control_the_original_bug_goes_red_through_the_cli(tmp_path):
-    """The PR #306 reviewer's exact repro: template default back, both scaffold rewrites gone."""
+#: What the PR #306 repro does to each stage (the stage list is STAGE_ARGS): the two no-command stages go
+#: red, the confirm stages and the process stage stay green.
+ORIGINAL_BUG_EXPECTED = {"local": "GREEN", "github": "GREEN", "local/no-command": "RED at record done",
+                         "github/no-command": "RED at work pr", "github/process": "GREEN"}
+
+
+@pytest.mark.parametrize("stage", list(STAGE_ARGS))
+def test_control_the_original_bug_goes_red_through_the_cli(stage, tmp_path):
+    """The PR #306 reviewer's exact repro: template default back, both scaffold rewrites gone. One stage per
+    test (#2375): the expected colour of every stage is held in ORIGINAL_BUG_EXPECTED."""
+    assert set(ORIGINAL_BUG_EXPECTED) == set(STAGE_ARGS)
     sigma = _scratch_copy(tmp_path / "sigma")
     init_dir = sigma / "skills" / "sigma-init"
     _mutate(init_dir / "templates" / "config.json.tmpl",
@@ -338,38 +379,42 @@ def test_control_the_original_bug_goes_red_through_the_cli(tmp_path):
             "        _vd.write_verify(sdlc, None, _vd.unconfirmed_why(_vd.detect(target)))\n", "        pass\n")
     _mutate(init_dir / "scripts" / "sdlc_init.py",
             "        vd.write_verify(sdlc, None, vd.unconfirmed_why(vd.detect(target)))\n", "        pass\n")
-    rc, lines, blob, proc = _cli("--mode", "both", "--sigma", str(sigma), workdir=tmp_path)
-    assert rc == 1, proc.stdout[-3000:]
-    assert lines == {"readme-usage": "GREEN", "local": "GREEN", "github": "GREEN",
-                     "local/no-command": "RED at record done",
-                     "github/no-command": "RED at work pr", "github/process": "GREEN"}, lines
-    mine = next(g for g in blob["modes"]["local/no-command"]["goals"] if g["work"] == oc.WORK_FILE)
-    assert mine["record_rc"] == 4 and "REFUSED" in mine["record_err"] and mine["status"] != "done"
-    assert mine["scaffolded_verify"] == {"command": "", "enforce": True}
-    # #267 refuses the broken enforce-on/no-command profile before publication, earlier
-    # than the merge gate. The exception must never bypass ordinary verify freshness.
-    pr_step = next(x for x in blob["modes"]["github/no-command"]["steps"] if x["step"] == "work pr")
-    assert pr_step["rc"] == 4 and "no verify evidence" in pr_step["stdout_tail"]
+    rc, lines, blob, proc = _stage_cli(stage, "--sigma", str(sigma), workdir=tmp_path)
+    expected = ORIGINAL_BUG_EXPECTED[stage]
+    assert rc == (0 if expected == "GREEN" else 1), proc.stdout[-3000:]
+    assert lines == {"readme-usage": "GREEN", stage: expected}, lines
+    if stage == "local/no-command":
+        mine = next(g for g in blob["modes"][stage]["goals"] if g["work"] == oc.WORK_FILE)
+        assert mine["record_rc"] == 4 and "REFUSED" in mine["record_err"] and mine["status"] != "done"
+        assert mine["scaffolded_verify"] == {"command": "", "enforce": True}
+    if stage == "github/no-command":
+        # #267 refuses the broken enforce-on/no-command profile before publication, earlier
+        # than the merge gate. The exception must never bypass ordinary verify freshness.
+        pr_step = next(x for x in blob["modes"][stage]["steps"] if x["step"] == "work pr")
+        assert pr_step["rc"] == 4 and "no verify evidence" in pr_step["stdout_tail"]
 
 
-def test_control_312_merge_gate_regression_goes_red_through_the_cli(tmp_path):
+@pytest.mark.parametrize("stage,expected", [("github", "GREEN"),
+                                            ("github/no-command", "RED at assert:the review gate ran"),
+                                            ("github/process", "GREEN")])
+def test_control_312_merge_gate_regression_goes_red_through_the_cli(stage, expected, tmp_path):
     """#312's repro, through the documented gesture: revert the merge gate to demanding evidence
     unconditionally and the github no-command variant -- the real work-ON path -- goes red, its
-    approved merge parked on "no fresh verify evidence"; the confirm variant is unaffected."""
+    approved merge parked on "no fresh verify evidence"; the confirm variant is unaffected.
+    One stage per test (#2375)."""
     sigma = _scratch_copy(tmp_path / "sigma")
     _mutate(sigma / "skills" / "sigma-loop" / "scripts" / "work.py",
             "refusal = state.done_refusal(sdlc_dir, goal, base=rec.get(\"base\")) if required else None",
             "refusal = state.done_refusal(sdlc_dir, goal, base=rec.get(\"base\"))")
-    rc, lines, blob, proc = _cli("--mode", "github", "--sigma", str(sigma), workdir=tmp_path)
-    assert rc == 1, proc.stdout[-3000:]
+    rc, lines, blob, proc = _stage_cli(stage, "--sigma", str(sigma), workdir=tmp_path)
+    assert rc == (0 if expected == "GREEN" else 1), proc.stdout[-3000:]
     # (the stdout line's name stops at " (", so the assertion name reads truncated here)
-    assert lines == {"readme-usage": "GREEN", "github": "GREEN",
-                     "github/no-command": "RED at assert:the review gate ran",
-                     "github/process": "GREEN"}, lines
-    assert blob["modes"]["github/no-command"]["failed_step"] == \
-        "assert:the review gate ran (a sigma:block parked the merge)"
-    gh_obs = blob["modes"]["github/no-command"]["observations"]
-    assert gh_obs["merge"].startswith("PARK: no fresh verify evidence"), gh_obs["merge"]
+    assert lines == {"readme-usage": "GREEN", stage: expected}, lines
+    if stage == "github/no-command":
+        assert blob["modes"][stage]["failed_step"] == \
+            "assert:the review gate ran (a sigma:block parked the merge)"
+        gh_obs = blob["modes"][stage]["observations"]
+        assert gh_obs["merge"].startswith("PARK: no fresh verify evidence"), gh_obs["merge"]
 
 
 def test_control_write_verify_regression_goes_red_at_record_done(tmp_path):
@@ -581,7 +626,7 @@ GITHUB_PROCESS_BREAKS = {
 
 
 def test_every_github_process_assertion_is_seen_red_once(cli_run):
-    obs = cli_run["modes"]["github/process"]["observations"]
+    obs = cli_run("github/process")["observations"]
     assert all(a["ok"] for a in oc.check_github_process(obs))
     assert {a["name"] for a in oc.check_github_process(obs)} == set(GITHUB_PROCESS_BREAKS)
     for name, mutate in GITHUB_PROCESS_BREAKS.items():
@@ -599,7 +644,7 @@ def test_every_github_process_assertion_is_seen_red_once(cli_run):
 
 
 def test_github_process_negative_probe_is_a_real_refusal(cli_run):
-    obs = cli_run["modes"]["github/process"]["observations"]
+    obs = cli_run("github/process")["observations"]
     assert "gates.plan_review is on" in obs["probe_text"] and "has no recorded review" in obs["probe_text"]
     assert obs["probe_prs"] == {}
     # and the same run, one step later, opened the PR once the verdict was recorded
@@ -652,13 +697,13 @@ def test_every_github_assertion_is_seen_red_once(github_run):
 
 
 def test_every_no_command_assertion_is_seen_red_once(cli_run):
-    local = next(g for g in cli_run["modes"]["local/no-command"]["goals"] if g["work"] == oc.WORK_FILE)
+    local = next(g for g in cli_run("local/no-command")["goals"] if g["work"] == oc.WORK_FILE)
     local = dict(local, gh_calls=[])
     assert all(a["ok"] for a in oc.check_no_command(local))
     assert {a["name"] for a in oc.check_no_command(local)} == set(NO_COMMAND_BREAKS)
     for name, mutate in NO_COMMAND_BREAKS.items():
         _broken(oc.check_no_command, local, name, mutate)
-    github = cli_run["modes"]["github/no-command"]["observations"]
+    github = cli_run("github/no-command")["observations"]
     assert all(a["ok"] for a in oc.check_github_no_command(github))
     assert {a["name"] for a in oc.check_github_no_command(github)} == set(GITHUB_NO_COMMAND_BREAKS)
     for name, mutate in GITHUB_NO_COMMAND_BREAKS.items():
@@ -724,10 +769,12 @@ def test_plain_gesture_names_review_property_when_review_recording_is_broken(tmp
     assert lines["github/process"] == "RED at assert:process.review_marker_in_store", lines
 
 
-def _planted_plain_gesture(tmp_path, regression):
-    """#879 (AC-4, AC-7): plant `regression` (evals/regression/mutators.py, form `code`) in a scratch copy and
-    run the DOCUMENTED PLAIN gesture there -- `python3 tools/onboarding_control.py`, no --mode, no --variant,
-    no --sigma (the copy's own tools/ and skills/ are what it follows). Not the process-only run above."""
+def _planted_gesture(tmp_path, regression, stage):
+    """#879 (AC-4, AC-7), staged (#2375): plant `regression` (evals/regression/mutators.py, form `code`) in a
+    scratch copy and run ONE STAGE of the DOCUMENTED gesture there -- `python3 tools/onboarding_control.py
+    --mode M --variant V` from the copy's root (its own tools/ and skills/ are what it follows). The plain
+    flagless gesture is these stages run together (`test_the_plain_gesture_is_the_union_of_the_staged_gestures`)
+    and CI's onboarding-control job still runs it whole (evals/regression/budget.py)."""
     sigma = _scratch_copy(tmp_path / "sigma")
     (sigma / "tools").mkdir()
     shutil.copy2(TOOL, sigma / "tools" / "onboarding_control.py")
@@ -735,23 +782,28 @@ def _planted_plain_gesture(tmp_path, regression):
                               regression, "--form", "code", "--root", str(sigma)],
                              capture_output=True, text=True, timeout=60)
     assert planted.returncode == 0, planted.stderr
-    proc = subprocess.run([sys.executable, "tools/onboarding_control.py", "--workdir", str(tmp_path)],
-                          cwd=str(sigma), capture_output=True, text=True, timeout=900)
+    mode, variant = STAGE_ARGS[stage]
+    proc = subprocess.run([sys.executable, "tools/onboarding_control.py", "--mode", mode, "--variant", variant,
+                           "--workdir", str(tmp_path)],
+                          cwd=str(sigma), capture_output=True, text=True, timeout=600)
     lines = dict(re.findall(r"(?m)^onboarding-control: (\S+): (GREEN|RED at [^(]+?) \(", proc.stdout))
     return proc, lines
 
 
-def test_planted_drop_review_recording_is_red_at_the_review_chain(tmp_path):
-    proc, lines = _planted_plain_gesture(tmp_path, "drop-review-recording")
-    assert proc.returncode == 1, proc.stdout[-2000:]
-    assert lines["github/process"] == "RED at assert:review chain posted sigma:approve through post-review", lines
-    # the record property needs a merged goal; the planted writer parks the merge, so it is NOT EVALUABLE, not red
-    assert '"name": "process.review_marker_in_store"' in proc.stdout
-    assert all(v == "GREEN" for k, v in lines.items() if k != "github/process"), lines
+#: planted regression -> {stage: the colour the plain gesture gives that stage}; every other stage is GREEN.
+PLANTED_RED = {
+    "drop-review-recording": "RED at assert:review chain posted sigma:approve through post-review",
+    "skip-plan-review": "RED at assert:negative probe printed the plan-review refusal",
+}
 
 
-def test_planted_skip_plan_review_is_red_at_the_plan_review_probe(tmp_path):
-    proc, lines = _planted_plain_gesture(tmp_path, "skip-plan-review")
-    assert proc.returncode == 1, proc.stdout[-2000:]
-    assert lines["github/process"] == "RED at assert:negative probe printed the plan-review refusal", lines
-    assert all(v == "GREEN" for k, v in lines.items() if k != "github/process"), lines
+@pytest.mark.parametrize("regression", list(PLANTED_RED))
+@pytest.mark.parametrize("stage", list(STAGE_ARGS))
+def test_planted_regression_is_red_where_it_belongs_and_green_elsewhere(regression, stage, tmp_path):
+    proc, lines = _planted_gesture(tmp_path, regression, stage)
+    red = stage == "github/process"
+    assert proc.returncode == (1 if red else 0), proc.stdout[-2000:]
+    assert lines == {"readme-usage": "GREEN", stage: PLANTED_RED[regression] if red else "GREEN"}, lines
+    if red and regression == "drop-review-recording":
+        # the record property needs a merged goal; the planted writer parks the merge, so it is NOT EVALUABLE, not red
+        assert '"name": "process.review_marker_in_store"' in proc.stdout

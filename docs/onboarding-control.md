@@ -391,6 +391,11 @@ python3 evals/regression/mutators.py apply skip-plan-review --form code --root <
 (cd <scratch2> && python3 tools/onboarding_control.py)    # exit 1, github/process RED at assert:negative probe printed the plan-review refusal
 ```
 
+Staged in the test file (#2375): `tests/test_onboarding_control.py` runs each planted case one stage at a time
+(`--mode M --variant V` in the scratch copy, five stages per case, the process stage red and the rest green), so no test
+carries the whole walk-through. `oc.planned_stages` states the stage list, and a test holds that the flagless gesture is
+exactly their union; CI's job still runs the flagless gesture whole through `evals/regression/budget.py`.
+
 Caveat on the review red: with `drop-review-recording` the merge parks, so there is no done record and the property
 `process.review_marker_in_store` prints NOT EVALUABLE (which is not red); the red that names the review is the control's own
 assertion on the review chain. A run that reaches the property id is the narrower hand-written mutation pinned by
