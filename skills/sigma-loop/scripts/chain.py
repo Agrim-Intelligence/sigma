@@ -1713,6 +1713,9 @@ def _numbers(items):
     return out
 
 
+MAX_CONFIRM_OPEN = 8     # #1897: the most open-looking members one cycle re-reads before it may end stuck
+
+
 def _confirm_closed(gh_run, config, numbers):
     """-> the subset of `numbers` whose own issue reads closed (read-only, one GET each)."""
     sources, gh_api = _load("sources"), _load("gh_api")
@@ -2048,6 +2051,17 @@ def run(sdlc_dir, goal, session_pid=None, pick=None, now=None, config=None, run=
                    picked=sorted(set(blk.get("picked") or ()) | got))
         res.update(state="running", picked=sorted(got), detail=note)
     else:
+        if failure is None and p is not None and open_now:
+            # #1897: the REST list can lag a just-closed member; read each open-looking one itself before the
+            # cycle can end stuck (at most MAX_CONFIRM_OPEN reads), and count one read closed as closed now
+            late = _confirm_closed(run, config, sorted(open_now)[:MAX_CONFIRM_OPEN])
+            if late:
+                confirmed |= late
+                open_now -= late
+                p = dict(p, members=[r for r in p["members"] if r["number"] not in late])
+                blk["closed"] = sorted(set(blk["closed"]) | late)
+                res["closed"] = sorted(confirmed)
+                blk["heartbeat"] = _iso(now)
         unconfirmed = known - open_now - set(blk["closed"])
         freed, lift = [], False
         if failure is None and p is not None:       # R3: a failed read or pick is never `running`

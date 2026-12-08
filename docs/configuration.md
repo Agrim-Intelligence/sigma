@@ -196,7 +196,18 @@ On by default; only `verify.affected.enabled: false` turns it off (any other non
 
 With no `affected.command`, one is derived by adding `{files}` to `verify.command`, only when that is `pytest` or `python -m pytest` (or `python3`) followed by self-contained flags: no paths, no shell operators, no quotes, and no flag value as a separate word (write `-nauto` or `-n{workers}`, not `-n auto`). Anything else runs the full command and says why in one line. A selection needs the git-local grant (`sigma.allowRepositoryShellCommands`): where only the operator's environment approval exists, as in a cloud session, the full command runs.
 
-For a goal whose base is `feature/<unit>`, verify runs `affected.command` with `{files}` replaced by the test files named in the plan's `## Test map`, plus the unit's group. The group is `<sdlc>/affected/<unit>/<goal>.txt` in the goal's worktree, one file per goal; a green affected run writes its goal's file and `work.py commit` stages it, so new tests join the group when the goal lands on the feature branch. Verify prints one line to stderr: files selected, group files left out because they no longer exist, and the time.
+For a goal whose base is `feature/<unit>`, verify runs `affected.command` with `{files}` replaced by the test files named in the plan's `## Test map`, plus the unit's group. The group is `<sdlc>/affected/<unit>/<goal>.txt` in the goal's worktree, one file per goal; a green affected run writes its goal's file and `work.py commit` stages it, so new tests join the group when the goal lands on the feature branch. Verify prints one line to stderr: files selected (and how many came from the group and from `always.txt`), listed files left out because they no longer exist, and the time.
+
+An always-run guard set, `<sdlc>/affected/always.txt`, names tests no plan's Test map would, such as inventory and ratchet tests. One path per line; `#` starts a comment and blank lines are ignored. Every listed file that exists is added to every affected-only selection; a listed file missing on disk is counted as left out and never turns the run into a full-suite run. Sigma only reads this file; the owner writes and commits it. An example for this repository's inventory and ratchet tests:
+
+```
+# .sdlc/affected/always.txt: run on every affected-only verify
+tests/test_skill_structure.py
+tests/test_no_private_names.py
+tests/test_changelog_release_layout.py
+tests/test_doc_claims.py
+tests/test_no_direct_gh.py
+```
 
 Anything it cannot judge runs the full `verify.command`, and the line says why: a base that is not a `feature/` branch, no plan or `## Test map`, an UNTESTABLE, `none` or runner-form entry, a mapped file missing on disk, a change to `conftest.py`, `pyproject.toml`, `setup.cfg`, `pytest.ini`, `tox.ini`, `requirements*`, `package.json` or a lockfile, a goal that declares its own verify command, a command without `{files}`, no command configured or derivable, or a trust source other than the git-local grant.
 

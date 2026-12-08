@@ -105,6 +105,40 @@ def pytest_itemcollected(item):
     item.session._sigma_collected = getattr(item.session, "_sigma_collected", 0) + 1
 
 
+DURATIONS_FILE = pathlib.Path(__file__).resolve().parent.parent / "tools" / "test_durations.json"
+
+
+def load_durations(path=None):
+    """Measured seconds per test node id, from `tools/test_durations.json` (tests over 1 s; see
+    `tools/test_durations.py` to regenerate). A missing, unreadable or malformed file is an empty map:
+    the order is then exactly pytest's own (#2372)."""
+    import json
+    try:
+        data = json.loads((path or DURATIONS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: float(v) for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
+def order_heaviest_first(items, durations):
+    """Recorded items first, longest first; unrecorded items after them in their original order.
+    `sorted` is stable, so equal durations also keep their original order. Deterministic from the file
+    alone, so every xdist worker computes the same order (xdist requires identical collection)."""
+    if not durations:
+        return list(items)
+    recorded = [i for i in items if i.nodeid in durations]
+    rest = [i for i in items if i.nodeid not in durations]
+    return sorted(recorded, key=lambda i: -durations[i.nodeid]) + rest
+
+
+def pytest_collection_modifyitems(config, items):
+    """Start the long tests first so they overlap the many short ones (with `--dist worksteal` an idle
+    worker steals queued work). Reorders only; selects and deselects nothing (#2372)."""
+    items[:] = order_heaviest_first(items, load_durations())
+
+
 def pytest_collection_finish(session):
     _script_cache.fresh = True   # collection is over: from here every load is a fresh module
     # n = every item collected, BEFORE -k/-m deselection: the peak is the RSS of collecting all of them,
@@ -135,16 +169,21 @@ def _ram_mb():
 
 @pytest.hookimpl(optionalhook=True)   # xdist's hook: without pytest-xdist installed it is unknown and aborts pytest (exit 3)
 def pytest_xdist_auto_num_workers(config):
-    """`-n auto` = as many workers as fit in a quarter of this machine's RAM at SIGMA_TEST_WORKER_MB each
-    (default 2000, the measured test-time peak of a worker before the script cache), capped by CPUs. A
-    constant `-n 4` copied from a laptop OOM-killed a 24 GB Mac.
+    """`-n auto` = as many workers as fit in HALF of this machine's available RAM at SIGMA_TEST_WORKER_MB each
+    (default 2500), capped by CPUs: max(1, min(cpu_count, _ram_mb() // 2 // per)). The figure is measured, not
+    guessed: on 8 Dec 2026 a whole-suite run at 4 workers in a 4 CPU / 16 GB container peaked at 2,456 MB for the
+    worst worker (RSS summed over its process tree) and 6,337 MB in total; 2,500 is that peak rounded up. Half of
+    memory because every worker can reach its peak at the same moment and the set still fits. Not measured: PSS
+    (tree RSS double-counts pages shared by fork) or any other machine. A constant `-n 4` copied from a laptop
+    OOM-killed a 24 GB Mac, so the answer stays derived from RAM. `skills/sigma-doctor` prints the same figure from
+    its own copy; tests/test_doctor_test_workers_2360.py pins the two to one answer.
 
     `PYTEST_XDIST_AUTO_NUM_WORKERS` (what the resource guard's `loop.py verify` exports) is a CEILING on that
     answer: xdist's own reader of it is `trylast` and this hook answers first, so without reading it here the
     grant never reaches this suite (#2107). A positive integer lowers the count; unset, empty, zero, negative or
     non-numeric changes nothing; it never raises it."""
-    per = int(os.environ.get("SIGMA_TEST_WORKER_MB", "2000"))
-    n = max(1, min(os.cpu_count() or 1, _ram_mb() // 4 // per))
+    per = int(os.environ.get("SIGMA_TEST_WORKER_MB", "2500"))
+    n = max(1, min(os.cpu_count() or 1, _ram_mb() // 2 // per))
     try:
         cap = int(os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", ""))
     except ValueError:
