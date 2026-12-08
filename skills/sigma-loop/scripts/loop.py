@@ -7908,8 +7908,8 @@ def _record_run_scope(sdlc_dir, scope, run_id=None):
     """#2042: persist this supervised run's `--feature`/`--label` so `supervise_daemon.py` can carry
     them into its relaunch (a bare `claude -p /sigma-loop` would otherwise continue unscoped). Written
     only under a supervisor (`SIGMA_RUN_ID` set), one bounded file keyed by that run id, replaced
-    atomically; an unscoped session overwrites it with {} so a stale scope cannot outlive it. Never
-    fails a pick."""
+    atomically; the run-id key keeps another run's file from being inherited, and an unscoped call (the
+    documented per-slot refill `next`) leaves it alone. Never fails a pick."""
     run_id = run_id if run_id is not None else os.environ.get("SIGMA_RUN_ID")
     if not run_id:
         return
@@ -7921,7 +7921,10 @@ def _record_run_scope(sdlc_dir, scope, run_id=None):
         tmp.write_text(json.dumps({"run_id": run_id, "scope": scope}))
         os.replace(tmp, target)
     except Exception:                                    # noqa: BLE001 - bookkeeping never costs a pick
-        pass
+        try:
+            tmp.unlink()
+        except Exception:                                # noqa: BLE001
+            pass
 
 
 def _cli_scopes(argv_tail, source, config=None, verb="next", sdlc_dir=None):
@@ -7937,8 +7940,9 @@ def _cli_scopes(argv_tail, source, config=None, verb="next", sdlc_dir=None):
         print(f"loop.py: {exc}", file=sys.stderr)
         return 2
     flags = _flags(argv_tail)
-    if sdlc_dir and "land" not in flags:
-        _record_run_scope(sdlc_dir, {k: flags.get(k) for k in ("feature", "label")})
+    scope = {k: flags.get(k) for k in ("feature", "label") if flags.get(k)}
+    if sdlc_dir and scope and "land" not in flags:       # a bare refill `next` never clears it (#2042 review)
+        _record_run_scope(sdlc_dir, scope)
     return None
 
 

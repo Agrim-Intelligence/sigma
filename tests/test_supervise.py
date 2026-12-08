@@ -1205,8 +1205,10 @@ def test_scope_file_round_trip_is_keyed_to_the_run(tmp_path):
     lp._record_run_scope(str(sdlc), {"feature": "voice"}, run_id="r1")
     assert d._read_run_scope(str(sdlc), "r1") == {"feature": "voice"}
     assert d._read_run_scope(str(sdlc), "other-run") == {}     # a stale file from another run is ignored
-    lp._record_run_scope(str(sdlc), {}, run_id="r1")           # an unscoped session clears it
+    lp._record_run_scope(str(sdlc), {"feature": "true", "label": ""}, run_id="r1")   # sentinel/empty: no scope
     assert d._read_run_scope(str(sdlc), "r1") == {}
+    (sdlc / "state" / "run-scope.json").write_text("{not json")
+    assert d._read_run_scope(str(sdlc), "r1") == {}            # malformed -> unscoped, no crash
     lp._record_run_scope(str(sdlc), {"feature": "x"}, run_id=None)   # not supervised: nothing written
     assert d._read_run_scope(str(sdlc), "r1") == {}
     (sdlc / "state" / "run-scope.json").unlink()
@@ -1244,5 +1246,6 @@ def test_cli_scopes_records_the_accepted_scope_for_a_supervised_run(tmp_path, mo
     monkeypatch.setattr(lp, "_cli_label", lambda *a: None)
     assert lp._cli_scopes(["--feature", "voice", "--label", "p1"], object(), {}, "next", str(sdlc)) is None
     assert d._read_run_scope(str(sdlc), "run-9") == {"feature": "voice", "label": "p1"}
-    assert lp._cli_scopes([], object(), {}, "next", str(sdlc)) is None
-    assert d._read_run_scope(str(sdlc), "run-9") == {}
+    # the documented refill: a bare `next` after a scoped `next-batch` must NOT drop the scope
+    assert lp._cli_scopes(["--session-pid", "1"], object(), {}, "next", str(sdlc)) is None
+    assert d._read_run_scope(str(sdlc), "run-9") == {"feature": "voice", "label": "p1"}
