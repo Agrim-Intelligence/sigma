@@ -4605,6 +4605,32 @@ def goal_node_judge(rec, run=None):
     return rg.node_judge(read_base, read_cur)
 
 
+def goal_skip_added(rec, run=None):
+    """#1764: `red_green.skip_added_judge` over this goal's real base (read as `goal_node_judge` reads it) and its
+    worktree. A record with no worktree, remote or base judges every skip ADDED: the base cannot be read."""
+    rg = _load("red_green")
+    run = run or _run
+    try:
+        wt, remote, base = rec["worktree"], rec.get("remote"), rec.get("base")
+    except Exception:                       # noqa: BLE001 - no record -> every skip counts against the goal
+        return lambda node: True
+    if not remote or not base:
+        return lambda node: True
+
+    def read_base(file):
+        if file.startswith(("/", "-")) or ".." in pathlib.PurePosixPath(file).parts:
+            return None
+        fork = run(wt, ["git", "merge-base", f"{remote}/{base}", "HEAD"])
+        if not fork:
+            return None
+        out = run(wt, ["git", "show", f"{fork}:{file}"])
+        return out if isinstance(out, str) and out else None
+
+    def read_cur(file):
+        return (pathlib.Path(wt) / file).read_text(encoding="utf-8")
+    return rg.skip_added_judge(read_base, read_cur)
+
+
 def _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests=None, remote=None, base=None):
     """#267: gate only proof/exemption, leaving #258 and acceptance checks independent."""
     if no_tests is not None and (not isinstance(no_tests, str) or not no_tests.strip()):

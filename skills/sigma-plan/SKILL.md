@@ -32,14 +32,14 @@ State these when a plan creates or reshapes a module ([design principles](refere
 
 ## 3. Tasks — right-sized + bite-sized
 - A **task** is the smallest unit with its own test cycle worth a reviewer's gate, ending in an **independently testable deliverable**; fold setup/docs into the task needing them. Split only where a reviewer could reject one and approve its neighbor.
-- Each **step** is one action (~2–5 min): *write the failing test → run it, watch it fail → minimal code to pass → run, green.* Steps never end in a literal commit: `sigma-loop` step 6's `work.py commit` is the ONLY commit for this goal, made once by the orchestrator, and a step that runs `git commit` defeats its secret scan (`sigma-loop`'s no-phase-commits rule); leave the worktree uncommitted.
+- Each **step** is one action: *write the failing test → run it, watch it fail → minimal code to pass → run, green.* Steps never end in a literal commit: `sigma-loop` step 6's `work.py commit` is the ONLY commit for this goal, made once by the orchestrator, and a step that runs `git commit` defeats its secret scan (`sigma-loop`'s no-phase-commits rule).
 
 ## 4. Definition of done
 Each task's proof: command, expected output, the goal's `done_when`.
 
 Write `## Tests`: 1–25 backticked pytest selectors (or `runner: path > suite > test`), one per bullet, or `none: <reason>` (docs-only).
 
-A file selector covers every collected test. A base-green test ends ` pin: <reason>` (no red owed). Else `work.py pr --no-tests <reason>`.
+`## Tests`: only the new tests this goal adds. A file selector covers every collected test. A base-green test ends ` pin: <reason>` (no red owed). Else `work.py pr --no-tests <reason>`.
 
 Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`); else all run; always-run guards: `.sdlc/affected/always.txt`.
 
