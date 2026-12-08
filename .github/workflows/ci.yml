@@ -283,9 +283,20 @@ jobs:
         run: python3 evals/skills/smoke.py
       - name: pytest (suite minus the heaviest files, shard ${{ matrix.shard }} of 3)
         timeout-minutes: 75
+        # #2400: records which repository files each test file reaches (tests/_dep_recorder.py, no-op when
+        # unset); each pytest worker writes deps/test_deps.json.part.<worker>, uploaded below.
+        env:
+          SIGMA_RECORD_TEST_DEPS: ${{ runner.temp }}/deps/test_deps.json
         run: |
           python -m pytest $(python3 tools/ci_shard.py ${{ matrix.shard }} 3 tests $SLOW) -rfEsxX -q -n auto --dist worksteal \
             --timeout=300 --timeout-method=thread --durations=30
+      - name: dependency-map parts artifact (runs even when pytest failed)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-deps-part-shard${{ matrix.shard }}
+          path: ${{ runner.temp }}/deps/
+          if-no-files-found: warn
       - name: no retired skill prefix left in any tracked path or file (#523)
         if: ${{ !cancelled() && matrix.shard == 1 }}
         run: python3 tools/rename_check.py
@@ -308,3 +319,36 @@ jobs:
         run: |
           python -m pip install pyyaml
           python -m pytest tests/test_skill_frontmatter_yaml.py -q
+
+  test-deps-merge:
+    # #2400: merges the nightly shards' parts into tools/test_deps.json and uploads it as the artifact
+    # `test-deps`. Nothing is committed from CI. A shard with no part (killed run) leaves the map a lower
+    # bound; no parts at all fails the merge (tools/test_deps.py exits 2), never an empty map.
+    needs: nightly
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.schedule == '17 5 * * *') || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: download every shard's parts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: test-deps-part-shard*
+          path: ${{ runner.temp }}/parts
+      - name: merge into tools/test_deps.json
+        run: |
+          # worker names (gw0...) repeat across shards, so each part keeps its shard directory in its name
+          for f in "$RUNNER_TEMP"/parts/*/test_deps.json.part.*; do
+            d=$(basename "$(dirname "$f")")
+            cp "$f" "tools/test_deps.json.part.${d}-$(basename "$f" | sed 's/^test_deps.json.part.//')"
+          done
+          python3 tools/test_deps.py merge tools/test_deps.json
+      - name: merged map artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-deps
+          path: tools/test_deps.json
+          if-no-files-found: error
