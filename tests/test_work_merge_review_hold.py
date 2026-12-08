@@ -82,3 +82,30 @@ def test_an_unreadable_result_holds(tmp_path):
         (pathlib.Path(d) / "state" / "review-results" / "a1.json").write_text("{not json")
     out, run = _merge(tmp_path, pub)
     assert "unreadable" in out and not prfake.merge_calls(run.calls)
+
+
+def test_unblock_of_the_same_head_lets_the_merge_go_on(tmp_path):
+    def pub(d):
+        _publish(d, "a1", HEAD, "2026-01-01T00:00:00", "block")
+        _publish(d, "a2", HEAD, "2026-01-02T00:00:00", "unblock")
+    out, run = _merge(tmp_path, pub)
+    assert tw.MERGE_PUT in run.calls, out
+
+
+def test_an_unusable_verdict_holds(tmp_path):
+    out, run = _merge(tmp_path, lambda d: _publish(d, "a1", HEAD, "2026-01-01T00:00:00", "maybe"))
+    assert "no usable verdict" in out and not prfake.merge_calls(run.calls)
+
+
+def test_an_unreadable_manifest_alone_holds(tmp_path):
+    def pub(d):
+        p = pathlib.Path(d) / "state" / "review-manifests"
+        p.mkdir(parents=True)
+        (p / "x.json").write_text("{bad")
+    out, run = _merge(tmp_path, pub)
+    assert "unreadable review manifest" in out and not prfake.merge_calls(run.calls)
+
+
+def test_the_pending_message_names_the_lever(tmp_path):
+    out, _ = _merge(tmp_path, lambda d: _publish(d, "a1", HEAD, "2026-01-01T00:00:00"))
+    assert "publish a fresh review generation" in out

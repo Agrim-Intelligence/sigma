@@ -1367,7 +1367,7 @@ def _independent_review_hold(sdlc_dir, goal, pr, head):
         verdict = json.loads(result_path.read_text(encoding="utf-8")).get("verdict")
     except FileNotFoundError:
         return (f"the independent review of PR #{pr}'s current head {str(head)[:12]} is still running "
-                "(no verdict recorded yet); merge after it approves")
+                "(no verdict recorded yet); merge after it approves, or if that review was abandoned publish a fresh review generation")
     except (OSError, ValueError):
         return f"the independent review result for PR #{pr} is unreadable; repair or re-run the review"
     if verdict in ("approve", "unblock"):
