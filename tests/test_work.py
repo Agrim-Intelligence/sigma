@@ -7232,7 +7232,7 @@ def test_ledger_is_byte_identical_across_a_full_actionlog_instrumented_sequence(
     goal = str(goal_path)
 
     def reset_run_state():
-        for rel in ("state/work", "state/verify", "state/log", "state/claims", "ledger"):
+        for rel in ("state/work", "state/verify", "state/log", "state/claims", "state/review-manifests", "state/review-results", "state/review-generations", "ledger"):
             p = base / rel
             if p.exists():
                 shutil.rmtree(p)

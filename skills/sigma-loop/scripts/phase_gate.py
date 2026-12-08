@@ -249,7 +249,7 @@ def _before_run_refusal(sdlc_dir, goal):
     is not asked again: the code has changed since, so a new before run is impossible. Any error reading refuses."""
     before = _load("before_run")
     try:
-        _load("evidence_store").restore(sdlc_dir, goal)   # a fresh container's records come back from the branch
+        _load("evidence_store").restore_noted(sdlc_dir, goal)   # a fresh container's records come back from the branch
         if _implement_started(sdlc_dir, goal):
             return None
         why = before.problem(sdlc_dir, goal)
@@ -340,7 +340,7 @@ def _red_before_review(sdlc_dir, goal):
         return None
     if not enforced:
         return None
-    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: a fresh container's journal comes back from the branch
+    _load("evidence_store").restore_noted(sdlc_dir, goal)     # #2294: a fresh container's journal comes back from the branch
     plan = _load("review_context").phase_doc_file(sdlc_dir, goal, "plans")
     if plan is None:                                   # #2333: no plan on disk is "nothing to check" ONLY if there never was one
         try:
@@ -368,7 +368,7 @@ def refusal(sdlc_dir, config, goal):
         return ("gates.phase_record is on but action_log.enabled is not true, so the phases cannot be "
                 "verified: set action_log.enabled to true, or switch the gate off with "
                 "gates.phase_record.enabled: false (REFUSED rather than passed unverified)")
-    _load("evidence_store").restore(sdlc_dir, goal)     # #2294: absent local phase record -> the goal branch's copy
+    _load("evidence_store").restore_noted(sdlc_dir, goal)     # #2294: absent local phase record -> the goal branch's copy
     try:
         bad = [r for r in status(sdlc_dir, config, goal)["rows"] if not r[1]]
     except Exception as exc:                  # noqa: BLE001 - an unreadable record is a refusal, never a pass

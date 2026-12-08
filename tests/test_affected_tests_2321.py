@@ -78,7 +78,7 @@ def test_anything_else_is_not_derived(command):
 
 def test_an_underivable_command_runs_full_and_says_why_in_one_line(tree):
     got = pick(tree, config={"verify": {"command": "make test"}})
-    assert got["full"] is True and "plain pytest" in got["reason"]
+    assert got["full"] is True and "not `pytest` or `python -m pytest`" in got["reason"]
     assert "\n" not in at.describe(got, 1.0)
 
 
@@ -92,6 +92,21 @@ def test_selects_the_plans_test_map_files(tree):
     assert got["full"] is False
     assert got["files"] == ["tests/test_a.py", "tests/test_b.py"]
     assert got["command"] == "pytest tests/test_a.py tests/test_b.py"
+
+
+def test_a_backticked_test_map_path_selects_the_file(tree):
+    """#2358: `tests/x.py::t` keeps its backticks in the plan; they are not part of the path."""
+    plan = "## Test map\n- AC-1: `tests/test_a.py::test_x`, ` tests/test_b.py::test_y `\n- AC-2: `tests/test_a.py`\n"
+    got = pick(tree, plan=plan)
+    assert got["full"] is False, got["reason"]
+    assert got["files"] == ["tests/test_a.py", "tests/test_b.py"]
+
+
+def test_a_backticked_missing_path_still_falls_back_with_the_same_reason(tree):
+    plain = pick(tree, plan="## Test map\n- AC-1: tests/test_missing.py::t\n")
+    ticked = pick(tree, plan="## Test map\n- AC-1: `tests/test_missing.py::t`\n")
+    assert ticked["full"] is True
+    assert ticked["reason"] == plain["reason"]
 
 
 def test_group_files_join_the_selection(tree):

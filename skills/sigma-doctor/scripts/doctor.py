@@ -1451,6 +1451,51 @@ def _resource_rows(cfg, sdlc_dir, now=None, sampler=None, env=None):
         return []
 
 
+def _test_worker_figures(env=None):
+    """#2360: (cpus, memory MB, `-n auto` workers) as `tests/conftest.py` computes them. A copy, not an import: the
+    conftest is test code and the doctor must not load it. `tests/test_doctor_test_workers_2360.py` pins the two to
+    one answer. Memory is `MemAvailable` from /proc/meminfo, else physical memory."""
+    env = os.environ if env is None else env
+    ram = None
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    ram = int(line.split()[1]) // 1024
+                    break
+    except OSError:
+        pass
+    if ram is None:
+        ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024)
+    cpus = os.cpu_count() or 1
+    per = int(env.get("SIGMA_TEST_WORKER_MB", "2000"))
+    n = max(1, min(cpus, ram // 4 // per))
+    try:
+        cap = int(env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", ""))
+    except ValueError:
+        return cpus, ram, n
+    return cpus, ram, (min(n, cap) if cap >= 1 else n)
+
+
+def _test_worker_rows(sdlc_dir, env=None, figures=None):
+    """#2360: one informational row, `test workers: -n auto = N (...)`, only where the checkout's own
+    `tests/conftest.py` defines `pytest_xdist_auto_num_workers` (otherwise Sigma's arithmetic says nothing about
+    that project's `-n auto`). Never a failure, never raises."""
+    env = os.environ if env is None else env
+    try:
+        conftest = os.path.join(os.path.dirname(os.path.abspath(str(sdlc_dir))), "tests", "conftest.py")
+        with open(conftest, encoding="utf-8") as f:
+            if "def pytest_xdist_auto_num_workers" not in f.read():
+                return []
+        cpus, ram, n = figures if figures is not None else _test_worker_figures(env)
+        per = env.get("SIGMA_TEST_WORKER_MB", "2000")
+        cap = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
+        return [_chk("test workers: -n auto = %d (%d CPUs, %d MB memory, SIGMA_TEST_WORKER_MB=%s%s)" % (
+            n, cpus, ram, per, ", PYTEST_XDIST_AUTO_NUM_WORKERS=%s" % cap if cap else ""), True, "")]
+    except Exception:                            # noqa: BLE001 - a diagnostic never raises
+        return []
+
+
 def _awaiting_merge_row(sdlc_dir, now=None):
     """#255 LIVENESS: one row for every goal awaiting a merge. A goal that waits reports no error,
     ever -- an armed auto-merge whose required check failed never lands, a PR that can no longer be
@@ -5138,6 +5183,7 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
         out.append(_awaiting_merge_row(sdlc_dir))
 
     out.extend(_resource_rows(cfg, sdlc_dir))  # #1604: silent unless the resource guard is in play
+    out.extend(_test_worker_rows(sdlc_dir))    # #2360: only where tests/conftest.py sizes `-n auto`
 
     # #1410: blockers ranked below what they block. Local state read only; silent unless github + rule on.
     _br = _blocker_rank_row(cfg, sdlc_dir)

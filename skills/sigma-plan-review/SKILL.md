@@ -21,7 +21,7 @@ dump whole files or broad search output. Save bulky test or diagnostic output to
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
-The last gate before code. Review the active plan with two lenses; finish with one verdict.
+The last gate before code: review the active plan with two lenses, one verdict; check each `pin:` test is base-green.
 
 **The reviewer must not be the author** — and that is a property of how this review is RUN, not a
 claim you can make about yourself. Resolve it before judging anything:
@@ -33,7 +33,7 @@ It prints one JSON object; branch on `mechanism`:
   [--artifact <path|PR#>]`, hand a FRESH subagent **only that**. You do not review.
 - **`process`** / **`command`** — run the checked brief with `reviewer.py run` below. It invokes the
   resolved command in a fresh process and enforces `review.timeout_seconds`.
-- **`inline`** — no mechanism is available. Review inline and say so in the verdict: you are not independent, and asserting otherwise does not make you so.
+- **`inline`** — no mechanism is available. Review inline and say so in the verdict: you are not independent.
 
 **If a resolved `process`/`command` FAILS** — unauthenticated, non-zero exit, timeout, empty output —
 it is never an approval: park the goal (`--qkind reviewer_down`). Only the owner's `reviewer.py accept-inline`
