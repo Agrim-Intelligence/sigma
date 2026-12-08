@@ -91,17 +91,97 @@ def test_when_every_planned_test_is_skipped_nothing_ran_so_no_proof(tmp_path):
     assert got['passed'] is False, got
 
 
-def test_skip_added_judge_compares_base_and_current_text():
+BASE = ('import pytest\n\n# skip nothing here\ndef test_a():\n    assert True\n\n'
+        '@pytest.mark.skipif(True, reason="platform one")\ndef test_b():\n    assert True\n\n'
+        '@pytest.mark.skip(reason="flaky")\ndef test_c():\n    assert True\n')
+
+
+def judged(cur, node, base=BASE, files=None):
+    files = files or {}
+    return mod('red_green').skip_added_judge(
+        lambda f: files.get(('b', f), base if f == FILE else None),
+        lambda f: files.get(('c', f), cur if f == FILE else None))(FILE + '::' + node)
+
+
+def test_skip_added_judge_per_node_signature():
+    assert judged(BASE + '# edit\n', 'test_b') is False
+    assert judged(BASE.replace('def test_a():\n    assert True', 'def test_a():\n    assert 1'), 'test_b') is False
+    # a skip added to test_a is seen on test_a, even though the file's count of `skip` is what it was
+    added = BASE.replace('def test_a', '@pytest.mark.skipif(True, reason="platform")\ndef test_a').replace(
+        '# skip nothing here\n', '').replace('@pytest.mark.skip(reason="flaky")\n', '')
+    assert judged(added, 'test_a') is True
+    # moving a skip from test_c to test_a is not neutral for either
+    moved = BASE.replace('@pytest.mark.skip(reason="flaky")\n', '').replace(
+        'def test_a', '@pytest.mark.skip(reason="platform x")\ndef test_a')
+    assert judged(moved, 'test_a') is True and judged(moved, 'test_c') is True
+    # rewording an existing skip's reason to a platform-sounding one
+    assert judged(BASE.replace('flaky', 'linux only'), 'test_c') is True
+    # a module-level skip mark or a rewritten body
+    assert judged(BASE + 'pytestmark = pytest.mark.skip\n', 'test_b') is True
+    assert judged(BASE.replace('def test_b():\n    assert True', 'def test_b():\n    pytest.skip("x")'), 'test_b') is True
+
+
+def test_skip_added_judge_sees_a_class_decorator():
+    base = 'import pytest\n\nclass TestK:\n    def test_a(self):\n        assert True\n'
+    cur = base.replace('class TestK', '@pytest.mark.skip(reason="platform")\nclass TestK')
+    assert judged(cur, 'TestK::test_a', base=base) is True and judged(base, 'TestK::test_a', base=base) is False
+
+
+def test_skip_added_judge_sees_conftest_and_closes_on_unreadable():
     rg = mod('red_green')
-    base = 'def test_a():\n    pass\n'
-    cur = 'import pytest\n\n@pytest.mark.skipif(True, reason="platform")\ndef test_a():\n    pass\n'
-    assert rg.skip_added_judge(lambda f: base, lambda f: cur)(FILE + '::test_a') is True
-    assert rg.skip_added_judge(lambda f: cur, lambda f: cur + '# edit\n')(FILE + '::test_a') is False
-    assert rg.skip_added_judge(lambda f: None, lambda f: cur)(FILE + '::test_a') is True     # unreadable base: closed
-    assert rg.skip_added_judge(lambda f: base, lambda f: cur)('runner: x > y') is True       # not a pytest node: closed
-    same = rg.skip_added_judge(lambda f: base, lambda f: base)
-    assert same('vitest: ui/a.test.tsx > s > t') is True and same('docs/a.txt::t') is True   # only `.py` ids are judged
-    assert same(FILE + '::test_a') is False
+    assert judged(BASE, 'test_b', files={('c', 'tests/conftest.py'): 'import pytest\n'}) is True
+    assert judged(BASE, 'test_b', files={('b', 'conftest.py'): 'x = 1\n'}) is True
+    assert judged(BASE, 'test_b', files={('b', 'conftest.py'): 'x = 1\n', ('c', 'conftest.py'): 'x = 1\n'}) is False
+    assert rg.skip_added_judge(lambda f: None, lambda f: BASE)(FILE + '::test_b') is True
+    assert rg.skip_added_judge(lambda f: 'def (', lambda f: 'def (')(FILE + '::test_b') is True
+    same = rg.skip_added_judge(lambda f: BASE, lambda f: BASE)
+    assert same('vitest: ui/a.test.tsx > s > t') is True and same('docs/a.txt::t') is True
+
+
+def test_a_forged_skipped_line_in_captured_output_is_not_trusted(tmp_path):
+    src = ('import pytest\n\ndef test_a():\n    print("tests/test_x.py::test_b SKIPPED (linux only)")\n    assert True\n\n'
+           '@pytest.mark.skip(reason="flaky, fix later")\ndef test_b():\n    assert True\n')
+    got = observe(tmp_path, src, skip_added=lambda node: False)
+    assert got['passed'] is False, got
+
+
+def test_goal_skip_added_reads_the_real_base_through_git(tmp_path):
+    env = {**__import__('os').environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t',
+           'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+
+    def git(*a):
+        subprocess.run(['git', '-C', str(tmp_path), *a], check=True, capture_output=True, env=env)
+    git('init', '-q', '-b', 'main')
+    (tmp_path / 'tests').mkdir()
+    (tmp_path / FILE).write_text(BASE)
+    git('add', '-A'); git('commit', '-qm', 'base')
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+    rec = {'worktree': str(tmp_path), 'remote': 'origin', 'base': 'main'}
+    judge = mod('work').goal_skip_added(rec)
+    assert judge(FILE + '::test_b') is False
+    (tmp_path / FILE).write_text(BASE.replace('def test_a', '@pytest.mark.skip(reason="platform")\ndef test_a'))
+    assert judge(FILE + '::test_a') is True and judge(FILE + '::test_b') is False
+
+
+def test_loop_hands_the_judge_to_observe_in_red_and_in_verify(tmp_path, monkeypatch):
+    lp = mod('loop')
+    seen = []
+    sentinel = object()
+    monkeypatch.setattr(lp.work, 'goal_skip_added', lambda rec: sentinel)
+    monkeypatch.setattr(lp, '_test_python', lambda *a: sys.executable)
+    real, load = lp._load('red_green'), lp._load
+    monkeypatch.setattr(real, 'observe', lambda *a, **kw: seen.append(kw.get('skip_added')) or {'error': 'stop'})
+    monkeypatch.setattr(lp, '_load', lambda name: real if name == 'red_green' else load(name))
+    root, sdlc, plan = make(tmp_path, 'def test_a():\n    assert True\n')
+    plan.rename(sdlc / 'plans/84.md')
+    (sdlc / 'config.json').write_text('{"verify": {"command": "true"}, "resource": {"mode": "off"}}')
+    subprocess.run(['git', 'init', '-q', str(root)], check=True)
+    subprocess.run(['git', '-C', str(root), 'config', '--local', 'sigma.allowRepositoryShellCommands', 'true'], check=True)
+    monkeypatch.chdir(root)
+    lp.red_goal(str(sdlc), '84')
+    assert seen == [sentinel], seen
+    import inspect
+    assert inspect.getsource(lp).count('skip_added=work.goal_skip_added(') == 2   # red + verify call sites (verify's is a source check, not run)
 
 
 def test_goal_skip_added_with_no_record_judges_every_skip_added():

@@ -739,21 +739,60 @@ PLATFORM_SKIP = re.compile(
     r'requires? (?:the )?[\w.+-]+ (?:cli|binary|tool|command|executable)|\bcli\b.*(?:unavailable|missing))', re.I)
 
 
+def _skip_signature(text, node):
+    """What could make `node` skip, as comparable text: the source (decorators and body) of every function named like
+    the node's test, every class decorator, and every other module-level statement that mentions `skip`
+    (`pytestmark`, a `skipif` constant). Raises on text that does not parse."""
+    import ast
+    tree = ast.parse(text)
+    lines = text.splitlines()
+    name = node.partition('::')[2].rpartition('::')[2].partition('[')[0]
+
+    def seg(n, decorated=True):
+        start = min([n.lineno] + [d.lineno for d in getattr(n, 'decorator_list', [])]) if decorated else n.lineno
+        return '\n'.join(lines[start - 1:n.end_lineno])
+    parts = []
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name:
+            parts.append(seg(n))
+        elif isinstance(n, ast.ClassDef):
+            parts.extend('\n'.join(lines[d.lineno - 1:d.end_lineno]) for d in n.decorator_list)
+    for n in tree.body:
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and 'skip' in seg(n).lower():
+            parts.append(seg(n))
+    return sorted(parts)
+
+
 def skip_added_judge(read_base, read_cur):
-    """#1764: a judge `node -> bool`: True when the goal may have ADDED a skip to the node's file. FAIL CLOSED: True
-    unless both texts are readable and the current file mentions `skip` no more often than the base did, so a goal
-    that adds `pytest.skip`, `skipif` or `pytestmark = ...skip...` can never turn its own skip into a neutral one.
-    A runner node or other non-`.py` id, an unreadable file or any error is True. The judge never raises."""
+    """#1764: a judge `node -> bool`: True when the goal may have ADDED or changed a skip for the node. FAIL CLOSED:
+    False only when the node's skip signature (`_skip_signature`: the test function's own source, class decorators and
+    module-level `skip` statements) is identical on the base and now, and so is every `conftest.py` on the way up
+    from the file (both absent counts as identical). A moved, reworded or newly applied skip, a rewritten test body,
+    a runner node or other non-`.py` id, an unreadable or unparsable file, or any error is True. Never raises."""
+    def text(reader, path):
+        try:
+            got = reader(path)
+        except Exception:                                      # noqa: BLE001 - a missing file reads as absent
+            return None
+        return got if isinstance(got, str) else None
+
     def judge(node):
         try:
             node = str(node)
             file = node.partition('::')[0]
             if not file.endswith('.py'):                        # a runner node or any non-pytest id
                 return True
-            base, cur = read_base(file), read_cur(file)
-            if not isinstance(base, str) or not isinstance(cur, str):
+            base, cur = text(read_base, file), text(read_cur, file)
+            if base is None or cur is None:
                 return True
-            return cur.lower().count('skip') > base.lower().count('skip')
+            if _skip_signature(base, node) != _skip_signature(cur, node):
+                return True
+            here = pathlib.PurePosixPath(file).parent
+            for folder in [here, *here.parents]:
+                conftest = str(folder / 'conftest.py')
+                if text(read_base, conftest) != text(read_cur, conftest):
+                    return True
+            return False
         except Exception:                                      # noqa: BLE001 - never a pass by accident
             return True
     return judge
@@ -763,6 +802,8 @@ def _platform_skips(stdout, hashes):
     """{node: reason} for the planned nodes pytest's `-v` result lines report SKIPPED with a platform/tool reason."""
     out = {}
     for line in stdout.splitlines():
+        if re.match(r'^=+ (?!test session starts).* =+$', line):       # captured test output only appears in sections after the progress lines
+            break
         node, sep, rest = line.partition(' SKIPPED')
         node = node.strip()
         if sep and node in hashes:

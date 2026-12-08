@@ -7092,7 +7092,7 @@ def red_goal(sdlc_dir, goal):
     scope = seen.get("selectors") or []
     required = rg.required_red(nodes, new_files, judge, pinned)[0]
     print("loop.py red: " + rg.classification_line(nodes, new_files, judge, pinned, scope), file=sys.stderr)
-    broken = [n for n in nodes if rg._selected(n, list(pinned)) and n not in (seen.get("passed_nodes") or []) + (seen.get("neutral_nodes") or [])]
+    broken = [n for n in nodes if rg._selected(n, list(pinned)) and n not in (seen.get("passed_nodes") or [])]
     if broken:                                            # a pin claims green on the base; one that is not is not a pin
         print("loop.py red: a pinned test did not pass, so it is not a regression pin (drop `pin:` and let it go "
               "red first, or fix the test): " + ", ".join(rg.shorten(broken, scope)), file=sys.stderr)
