@@ -146,3 +146,17 @@ def test_a_newer_heartbeat_without_a_first_pick_does_not_shadow_an_older_one(lp,
     d = pathlib.Path(base) / "state" / "heartbeat"
     (d / "2.json").write_text(json.dumps({"context": {"session": sb.SID, "first_pick": None, "at": 9.0}}))
     assert lp.session_context_block(str(base), sb.SID)["first_pick"] == 70_000
+
+
+def test_silent_when_the_context_trigger_is_off_with_zero(tmp_path, monkeypatch):
+    assert _rows(tmp_path, monkeypatch, {"after_context_tokens": 0}, {"first": 90_000}) == []
+
+
+def test_unreadable_heartbeats_are_skipped(lp, tmp_path):
+    base = sb._backlog(tmp_path)
+    assert lp.session_context_block(str(base), sb.SID) is None            # no directory
+    d = pathlib.Path(base) / "state" / "heartbeat"
+    d.mkdir(parents=True)
+    (d / "bad.json").write_text("{not json")
+    (d / "str.json").write_text(json.dumps({"context": "x"}))
+    assert lp.session_context_block(str(base), sb.SID) is None

@@ -8085,10 +8085,11 @@ def _successor_brief(sdlc_dir, argv_tail, config):
 
 def _meter_line(sdlc_dir, argv_tail):
     """#2029 (M7): `(exit, line)` for `loop.py meter` -- this host session's context now, its
-    hand-off threshold and where that came from. READ-ONLY: a fresh reading, never the heartbeat,
-    no claim, no watcher. Only a top-level session's reading is its own: a subagent's shell
+    hand-off threshold and where that came from. READ-ONLY: a fresh reading (the heartbeat is only
+    READ, for its `first_pick`, #2045), no claim, no watcher. Only a top-level session's reading is its own: a subagent's shell
     inherits the parent's CLAUDE_CODE_SESSION_ID (M6). `--baseline` is the caller's own first
-    reading (a supervisor session never picks, so it has no heartbeat `first_pick`); it rides in a
+    reading (a supervisor session never picks, so it has no heartbeat `first_pick`; with no flag the session's own
+    heartbeat `first_pick` is used when one exists); it rides in a
     context-shaped block because `_context_threshold` reads `first_pick` and `window` from one."""
     raw = _flags(argv_tail).get("baseline")
     baseline = None
