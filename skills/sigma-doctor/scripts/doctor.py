@@ -4478,6 +4478,9 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
     # pass nor a fail either). Unconditional (unlike the github-gated checks below it) since a
     # managing session can drive a local-goals `.sdlc` just as much as a github-backed one.
     out.append(_chk(f"managing session: {_managing_session_state(base, cfg)}", True, ""))
+    _hrow = _handoff_threshold_row(base, cfg)         # #2044: silent unless a measured first pick says so
+    if _hrow is not None:
+        out.append(_hrow)
 
     # #2571: managed settings (org policy file). A core feature, and since #2575 every row in
     # this file is one -- anything installed alongside the core reports its own health itself.
@@ -6692,6 +6695,38 @@ def _budget_enforcement_state(base, cfg, now=None):
     return ("READY — %d/%d current-run phase-end(s) have matching priced `spend` events and "
             "durable budget credits"
             % (priced, len(ends))) + journal_note
+
+
+def _handoff_threshold_row(base, cfg):
+    """#2044: a warning row when the context hand-off threshold is at or below this session's measured
+    `first_pick`, else None. Such a session gets one first pick and then HANDOFF, every session:
+    bounded, but expensive, and invisible to the operator.
+
+    The threshold is loop.py's own `_context_threshold` (the explicit `handoff.after_context_tokens`,
+    or else the derived `min(3 x first_pick, 0.45 x window)`, whose cap is what binds on a Codex
+    session over a large repository), loaded rather than copied so the two cannot drift. The
+    `first_pick` is the heartbeat context block of THIS host session, matched on its transcript id.
+    Silent (None) when either number is unknown: no session id, no heartbeat, no first pick, hand-off
+    disabled, or no threshold. Read-only; never raises."""
+    try:
+        loop = _load_loop_script("loop")
+        session = _load_loop_script("loop_session_model").context_reading().get("session")
+        beat = loop.session_context_block(str(base), session)
+        if beat is None:
+            return None
+        first = loop._positive_int(beat.get("first_pick"))
+        found = loop._context_threshold(_block(cfg, "handoff"), beat)
+        if first is None or found is None or found[0] > first:
+            return None
+        threshold, basis = found
+    except Exception:                             # noqa: BLE001 - fail-open: a diagnostic row never breaks the doctor
+        return None
+    return _chk(
+        "context hand-off threshold %s is at or below this session's first pick %s (%s)"
+        % (format(threshold, ","), format(first, ","), basis), False,
+        "every session picks once and then hands off. Set `handoff.after_context_tokens` in "
+        ".sdlc/config.json above %s (an explicit value wins, uncapped), or 0 to turn the context "
+        "trigger off." % format(first, ","))
 
 
 def _managing_session_state(base, cfg):
