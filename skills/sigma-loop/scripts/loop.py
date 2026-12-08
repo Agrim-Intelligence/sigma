@@ -7386,7 +7386,7 @@ def _verify_goal_body(sdlc_dir, goal, guard):
                                "content": content_after,
                                "flake": flake,
                                "test_first": test_first,
-                               "scope": "affected" if affected_run else "full",
+                               "scope": ("affected" if affected_run else "goal" if state.verify_narrowed(goal, config, sdlc_dir) else "full"),
                                "affected": affected_note,
                                "witness": {"verdict": seen_red["verdict"],
                                            "unverified": seen_red["unverified"],
