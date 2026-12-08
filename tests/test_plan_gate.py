@@ -562,3 +562,30 @@ def test_org_lock_hook_and_gated_check_classify_alike(tmp_path):
         if got != expected:
             disagreements.append((label, "hook=%s gated_check=%s" % (got, expected)))
     assert not disagreements, disagreements
+
+
+def _many_fresh_plans(project, n=3000):
+    """Enough fresh plans (long names -> several hundred KB of `find` output) that a `find | grep -q`
+    pipeline has `find` still writing after `grep -q` has exited: a fresh clone's shape (#2348)."""
+    plans = project / ".sdlc" / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    for i in range(n):
+        plans.joinpath(f"plan-{i:05d}-" + "x" * 120 + ".md").write_text("# plan\n")
+
+
+def test_many_fresh_plans_allow_the_edit_not_sigpipe_deny(tmp_path):
+    # #2348: under `set -o pipefail`, `find | grep -q .` died of SIGPIPE (141) once many plans were
+    # fresh, so the gate denied every edit in a fresh clone. Must allow.
+    _project(tmp_path)
+    _many_fresh_plans(tmp_path)
+    for _ in range(5):                       # a race by nature: five tries, all must allow
+        assert _run(tmp_path, str(tmp_path / "app.py")) == ""
+
+
+def test_many_stale_plans_still_deny(tmp_path):
+    # the fix must not turn "many plans" into "fresh": stale plans are still refused
+    _project(tmp_path)
+    _many_fresh_plans(tmp_path, n=50)
+    for p in (tmp_path / ".sdlc" / "plans").iterdir():
+        os.utime(p, (0, 0))
+    assert "no fresh plan" in _deny_reason(_run(tmp_path, str(tmp_path / "app.py")))
