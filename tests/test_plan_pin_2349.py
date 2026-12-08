@@ -94,6 +94,15 @@ def test_shorten_collapses_cases_to_the_plan_selector():
         "tests/t.py::test_x (1 case)", "tests/t.py::test_y"]
 
 
+def test_shorten_names_each_test_a_file_selector_covers():
+    """A refusal must say WHICH node is unrecorded: a whole-file selector must not fold distinct tests into
+    one `(N cases)` line (only parametrize cases of one test collapse)."""
+    nodes = ["tests/t.py::test_a", "tests/t.py::test_b"]
+    assert rg.shorten(nodes, ["tests/t.py"]) == nodes
+    cases = [f"tests/t.py::test_b[{n}]" for n in range(2)]
+    assert rg.shorten(nodes[:1] + cases, ["tests/t.py"]) == ["tests/t.py::test_a", "tests/t.py::test_b (2 cases)"]
+
+
 def test_shorten_keeps_an_id_no_selector_covers():
     assert rg.shorten(["a.py::t[x]"], ["b.py"]) == ["a.py::t[x]"]
 
