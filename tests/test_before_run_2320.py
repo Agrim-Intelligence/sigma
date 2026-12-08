@@ -209,6 +209,29 @@ def test_a_verify_that_rewrites_a_tracked_file_is_recorded_with_what_it_touched(
     assert start(root).returncode == 0
 
 
+def test_the_touched_advice_never_says_restore_unconditionally_and_names_both_sets(tmp_path):
+    """#2332: a file someone else edited during the run lands in `touched`; the advice must not discard it blindly."""
+    root = rewriting(tmp_path, "echo new > package-lock.json\n")
+    (root / "NOTES.md").write_text("mine\n")  # modified before the run, allowed as documentation
+    r = record(root)
+    assert r.returncode == 0, r.stderr
+    out = " ".join(r.stdout.split())
+    assert "the run changed: package-lock.json" in out
+    assert "git diff -- <file>" in out
+    assert "only if you did not edit it" in out
+    assert "already modified before the run" in out and "NOTES.md" in out
+    assert "They are not your change" not in out
+    assert "NOTES.md" not in out.split("already modified before the run")[0]
+
+
+def test_the_refusal_advice_to_restore_is_conditional_too(tmp_path):
+    root = rewriting(tmp_path, "echo new > package-lock.json\n")
+    assert record(root).returncode == 0
+    again = record(root)
+    err = " ".join(again.stderr.split())
+    assert "only if you did not edit it" in err and "git diff -- <file>" in err
+
+
 def test_a_tree_changed_before_the_run_still_refuses_and_says_how_to_restore(tmp_path):
     root = rewriting(tmp_path, "echo new > package-lock.json\n")
     assert record(root).returncode == 0
@@ -285,6 +308,20 @@ def test_a_command_killed_directly_by_a_signal_is_reported_as_a_signal(tmp_path,
     assert rows(root) == []
     row = br.record(root / ".sdlc", GOAL, cannot_run="killed by the OOM killer")
     assert row["exit"] == -9 and row["exit_reading"] == "signal" and "killed by signal 9" in row["error"]
+
+
+def test_a_timeout_with_a_signal_shaped_code_records_no_exit_reading(tmp_path, monkeypatch):
+    root = ready(tmp_path)
+    br = mod("before_run")
+    real = br._prove
+    def timed_out(*a, **k):
+        done = real(*a, **k)
+        done["proc"] = subprocess.CompletedProcess(done["commands"], -9, "", "")
+        done["guarded"] = _Done("timeout", None)
+        return done
+    monkeypatch.setattr(br, "_prove", timed_out)
+    row = br.record(root / ".sdlc", GOAL, cannot_run="timed out")
+    assert "did not finish (timeout)" in row["error"] and "exit_reading" not in row
 
 
 @pytest.mark.parametrize("code,reading", [(-9, "signal"), (-15, "signal"), (129, "signal-or-exit"), (137, "signal-or-exit"),
