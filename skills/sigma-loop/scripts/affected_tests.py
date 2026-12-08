@@ -4,7 +4,11 @@ Only `verify.affected.enabled: false` turns it off. A goal whose base is `featur
 `verify.affected.command` (holding `{files}`) over a selection instead of the whole `verify.command`; with none
 configured the command is derived from a plain pytest `verify.command` (`derive`), else the full command runs:
 
-  selection = the test files named by the plan's `## Test map`  +  the per-feature group.
+  selection = the test files named by the plan's `## Test map`  +  the per-feature group  +  the always-run set.
+
+The always-run set is `<sdlc>/affected/always.txt` (one path per line, `#` comments): inventory and ratchet tests no plan
+names. Each listed file that exists joins every selection; a missing one is counted in `omitted`, never a full-suite
+fallback. It is read-only here: this module never writes it.
 
 The group is `<sdlc>/affected/<unit>/<goal>.txt` in the goal's worktree, one file per goal so concurrent goals never
 conflict on a line; a green affected run writes the goal's own file and `work.py commit` stages it with the rest, so
@@ -123,7 +127,8 @@ def not_applicable_reason(config, base):
 
 
 def _full(reason):
-    return {"full": True, "files": [], "omitted": 0, "command": None, "reason": reason, "group": 0}
+    return {"full": True, "files": [], "omitted": 0, "command": None, "reason": reason, "group": 0,
+            "always": 0}
 
 
 def unit_of(base):
@@ -146,6 +151,35 @@ def record_group(root, sdlc_name, unit, goal, files):
     path = directory / (str(goal) + ".txt")
     path.write_text("".join(f + "\n" for f in sorted(set(files))), encoding="utf-8")
     return path
+
+
+def _inside(root, name):
+    """True when `name` is an existing file that resolves inside `root` (no `..` or symlink escape)."""
+    try:
+        target = (pathlib.Path(root) / name).resolve()
+        return target.is_file() and target.is_relative_to(pathlib.Path(root).resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def _always(root, sdlc_name, taken):
+    """-> (files from `<sdlc>/affected/always.txt` not already in `taken`, number listed but missing on disk).
+    One path per line; blank lines and `#` comments are ignored. A missing file is counted, never a fallback."""
+    path = pathlib.Path(root) / sdlc_name / "affected" / "always.txt"
+    if not path.is_file():
+        return set(), 0
+    found, gone = set(), set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name = line.split("#", 1)[0].strip()
+        if not name or name in taken:
+            continue
+        if name in found or name in gone:
+            continue
+        if not _inside(root, name):
+            gone.add(name)
+        else:
+            found.add(pathlib.PurePosixPath(name).as_posix())
+    return found, len(gone)
 
 
 def _map_files(plan, root, missing_ok=False):
@@ -210,12 +244,14 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
                     omitted += 1
                 else:
                     group.add(name)
-        files = sorted(mapped | group)
+        always, gone = _always(root, sdlc_name, mapped | group)
+        omitted += gone
+        files = sorted(mapped | group | always)
         if not files:
             return _full("nothing in the selection exists yet")
         return {"full": False, "files": files, "omitted": omitted, "reason": "affected-only",
                 "command": conf["command"].replace("{files}", shlex.join(files)), "group": len(group),
-                "mapped": sorted(mapped)}
+                "always": len(always), "mapped": sorted(mapped)}
     except Exception as exc:                         # noqa: BLE001 - every doubt is the full suite
         return _full("the selection failed (%s)" % type(exc).__name__)
 
@@ -236,6 +272,7 @@ def describe(selection, seconds):
     """The one line verify prints: what was selected, what was left out, why, and the time."""
     if selection["full"]:
         return "affected-tests: full suite (%s); %.1fs" % (selection["reason"], seconds)
-    return ("affected-tests: affected-only, selected %d file(s) (%d from the feature group), left out %d "
-            "group file(s) missing on disk; %.1fs. Not a full green." % (
-                len(selection["files"]), selection["group"], selection["omitted"], seconds))
+    return ("affected-tests: affected-only, selected %d file(s) (%d from the feature group, %d from "
+            "always.txt), left out %d listed file(s) missing on disk; %.1fs. Not a full green." % (
+                len(selection["files"]), selection["group"], selection.get("always", 0), selection["omitted"],
+                seconds))
