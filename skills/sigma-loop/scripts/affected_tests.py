@@ -4,7 +4,14 @@ Only `verify.affected.enabled: false` turns it off. A goal whose base is `featur
 `verify.affected.command` (holding `{files}`) over a selection instead of the whole `verify.command`; with none
 configured the command is derived from a plain pytest `verify.command` (`derive`), else the full command runs:
 
-  selection = the test files named by the plan's `## Test map`  +  the per-feature group  +  the always-run set.
+  selection = the test files named by the plan's `## Test map`  +  the per-feature group  +  the always-run set
+              (+ when a recorded dependency map exists, #2399: every changed test file and every test file whose recorded
+              dependencies include a changed path).
+
+The recorded map is `tools/test_deps.json` (or `verify.affected.map`), the file `tools/test_deps.py merge` writes. It is read
+only; it FAILS CLOSED to a full run when it is unreadable, older than `verify.affected.map_max_age_days` (default 7), or a
+changed production file (under `skills/`, `hooks/`, `tools/`, or any path the map knows as a dependency target) has no
+recorded dependent. No map file at the default path: selection is exactly as above.
 
 The always-run set is `<sdlc>/affected/always.txt` (one path per line, `#` comments): inventory and ratchet tests no plan
 names. Each listed file that exists joins every selection; a missing one is counted in `omitted`, never a full-suite
@@ -24,7 +31,9 @@ coupling the plan did not declare is caught at the full landing run, not before.
 large suite. The evidence this produces carries `scope: "affected"`, which `state.done_refusal` refuses off a
 feature base, and `feature_land` re-runs the whole `verify.command` regardless of this setting.
 """
+import datetime
 import importlib.util
+import json
 import pathlib
 import re
 import shlex
@@ -128,7 +137,81 @@ def not_applicable_reason(config, base):
 
 def _full(reason):
     return {"full": True, "files": [], "omitted": 0, "command": None, "reason": reason, "group": 0,
-            "always": 0}
+            "always": 0, "from_map": None}
+
+
+DEFAULT_MAP = "tools/test_deps.json"
+DEFAULT_MAP_MAX_AGE_DAYS = 7
+#: A changed path under one of these roots is production code: with no recorded dependent it is never ignored.
+_PRODUCTION_ROOTS = ("skills/", "hooks/", "tools/")
+_STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _map_settings(config):
+    """-> (relative map path, explicit?, max age in days, None) or (None, None, None, why not)."""
+    block = ((config or {}).get("verify") or {}).get("affected")
+    block = block if isinstance(block, dict) else {}
+    name = block.get("map")
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        return None, None, None, "verify.affected.map is not a path"
+    age = block.get("map_max_age_days", DEFAULT_MAP_MAX_AGE_DAYS)
+    if isinstance(age, bool) or not isinstance(age, (int, float)) or age <= 0:
+        return None, None, None, "verify.affected.map_max_age_days is not a positive number"
+    return (name or DEFAULT_MAP), name is not None, age, None
+
+
+def _load_map(root, name, explicit, max_age):
+    """-> (None, None) when there is no map to consult (nothing configured, no file at the default path),
+    (files {test: set(paths)}, None) for a fresh readable map, or (None, reason) when the selection must be full."""
+    path = pathlib.Path(root) / name
+    if not explicit and not path.exists():
+        return None, None
+    why = listed_problem(root, name)
+    if why:
+        return None, "the recorded dependency map is unusable: %s (%s)" % (why, name)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("files"), dict):
+            raise ValueError("not a version 1 map")
+        files = {}
+        for test, deps in data["files"].items():
+            if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+                raise ValueError("a malformed entry")
+            files[pathlib.PurePosixPath(test).as_posix()] = {pathlib.PurePosixPath(d).as_posix() for d in deps}
+        made = datetime.datetime.strptime(data.get("generated"), _STAMP).replace(tzinfo=datetime.timezone.utc)
+    except (OSError, ValueError, TypeError) as exc:
+        return None, "the recorded dependency map is unreadable (%s: %s)" % (type(exc).__name__, name)
+    age = (_now() - made).total_seconds() / 86400.0
+    if age < -1:
+        return None, "the recorded dependency map is dated in the future (%s)" % data["generated"]
+    if age > max_age:
+        return None, "the recorded dependency map is %.1f days old, older than verify.affected.map_max_age_days (%g)" % (
+            age, max_age)
+    return files, None
+
+
+def _from_map(files, changed, name, root):
+    """-> (set of selected paths, None) or (None, reason). A changed test file selects itself; a changed path selects
+    every test whose recorded dependencies include it; a production path nothing depends on is never ignored."""
+    picked = set()
+    for path in changed:
+        path = pathlib.PurePosixPath(path).as_posix()
+        is_test = path in files or (path.startswith("tests/") and pathlib.PurePosixPath(path).name.startswith("test_")
+                                    and path.endswith(".py"))
+        if is_test:
+            picked.add(path)
+        dependents = {test for test, deps in files.items() if path in deps}
+        picked |= dependents
+        live = {test for test in dependents if listed_problem(root, test) is None}   # a deleted dependent runs nothing
+        if is_test or live or path == name:
+            continue
+        if path.startswith(_PRODUCTION_ROOTS):     # a known dependency target always has a dependent, so is selected above
+            return None, "no recorded dependents for %s" % path
+    return picked, None
 
 
 def unit_of(base):
@@ -242,25 +325,47 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
         mapped, why = _map_files(plan, root, missing_ok)
         if mapped is None:
             return _full(why)
-        group, gone = set(), {}
+        gone = {}
+        extra, from_map, mapped_all = set(), None, mapped
+        mapname, explicit, max_age, bad = _map_settings(config)
+        if bad:
+            return _full(bad)
+        recorded, why = _load_map(root, mapname, explicit, max_age)
+        if why:
+            return _full(why)
+        if recorded is not None:
+            picked, why = _from_map(recorded, changed, pathlib.PurePosixPath(mapname).as_posix(), root)
+            if why:
+                return _full(why)
+            for name in sorted(picked - mapped):
+                bad = listed_problem(root, name)
+                if bad == "missing on disk" and name in {pathlib.PurePosixPath(c).as_posix() for c in changed}:
+                    continue                   # a deleted changed test has nothing to run
+                if bad:
+                    gone[name] = bad
+                else:
+                    extra.add(name)
+            from_map = len(extra)
+            mapped_all = mapped | extra
+        group = set()
         directory = _group_dir(root, sdlc_name, unit)
         for member in sorted(directory.glob("*.txt")) if directory.is_dir() else ():
             for line in member.read_text(encoding="utf-8").splitlines():
                 name = line.strip()
-                if not name or name in mapped or name in group or name in gone:
+                if not name or name in mapped_all or name in group or name in gone:
                     continue
                 why = listed_problem(root, name)
                 if why:
                     gone[name] = why
                 else:
                     group.add(pathlib.PurePosixPath(name).as_posix())
-        always = _always(root, sdlc_name, mapped | group, gone)
-        files = sorted(mapped | group | always)
+        always = _always(root, sdlc_name, mapped_all | group, gone)
+        files = sorted(mapped_all | group | always)
         if not files:
             return _full("nothing in the selection exists yet")
         return {"full": False, "files": files, "omitted": len(gone), "omitted_why": gone, "reason": "affected-only",
                 "command": conf["command"].replace("{files}", shlex.join(files)), "group": len(group),
-                "always": len(always), "mapped": sorted(mapped)}
+                "always": len(always), "mapped": sorted(mapped), "from_map": from_map}
     except Exception as exc:                         # noqa: BLE001 - every doubt is the full suite
         return _full("the selection failed (%s)" % type(exc).__name__)
 
@@ -281,7 +386,9 @@ def describe(selection, seconds):
     """The one line verify prints: what was selected, what was left out, why, and the time."""
     if selection["full"]:
         return "affected-tests: full suite (%s); %.1fs" % (selection["reason"], seconds)
+    mapped = selection.get("from_map")
     return ("affected-tests: affected-only, selected %d file(s) (%d from the feature group, %d from "
-            "always.txt), left out %d listed file(s) (missing, outside the repository, or not a regular file); %.1fs. Not a full green." % (
-                len(selection["files"]), selection["group"], selection.get("always", 0), selection["omitted"],
+            "always.txt%s), left out %d listed file(s) (missing, outside the repository, or not a regular file); %.1fs. Not a full green." % (
+                len(selection["files"]), selection["group"], selection.get("always", 0),
+                "" if mapped is None else ", %d from the recorded dependency map" % mapped, selection["omitted"],
                 seconds))

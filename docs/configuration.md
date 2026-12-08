@@ -209,6 +209,14 @@ tests/test_doc_claims.py
 tests/test_no_direct_gh.py
 ```
 
+A recorded dependency map (#2399) adds to the selection. When `tools/test_deps.json` exists (or `verify.affected.map` names another file inside the repository), the selection also holds every changed test file and every test file whose recorded dependencies include a changed path, so a change to `skills/sigma-loop/scripts/red_green.py` selects the tests recorded as reaching it, not only the ones the plan names. Write the map with `SIGMA_RECORD_TEST_DEPS=<path> python -m pytest ...` then `python3 tools/test_deps.py merge <path>`. It is read only here and fails closed to a full run, naming the reason, when:
+
+- a changed production file (under `skills/`, `hooks/` or `tools/`) has no recorded dependent: `no recorded dependents for <path>`;
+- the map is older than `verify.affected.map_max_age_days` (default `7`, a positive number; anything else is a full run) by its `generated` stamp, or is dated more than a day in the future;
+- the map is unreadable, not a version 1 map, or a `verify.affected.map` that is configured but missing or outside the repository.
+
+With no map file at the default path and none configured, the selection is as before. Verify's line adds `N from the recorded dependency map` when a map was used. A change to the map file itself is not refused for lacking dependents. A dependent the map lists that no longer exists on disk does not count as a dependent. Gaps, stated: freshness is judged only by the `generated` stamp, so a new dependency edge in an existing test is invisible until the map is regenerated (up to `map_max_age_days`); a changed file outside `skills/`, `hooks/` and `tools/` that no test is recorded as reaching, including a helper under `tests/`, selects nothing and is not refused. Not measured: how much of a real suite the map selects, and any speedup.
+
 Anything it cannot judge runs the full `verify.command`, and the line says why: a base that is not a `feature/` branch, no plan or `## Test map`, an UNTESTABLE, `none` or runner-form entry, a mapped file missing on disk, a change to `conftest.py`, `pyproject.toml`, `setup.cfg`, `pytest.ini`, `tox.ini`, `requirements*`, `package.json` or a lockfile, a goal that declares its own verify command, a command without `{files}`, no command configured or derivable, or a trust source other than the git-local grant.
 
 An affected-only run writes `scope: "affected"` in its evidence. `state.done_refusal` refuses that evidence for any base that is not a `feature/` branch, so it is never presented as a full green. Landing a unit (`feature_land.py`) never reads this setting: it runs the whole `verify.command` in a scratch worktree.
