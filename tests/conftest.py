@@ -48,6 +48,7 @@ import pytest
 
 import resource_mode
 import _script_cache
+import _tmp_retention
 
 _script_cache.install()   # at import, before any test module loads a script; see tests/test_script_cache.py
 
@@ -179,12 +180,20 @@ def _scripts_load_fresh_at_test_time(request):
 # #1939 follow-up: the per-account GraphQL bucket (gh_quota) lives in the machine-wide resource state folder, and a
 # test run wrote this machine's real bucket. Set before any script is collected: every test gets a session temp
 # folder unless the caller set one; tests of the default location pass their own env or monkeypatch it already.
+_OWN_RESOURCE_DIR = None   # set only by the process that creates it (an xdist worker inherits the env var), removed at session end (#2046)
 if not os.environ.get("SIGMA_RESOURCE_DIR"):
     import tempfile
-    os.environ["SIGMA_RESOURCE_DIR"] = tempfile.mkdtemp(prefix="sigma-test-resource-")
+    _OWN_RESOURCE_DIR = os.environ["SIGMA_RESOURCE_DIR"] = tempfile.mkdtemp(prefix="sigma-test-resource-")
 
 
+@pytest.hookimpl(tryfirst=True)   # before pytest's tmpdir plugin reads `option.basetemp` (#1868)
 def pytest_configure(config):
+    # One base temp per run, so a concurrent run's numbered-directory pruning cannot reach ours. An
+    # explicit --basetemp is kept; an xdist worker already has its own (a child of the controller's).
+    if config.option.basetemp is None and not hasattr(config, "workerinput"):
+        _tmp_retention.prune_stale_bases()
+        config.option.basetemp = _own_tmp_base = _tmp_retention.new_run_base()
+        config._sigma_tmp_base = _own_tmp_base
     config.addinivalue_line(
         "markers",
         "timeout(seconds): per-test limit from pytest-timeout (installed in the full CI tier, #2255); declared here "
@@ -210,6 +219,41 @@ def pytest_configure(config):
         "real_atexit: this test exercises the real atexit.register; the suite otherwise unregisters every "
         "loop.py exit hook at teardown (#2081). Such a test removes its own callback.",
     )
+
+
+def pytest_sessionstart(session):
+    # The tmpdir plugin's factory exists by now. A passed test's temp directory is removed at its teardown
+    # (#2046); it reads the factory's policy, which has no command-line option, hence the attribute.
+    factory = getattr(session.config, "_tmp_path_factory", None)
+    if factory is not None and not os.environ.get(_tmp_retention.KEEP_ENV):
+        factory._retention_policy = "failed"
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _OWN_RESOURCE_DIR and not os.environ.get(_tmp_retention.KEEP_ENV):
+        _tmp_retention.force_rmtree(_OWN_RESOURCE_DIR)
+    base = getattr(session.config, "_sigma_tmp_base", None)
+    if not base or os.environ.get(_tmp_retention.KEEP_ENV):
+        return
+    if exitstatus == 0:
+        _tmp_retention.force_rmtree(base)           # also what mktemp'd and session-scoped dirs need
+    else:
+        _tmp_retention.make_tree_writable(base)      # kept for the failed tests; a person can rm -rf it
+        _tmp_retention.remove_empty_dirs(base)
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    base = getattr(config, "_sigma_tmp_base", None)
+    if base and os.path.isdir(base):
+        terminalreporter.write_line(f"temp directories of failed tests kept under {base}")
+
+
+@pytest.fixture
+def tmp_path(tmp_path):
+    """pytest's `tmp_path`, made writable again at teardown: a test that plants a read-only directory or
+    a mode-000 file would otherwise defeat the retention removal (#2046), which ignores its own errors."""
+    yield tmp_path
+    _tmp_retention.make_tree_writable(tmp_path)
 
 
 #: the genuine builtin, captured when this file is imported, before anything wraps it

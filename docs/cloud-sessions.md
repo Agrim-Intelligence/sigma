@@ -240,6 +240,21 @@ MISSING gap). It names the features turned off or degraded: board/Projects mirro
 A second advisory row, `plans directory is git-ignored and cloud runs look configured` (a `[WARN]`, #2087), is described under
 [the reviewed plan when the container is gone](#the-reviewed-plan-when-the-container-is-gone-2087).
 
+## The test worker row (#2360)
+
+In a checkout whose `tests/conftest.py` defines `pytest_xdist_auto_num_workers`, `/sigma-doctor` prints one informational row
+(always OK, never a failure) saying what `-n auto` will give on this machine:
+
+```
+test workers: -n auto = <N> (<C> CPUs, <M> MB memory, SIGMA_TEST_WORKER_MB=<per>[, PYTEST_XDIST_AUTO_NUM_WORKERS=<cap>])
+```
+
+`<M>` is the reading the conftest uses: `MemAvailable` from `/proc/meminfo`, else physical memory, so it moves with what
+else is running. `<N>` is the smaller of the CPU count and a quarter of that memory divided by `SIGMA_TEST_WORKER_MB`
+(default 2000), at least 1, then lowered by `PYTEST_XDIST_AUTO_NUM_WORKERS` when that is a positive integer. The doctor holds
+its own copy of this arithmetic rather than importing the conftest; a test in the Sigma repository pins the two to the same
+answer. No row appears in a repository without that conftest hook. Measured only on the container the PR ran in.
+
 ## REST-first issue reads (#895 slice 2a)
 
 `gh_api.read_issue(run, number, fields, ...)` returns one issue in `gh issue view --json <fields>` shape.
