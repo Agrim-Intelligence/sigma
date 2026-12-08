@@ -640,8 +640,12 @@ class CloudGitHub:
     `record done`'s REST read). Every GraphQL-shaped argv RAISES, as the cloud proxy refuses it.
     `work_run` takes `(cwd, argv)` (work.py's runner), `source_run` takes `args` (sources.py's)."""
 
-    def __init__(self, post=True):
+    def __init__(self, post=True, head=None):
         self.post = post
+        # #2049: the PR head this world reports. `tw._post_review` binds its review generation to the worktree's
+        # real git head, and the merge hold (rightly) refuses an approval of any other head, so the world's PR
+        # must BE that head or it models a push after the review.
+        self.head = head
         self.comments, self.merged, self.calls, self.refused = [], False, [], []
         self.static = tw._runner(
             [("rev-list", "2"), ("pulls?head=", ""), ("log -1", "fix: land it"),
@@ -661,17 +665,18 @@ class CloudGitHub:
             self.comments.append(next(str(a)[5:] for a in argv if str(a).startswith("body=")))
             return tw._comment_reply(99)
         if prfake.comments_get(7) in line:
-            # #2153: post_review names the head it reviewed (the worktree's git head), while this world's PR
-            # head is the fixed HEAD_SHA every other fake here reports; serve the approve as naming that head.
-            return prfake.rest_comments([{"body": re.sub(r"^(sigma:approve) [0-9a-f]{40}", r"\1 " + tw.HEAD_SHA, b),
-                                          "author": {"login": "owner"}, "authorAssociation": "OWNER"}
+            return prfake.rest_comments([{"body": b, "author": {"login": "owner"}, "authorAssociation": "OWNER"}
                                          for b in self.comments])
         if prfake.merge_put(7) in line:
             self.merged = True
             return prfake.rest_merged()
         if self.merged and tw.PULLS_7 in line:
             return tw._rest_pr(merged=True, state="closed")
-        return self.static(cwd, argv)
+        if not self.head:
+            return self.static(cwd, argv)
+        # the shared fakes know one head (`tw.HEAD_SHA`): translate this world's head in, and back out
+        out = self.static(cwd, [str(a).replace(self.head, tw.HEAD_SHA) for a in argv])
+        return out.replace(tw.HEAD_SHA, self.head) if isinstance(out, str) else out
 
     def source_run(self, args):
         line = " ".join(map(str, args))
@@ -692,6 +697,7 @@ def _land_world(tmp_path, monkeypatch, post=True):
     monkeypatch.setattr(tw.work, "_acceptance_source", lambda sdlc, cfg: _cloud_source(_mod("loop"), sdlc, gh))
     d = tw._sdlc(tmp_path, LAND_CFG)
     goal = tw._started(d, goal=GOAL, pr="")
+    gh.head = tw._git_pr_worktree(tw.work._record(d, goal)["worktree"])
     tw._evidence(d, goal)
     return d, goal, gh
 
@@ -730,6 +736,19 @@ def test_the_control_without_the_approval_comment_parks_and_never_merges(tmp_pat
     d, goal, gh = _land_world(tmp_path, monkeypatch, post=False)
     tw.work.pr(d, LAND_CFG, goal, run=gh.work_run)
     tw._post_review(d, LAND_CFG, goal, gh.work_run, "approve")
+    merged = tw.work.merge(d, LAND_CFG, goal, run=gh.work_run, sleep=tw.NOSLEEP)
+    assert merged.startswith("PARK:") and "not approved" in merged, merged
+    assert not any(prfake.merge_put(7) in c for c in gh.calls)
+
+
+def test_the_control_a_push_after_the_review_parks_the_land_and_never_merges(tmp_path, monkeypatch):
+    """The land test above only lands because the world's PR head IS the head the review covered (#2049). A head
+    that moved after the review parks and never merges. In this flow the `sigma:approve` comment (it names the
+    old head) stops it first; the #2049 hold's own older-head case is `test_work_merge_review_hold.py`'s."""
+    d, goal, gh = _land_world(tmp_path, monkeypatch)
+    tw.work.pr(d, LAND_CFG, goal, run=gh.work_run)
+    tw._post_review(d, LAND_CFG, goal, gh.work_run, "approve")
+    gh.head = "e" * 40
     merged = tw.work.merge(d, LAND_CFG, goal, run=gh.work_run, sleep=tw.NOSLEEP)
     assert merged.startswith("PARK:") and "not approved" in merged, merged
     assert not any(prfake.merge_put(7) in c for c in gh.calls)
