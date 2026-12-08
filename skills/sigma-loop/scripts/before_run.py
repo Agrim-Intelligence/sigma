@@ -285,7 +285,7 @@ def problem(sdlc_dir, goal):
 def compare(sdlc_dir, goal):
     """Re-run what the before run ran. -> (exit code, lines): 1 newly failing, 3 cannot tell, 0 no new failure."""
     stem, root, _rec, _work = _context(sdlc_dir, goal)
-    _load("evidence_store").restore(sdlc_dir, stem)
+    _load("evidence_store").restore_noted(sdlc_dir, stem)
     row = latest(sdlc_dir, stem)
     if row is None:
         raise Refused(f"no before run is recorded for goal {stem}")
