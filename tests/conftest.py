@@ -49,8 +49,10 @@ import pytest
 import resource_mode
 import _script_cache
 import _tmp_retention
+import git_maintenance_support
 
 _script_cache.install()   # at import, before any test module loads a script; see tests/test_script_cache.py
+git_maintenance_support.disable_maintenance(os.environ)   # #1765: no background git maintenance in any fixture repo
 
 
 def _first_token(cmd):
@@ -101,6 +103,40 @@ def pytest_itemcollected(item):
     is a second session). `-k`/`-m` deselect later, in `pytest_collection_modifyitems`, so this is the
     size of the tree whose collection the RSS guard below judges (#2225)."""
     item.session._sigma_collected = getattr(item.session, "_sigma_collected", 0) + 1
+
+
+DURATIONS_FILE = pathlib.Path(__file__).resolve().parent.parent / "tools" / "test_durations.json"
+
+
+def load_durations(path=None):
+    """Measured seconds per test node id, from `tools/test_durations.json` (tests over 1 s; see
+    `tools/test_durations.py` to regenerate). A missing, unreadable or malformed file is an empty map:
+    the order is then exactly pytest's own (#2372)."""
+    import json
+    try:
+        data = json.loads((path or DURATIONS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: float(v) for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
+def order_heaviest_first(items, durations):
+    """Recorded items first, longest first; unrecorded items after them in their original order.
+    `sorted` is stable, so equal durations also keep their original order. Deterministic from the file
+    alone, so every xdist worker computes the same order (xdist requires identical collection)."""
+    if not durations:
+        return list(items)
+    recorded = [i for i in items if i.nodeid in durations]
+    rest = [i for i in items if i.nodeid not in durations]
+    return sorted(recorded, key=lambda i: -durations[i.nodeid]) + rest
+
+
+def pytest_collection_modifyitems(config, items):
+    """Start the long tests first so they overlap the many short ones (with `--dist worksteal` an idle
+    worker steals queued work). Reorders only; selects and deselects nothing (#2372)."""
+    items[:] = order_heaviest_first(items, load_durations())
 
 
 def pytest_collection_finish(session):

@@ -67,7 +67,11 @@ _POSIX = _START + r"/(?:" + "Us" + r"ers|home)/[^/" + _STOP + r"\\]+" + r"(?:/" 
 _ROOT = _START + r"/root(?:/" + _TAIL + r")"
 _WINDOWS = (r"(?:(?<![\w])|(?<=\\[ntr])|" + _ANSI + r")[A-Za-z]:" + _SEP + "Us" + r"ers" + _SEP + r"[^\\/" + _STOP + r"]+"
             + r"(?:[\\/]" + _WTAIL + r")?")
-_LEAK_RE = re.compile("(?:" + "|".join((_POSIX, _ROOT, _WINDOWS)) + ")")
+#: #2380: pytest's default base `<tmp>/pytest-of-<login>` names the login outside any home path. Only the login
+#: is rewritten (`pytest-of-[user]`, which is not itself a match), so the rest of the path stays readable.
+_PYTEST_OF = r"(?<![\w-])pytest-of-[^/\\" + _STOP + r"]+"
+_LEAK_RE = re.compile("(?:" + "|".join((_POSIX, _ROOT, _WINDOWS, _PYTEST_OF)) + ")")
+PYTEST_OF_PLACEHOLDER = "pytest-of-[user]"
 _PLUGIN_RE = re.compile(r"[\\/]\.claude[\\/]plugins[\\/].*?[\\/]((?:skills|hooks)[\\/].*)$")
 _TRIM = ".:!?"
 _LOC_RE = re.compile(r"(?::\d+){1,2}$")
@@ -99,6 +103,8 @@ def _replacement(token, roots):
     if loc:
         trail = loc.group(0) + trail
         token = token[:loc.start()]
+    if token.startswith("pytest-of-"):
+        return PYTEST_OF_PLACEHOLDER + trail
     norm = _norm(token)
     for root in roots:
         if norm == root:

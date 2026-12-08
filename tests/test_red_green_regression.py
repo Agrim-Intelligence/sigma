@@ -84,8 +84,10 @@ def test_pytest_only_observe_unchanged(tmp_path):
             return subprocess.CompletedProcess(argv, 0, NODE + '\n', '')
         return subprocess.CompletedProcess(argv, 0, '=== short test summary info ===\nPASSED ' + NODE + '\n', '')
     got = mod('red_green').observe(sdlc, '84', root, plan, run=run)
-    assert set(got) == {'provenance', 'plan_sha256', 'selectors', 'nodes', 'started_at', 'completed_at', 'passed',
-                        'exit', 'error'}, sorted(got)
+    # #2349 added `passed_nodes`: the nodes that ran green, which `loop.py red` reads to hold a pin to green.
+    assert set(got) == {'provenance', 'plan_sha256', 'selectors', 'nodes', 'passed_nodes', 'started_at',
+                        'completed_at', 'passed', 'exit', 'error'}, sorted(got)
+    assert got['passed_nodes'] == [NODE], got['passed_nodes']
     assert got['provenance'] == 'planned-pytest-v1' and got['passed'] is True and got['exit'] == 0
 
 
