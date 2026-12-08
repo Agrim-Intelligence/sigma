@@ -98,3 +98,16 @@ def test_ci_uses_worksteal_never_loadfile_on_the_nightly_and_full_jobs():
 def test_committed_durations_file_is_a_flat_map_of_seconds():
     data = json.loads((ROOT / "tools" / "test_durations.json").read_text(encoding="utf-8"))
     assert data and all(isinstance(v, (int, float)) and v > 1 for v in data.values())
+
+
+def test_the_skip_hook_pin_allows_only_a_reorder_only_body():
+    import ast
+    import test_no_skip_hooks as pin
+
+    def fn(src):
+        return ast.parse(src).body[0]
+    ok = "def h(config, items):\n    '''d'''\n    " + pin.REORDER_ONLY_BODY + "\n"
+    assert pin._only_reorders(fn(ok))
+    assert not pin._only_reorders(fn(ok + "    items.remove(items[0])\n"))
+    assert not pin._only_reorders(fn("def h(config, items):\n    items[:] = [i for i in items if i]\n"))
+    assert not pin._only_reorders(fn("def h(config, items):\n    items.clear()\n"))
