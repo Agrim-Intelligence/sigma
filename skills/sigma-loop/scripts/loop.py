@@ -7904,7 +7904,30 @@ def _cli_land(argv_tail, source, config, verb):
     return sources.scope_to_land(source, flags["land"])
 
 
-def _cli_scopes(argv_tail, source, config=None, verb="next"):
+def _record_run_scope(sdlc_dir, scope, run_id=None):
+    """#2042: persist this supervised run's `--feature`/`--label` so `supervise_daemon.py` can carry
+    them into its relaunch (a bare `claude -p /sigma-loop` would otherwise continue unscoped). Written
+    only under a supervisor (`SIGMA_RUN_ID` set), one bounded file keyed by that run id, replaced
+    atomically; the run-id key keeps another run's file from being inherited, and an unscoped call (the
+    documented per-slot refill `next`) leaves it alone. Never fails a pick."""
+    run_id = run_id if run_id is not None else os.environ.get("SIGMA_RUN_ID")
+    if not run_id:
+        return
+    try:
+        scope = {k: v for k, v in (scope or {}).items()
+                 if k in ("feature", "label") and isinstance(v, str) and v and v != "true"}
+        target = pathlib.Path(sdlc_dir) / "state" / "run-scope.json"
+        tmp = target.with_name(f"run-scope.json.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"run_id": run_id, "scope": scope}))
+        os.replace(tmp, target)
+    except Exception:                                    # noqa: BLE001 - bookkeeping never costs a pick
+        try:
+            tmp.unlink()
+        except Exception:                                # noqa: BLE001
+            pass
+
+
+def _cli_scopes(argv_tail, source, config=None, verb="next", sdlc_dir=None):
     """Apply `--land`, `--feature` and `--label` -> exit code 2 (after printing one line) on a
     refusal, else None. `--land` is validated first, so a combined call is refused as such, and so is
     `--label` before `--feature`."""
@@ -7916,6 +7939,10 @@ def _cli_scopes(argv_tail, source, config=None, verb="next"):
     except (sources.FeatureScopeError, sources.LabelScopeError, sources.LandScopeError) as exc:
         print(f"loop.py: {exc}", file=sys.stderr)
         return 2
+    flags = _flags(argv_tail)
+    scope = {k: flags.get(k) for k in ("feature", "label") if flags.get(k)}
+    if sdlc_dir and scope and "land" not in flags:       # a bare refill `next` never clears it (#2042 review)
+        _record_run_scope(sdlc_dir, scope)
     return None
 
 
@@ -8019,7 +8046,7 @@ def _successor_brief(sdlc_dir, argv_tail, config):
         "SUCCESSOR BRIEF: this session stops claiming, finishes its live goals, then retires.",
         "resume: start a NEW session (not this conversation) and run: "
         f"/sigma-loop{scope} (Codex/Cursor: {fallback})",
-        "who starts it: supervise_daemon.py relaunches by itself (without --feature/--label); an "
+        "who starts it: supervise_daemon.py relaunches by itself (carrying this run's --feature/--label); an "
         "attended desktop supervisor session proposes it as a one-click card; otherwise a person "
         "or a scheduler starts it.",
         "live slots (finishing in this session; the successor will not pick them):",
@@ -8885,7 +8912,7 @@ def _dispatch(argv):
         # made, no side effect to undo. `get_source` is a pure constructor; moving it up changes no
         # call and no order.
         source = sources.get_source(argv[2], config)
-        if _cli_scopes(argv[3:], source, config, "next") == 2:
+        if _cli_scopes(argv[3:], source, config, "next", argv[2]) == 2:
             return 2
         _ensure_watcher(argv[2], config)            # every loop trigger keeps the watcher (and the ledger) alive
         _ensure_ledger_delivery(argv[2], config)    # ...and notices when that flow has stalled (#2393)
@@ -8909,7 +8936,7 @@ def _dispatch(argv):
     if len(argv) >= 3 and argv[1] == "next-batch":  # F10.5-3/#375: up to parallel.goals.max_concurrent
         config = state.load_config(argv[2])         # goals to dispatch as concurrent worktree subagents
         source = sources.get_source(argv[2], config)
-        if _cli_scopes(argv[3:], source, config, "next-batch") == 2:   # #1661/#1575/#2065: as `next`
+        if _cli_scopes(argv[3:], source, config, "next-batch", argv[2]) == 2:   # #1661/#1575/#2065: as `next`
             return 2
         _ensure_watcher(argv[2], config)
         _ensure_ledger_delivery(argv[2], config)    # ...and notices when that flow has stalled (#2393)

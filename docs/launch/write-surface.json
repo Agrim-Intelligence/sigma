@@ -4753,6 +4753,22 @@
       "risk": "low"
     },
     {
+      "path": "skills/sigma-loop/scripts/loop.py",
+      "function": "_record_run_scope",
+      "rule": "fs-remove",
+      "count": 2,
+      "gate": "runs only when the supervisor set SIGMA_RUN_ID; writes the one fixed .sdlc/state/run-scope.json (run id and --feature/--label values) via a temp file and atomic replace, failures swallowed",
+      "risk": "low"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/loop.py",
+      "function": "_record_run_scope",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "runs only when the supervisor set SIGMA_RUN_ID; writes the one fixed .sdlc/state/run-scope.json (run id and --feature/--label values) via a temp file and atomic replace, failures swallowed",
+      "risk": "low"
+    },
+    {
       "path": "skills/sigma-loop/scripts/sync.py",
       "function": "_exclude_from_status",
       "rule": "fs-write",

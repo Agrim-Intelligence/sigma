@@ -182,10 +182,10 @@ def test_brief_ends_with_its_open_decisions_line(lp, tmp_path):
     assert _decisions(lp._successor_brief(base, [], {})).startswith("open decisions:")
 
 
-def test_daemon_clause_names_the_dropped_flags(lp, tmp_path):
+def test_daemon_clause_says_the_scope_is_carried(lp, tmp_path):
     brief = lp._successor_brief(_backlog(tmp_path), [], {})
     who = next(line for line in brief.splitlines() if line.startswith("who starts it:"))
-    assert "supervise_daemon.py relaunches by itself (without --feature/--label)" in who
+    assert "supervise_daemon.py relaunches by itself (carrying this run's --feature/--label)" in who
 
 
 class _FixedRng:
