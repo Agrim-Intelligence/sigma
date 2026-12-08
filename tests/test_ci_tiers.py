@@ -71,3 +71,38 @@ def test_control_pr_job_running_the_whole_suite_is_rejected():
 def test_control_smoke_list_naming_a_missing_file_is_rejected():
     with pytest.raises(AssertionError, match="does not exist"):
         validate_tiers(WORKFLOW.read_text(encoding="utf-8"), "tests/test_no_such_file.py\n")
+
+
+def concurrency_group(text):
+    return text.split("\nconcurrency:\n", 1)[1].split("  group: ", 1)[1].split("\n", 1)[0]
+
+
+def resolve_group(template, event_name, schedule=""):
+    values = {"github.workflow": "CI", "github.ref": "refs/heads/main",
+              "github.event_name": event_name, "github.event.schedule": schedule}
+    return re.sub(r"\$\{\{\s*([\w.]+)\s*\}\}", lambda m: values[m.group(1)], template)
+
+
+def validate_concurrency(text):
+    template = concurrency_group(text)
+    nightly = resolve_group(template, "schedule", NIGHTLY_CRON)
+    weekly = resolve_group(template, "schedule", WEEKLY_CRON)
+    assert nightly != weekly, "the nightly and weekly crons share a concurrency group, so the weekly run cancels the nightly"
+    assert "cancel-in-progress: true" in text.split("\nconcurrency:\n", 1)[1].split("\njobs:", 1)[0], \
+        "runs of the same schedule must still cancel each other"
+
+
+def test_nightly_and_weekly_crons_use_different_concurrency_groups():
+    validate_concurrency(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def test_control_group_without_the_schedule_is_rejected():
+    text = _broken("-${{ github.event.schedule }}", "")
+    with pytest.raises(AssertionError, match="share a concurrency group"):
+        validate_concurrency(text)
+
+
+def test_control_same_schedule_no_longer_cancelling_is_rejected():
+    text = _broken("cancel-in-progress: true", "cancel-in-progress: false")
+    with pytest.raises(AssertionError, match="same schedule must still cancel"):
+        validate_concurrency(text)
