@@ -4,7 +4,11 @@ Only `verify.affected.enabled: false` turns it off. A goal whose base is `featur
 `verify.affected.command` (holding `{files}`) over a selection instead of the whole `verify.command`; with none
 configured the command is derived from a plain pytest `verify.command` (`derive`), else the full command runs:
 
-  selection = the test files named by the plan's `## Test map`  +  the per-feature group.
+  selection = the test files named by the plan's `## Test map`  +  the per-feature group  +  the always-run set.
+
+The always-run set is `<sdlc>/affected/always.txt` (one path per line, `#` comments): inventory and ratchet tests no plan
+names. Each listed file that exists joins every selection; a missing one is counted in `omitted`, never a full-suite
+fallback. All three lists pass `listed_problem` (#2390): a path must resolve inside the repository and be a regular file. It is read-only here: this module never writes it.
 
 The group is `<sdlc>/affected/<unit>/<goal>.txt` in the goal's worktree, one file per goal so concurrent goals never
 conflict on a line; a green affected run writes the goal's own file and `work.py commit` stages it with the rest, so
@@ -70,8 +74,8 @@ def _derive(command):
         elif flag in _VALUE_FLAGS:
             pending = _VALUE_FLAGS[flag]
         elif not _FLAG.fullmatch(flag):
-            return None, ("verify.command has a trailing path or other argument (`%s`), so pytest would run that "
-                          "and nothing else: it runs in full" % flag)
+            return None, ("verify.command has a word that is not a flag (`%s`): a path pytest would run alone, or an option's "
+                          "value (as in `-k foo`) that narrows what it runs, so it runs in full" % flag)
     if pending is not None:
         return None, "an option at the end of verify.command is missing its value"
     return command.strip() + " {files}", None
@@ -123,7 +127,8 @@ def not_applicable_reason(config, base):
 
 
 def _full(reason):
-    return {"full": True, "files": [], "omitted": 0, "command": None, "reason": reason, "group": 0}
+    return {"full": True, "files": [], "omitted": 0, "command": None, "reason": reason, "group": 0,
+            "always": 0}
 
 
 def unit_of(base):
@@ -148,6 +153,43 @@ def record_group(root, sdlc_name, unit, goal, files):
     return path
 
 
+def listed_problem(root, name):
+    """The one check every list reader shares (#2390): None when `name` resolves inside `root` and is a regular file,
+    else why not. `resolve()` follows `..` and symlinks, so neither can lead a listed path out of the repository."""
+    try:
+        base = pathlib.Path(root).resolve()
+        target = (base / name).resolve()      # an absolute `name` replaces `base`, then fails containment below
+        if not target.is_relative_to(base):
+            return "outside the repository"
+        if not target.exists():
+            return "missing on disk"
+        if not target.is_file():
+            return "not a regular file"
+    except (OSError, ValueError, RuntimeError) as exc:
+        return "unreadable (%s)" % type(exc).__name__
+    return None
+
+
+def _always(root, sdlc_name, taken, gone):
+    """-> files from `<sdlc>/affected/always.txt` not already in `taken`; each unusable path is added to `gone`
+    ({name: reason}, shared with the group reader so a path listed in both counts once).
+    One path per line; blank lines and `#` comments are ignored. A bad file is counted, never a fallback."""
+    path = pathlib.Path(root) / sdlc_name / "affected" / "always.txt"
+    if not path.is_file():
+        return set()
+    found = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name = line.split("#", 1)[0].strip()
+        if not name or name in taken or name in found or name in gone:
+            continue
+        why = listed_problem(root, name)
+        if why:
+            gone[name] = why
+        else:
+            found.add(pathlib.PurePosixPath(name).as_posix())
+    return found
+
+
 def _map_files(plan, root, missing_ok=False):
     """-> (files, None) or (None, reason). One file per `path::name` part; any other form is not judged."""
     reuse = _reuse()
@@ -165,10 +207,11 @@ def _map_files(plan, root, missing_ok=False):
             if ">" in part or re.match(r"[a-z][a-z0-9_-]*:\s", part):
                 return None, "a ## Test map entry is runner-form (%s), which this selection does not judge" % part[:40]
             name = part.split("::")[0].strip()
-            if missing_ok and name and not name.startswith(("/", "..")) and not (pathlib.Path(root) / name).exists():
+            why = listed_problem(root, name) if name else "empty"
+            if why == "missing on disk" and missing_ok:
                 continue                  # #2320: before implementation, a planned new test is not there yet
-            if not name or not (pathlib.Path(root) / name).is_file() or name.startswith(("/", "..")):
-                return None, "a ## Test map file is missing on disk (%s)" % (name or "empty")
+            if why:
+                return None, "a ## Test map file is unusable: %s (%s)" % (why, name or "empty")
             files.add(pathlib.PurePosixPath(name).as_posix())
     return files, None
 
@@ -199,23 +242,25 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
         mapped, why = _map_files(plan, root, missing_ok)
         if mapped is None:
             return _full(why)
-        group, omitted = set(), 0
+        group, gone = set(), {}
         directory = _group_dir(root, sdlc_name, unit)
         for member in sorted(directory.glob("*.txt")) if directory.is_dir() else ():
             for line in member.read_text(encoding="utf-8").splitlines():
                 name = line.strip()
-                if not name or name in mapped or name in group:
+                if not name or name in mapped or name in group or name in gone:
                     continue
-                if name.startswith(("/", "..")) or not (pathlib.Path(root) / name).is_file():
-                    omitted += 1
+                why = listed_problem(root, name)
+                if why:
+                    gone[name] = why
                 else:
-                    group.add(name)
-        files = sorted(mapped | group)
+                    group.add(pathlib.PurePosixPath(name).as_posix())
+        always = _always(root, sdlc_name, mapped | group, gone)
+        files = sorted(mapped | group | always)
         if not files:
             return _full("nothing in the selection exists yet")
-        return {"full": False, "files": files, "omitted": omitted, "reason": "affected-only",
+        return {"full": False, "files": files, "omitted": len(gone), "omitted_why": gone, "reason": "affected-only",
                 "command": conf["command"].replace("{files}", shlex.join(files)), "group": len(group),
-                "mapped": sorted(mapped)}
+                "always": len(always), "mapped": sorted(mapped)}
     except Exception as exc:                         # noqa: BLE001 - every doubt is the full suite
         return _full("the selection failed (%s)" % type(exc).__name__)
 
@@ -236,6 +281,7 @@ def describe(selection, seconds):
     """The one line verify prints: what was selected, what was left out, why, and the time."""
     if selection["full"]:
         return "affected-tests: full suite (%s); %.1fs" % (selection["reason"], seconds)
-    return ("affected-tests: affected-only, selected %d file(s) (%d from the feature group), left out %d "
-            "group file(s) missing on disk; %.1fs. Not a full green." % (
-                len(selection["files"]), selection["group"], selection["omitted"], seconds))
+    return ("affected-tests: affected-only, selected %d file(s) (%d from the feature group, %d from "
+            "always.txt), left out %d listed file(s) (missing, outside the repository, or not a regular file); %.1fs. Not a full green." % (
+                len(selection["files"]), selection["group"], selection.get("always", 0), selection["omitted"],
+                seconds))

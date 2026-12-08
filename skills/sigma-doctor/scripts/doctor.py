@@ -1468,8 +1468,8 @@ def _test_worker_figures(env=None):
     if ram is None:
         ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024)
     cpus = os.cpu_count() or 1
-    per = int(env.get("SIGMA_TEST_WORKER_MB", "2000"))
-    n = max(1, min(cpus, ram // 4 // per))
+    per = int(env.get("SIGMA_TEST_WORKER_MB", "2500"))
+    n = max(1, min(cpus, ram // 2 // per))
     try:
         cap = int(env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", ""))
     except ValueError:
@@ -1488,7 +1488,7 @@ def _test_worker_rows(sdlc_dir, env=None, figures=None):
             if "def pytest_xdist_auto_num_workers" not in f.read():
                 return []
         cpus, ram, n = figures if figures is not None else _test_worker_figures(env)
-        per = env.get("SIGMA_TEST_WORKER_MB", "2000")
+        per = env.get("SIGMA_TEST_WORKER_MB", "2500")
         cap = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
         return [_chk("test workers: -n auto = %d (%d CPUs, %d MB memory, SIGMA_TEST_WORKER_MB=%s%s)" % (
             n, cpus, ram, per, ", PYTEST_XDIST_AUTO_NUM_WORKERS=%s" % cap if cap else ""), True, "")]
