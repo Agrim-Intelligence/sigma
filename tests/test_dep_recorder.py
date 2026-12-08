@@ -3,6 +3,7 @@ that one hook left out, so a test that stayed green without its hook would be se
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -57,10 +58,18 @@ def test_open_hook_records_path_reads_and_drops_without_it(tmp_path):
 
 
 def test_writes_outside_paths_temp_and_git_are_ignored(tmp_path):
-    action = ("(pathlib.Path({t!r}) / 'a.txt').write_text('x'); open(pathlib.Path({t!r}) / 'a.txt').read()\n"
-              "        open('/etc/hostname').read(); open(root / '.git/HEAD').read()\n"
-              "        open(root / 'CHANGELOG.md', 'rb').close()").format(t=str(tmp_path))
-    assert _probe(action, ALL, tmp_path) == ["CHANGELOG.md"]
+    # A real file that exists on every platform and lies outside both the repository and pytest's temp
+    # base (a Linux-only path such as /etc/hostname does not exist on macOS and made this fail there).
+    import tempfile
+    outside = pathlib.Path(tempfile.mkdtemp(prefix="dep-outside-")) / "outside.txt"
+    outside.write_text("x")
+    try:
+        action = ("(pathlib.Path({t!r}) / 'a.txt').write_text('x'); open(pathlib.Path({t!r}) / 'a.txt').read()\n"
+                  "        open({o!r}).read(); open(root / '.git/HEAD').read()\n"
+                  "        open(root / 'CHANGELOG.md', 'rb').close()").format(t=str(tmp_path), o=str(outside))
+        assert _probe(action, ALL, tmp_path) == ["CHANGELOG.md"]
+    finally:
+        shutil.rmtree(outside.parent, ignore_errors=True)
 
 
 def test_append_mode_and_missing_files_are_not_reads(tmp_path):
