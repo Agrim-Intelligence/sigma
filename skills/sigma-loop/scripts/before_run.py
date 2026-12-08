@@ -106,15 +106,25 @@ def _is_new_test_file(name):
         or ".test." in leaf or ".spec." in leaf
 
 
-def production_changes(root, sdlc_name, base_sha):
-    """The paths changed from `base_sha` (committed, staged, unstaged, untracked) that make a run not a "before" run."""
+def _changed_from(root, base_sha):
     rc1, tracked = _git(root, "diff", "--name-status", "--no-renames", "-z", base_sha)
     rc2, untracked = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
     if rc1 or rc2:
         raise Refused("the changes from base could not be read")
     fields = tracked.split("\0")
     changed = [(fields[i], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
-    changed += [("A", n) for n in untracked.split("\0") if n]
+    return changed + [("A", n) for n in untracked.split("\0") if n]
+
+
+def modified_paths(root, sdlc_name, base_sha):
+    """Every path already differing from `base_sha`, bookkeeping aside: what a person changed before the run."""
+    return sorted({n for _, n in _changed_from(root, base_sha)
+                   if not n.startswith(sdlc_name + "/") and "__pycache__" not in n and ".pytest_cache" not in n})
+
+
+def production_changes(root, sdlc_name, base_sha):
+    """The paths changed from `base_sha` (committed, staged, unstaged, untracked) that make a run not a "before" run."""
+    changed = _changed_from(root, base_sha)
     shared, docs_only = _load("affected_tests")._SHARED, _load("red_green").docs_only
     bad = []
     for status, name in changed:
@@ -132,7 +142,7 @@ def _require_unchanged(root, sdlc_name, base_sha):
     if not bad:
         return
     raise Refused("files changed from base %s, so this is not a before run: %s. If a verify run rewrote a tracked "
-                  "file, `git checkout -- <file>` restores it; if a file is test output (such as coverage.xml), add it "
+                  "file, check `git diff -- <file>` and, only if you did not edit it, `git checkout -- <file>` restores it; if a file is test output (such as coverage.xml), add it "
                   "to .gitignore or delete it; otherwise set the change aside (commit it to another branch or move it "
                   "out), record, then bring it back" % (base_sha[:12], ", ".join(bad[:5])))
 
@@ -215,6 +225,7 @@ def record(sdlc_dir, goal, cannot_run=None):
         row.update(status="not-applicable", kind="no-git", reason="no git history to pin a base commit")
         return _append(sdlc_dir, stem, row)
     _require_unchanged(root, sdlc_name, base_sha)
+    before = modified_paths(root, sdlc_name, base_sha)
     try:
         commands = _declared(sdlc_dir, goal)
         row["plan_sha256"] = _plan_sha(sdlc_dir, stem, root, work)
@@ -228,7 +239,7 @@ def record(sdlc_dir, goal, cannot_run=None):
     code = done["proc"].returncode
     # The tree was clean at base just above, so every change seen now is the run's own. Computed here, never passed in.
     row.update(trust=done["trust"], selection=done["selection"], selection_reason=done.get("selection_reason"), exit=code,
-               touched=production_changes(root, sdlc_name, base_sha))
+               touched=production_changes(root, sdlc_name, base_sha), modified_before=before)
     why = unfinished(code, done["guarded"])
     if why:
         if not str(cannot_run or "").strip():
@@ -352,8 +363,12 @@ def main(argv):
     if not row["selection"] and row.get("selection_reason"):
         print("BEFORE-RUN ran the full verify command, not a selection: %s" % row["selection_reason"])
     if row["touched"]:
-        print("BEFORE-RUN the verify command itself created or changed: %s. They are not your change: restore a "
-              "tracked file with `git checkout -- <file>`, delete or .gitignore the rest" % ", ".join(row["touched"]))
+        print("BEFORE-RUN the run changed: %s. Check `git diff -- <file>` first: restore a tracked file with "
+              "`git checkout -- <file>` only if you did not edit it yourself (a file someone edited while the run "
+              "was going lands here too); delete or .gitignore the rest" % ", ".join(row["touched"]))
+    if row.get("modified_before"):
+        print("BEFORE-RUN already modified before the run, not the run's change, leave alone: %s"
+              % ", ".join(row["modified_before"][:10]))
     return 0
 
 
