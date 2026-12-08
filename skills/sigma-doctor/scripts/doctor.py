@@ -1339,6 +1339,39 @@ def _landing_rows(base, cfg, run, which):
         return []
 
 
+def _review_status_rows(base, cfg, run, which):
+    """#2122: one MISSING row when a ruleset on the base requires the `sigma/review` status while
+    `work.review_status` is not `true`: Sigma would never post it, so every PR would sit unmergeable. Silent when the
+    setting is on, when nothing requires it, and when gh is absent; one advisory row (ok True) when the base or its
+    rules could not be read. REST only (`rules/branches/<base>`), the same read `work.protection` makes. Never raises."""
+    try:
+        work_cfg = _block(cfg, "work")
+        if work_cfg.get("review_status") is True or not which("gh"):
+            return []
+        api = _raising_gh(run)
+        branch = work_cfg.get("base") if isinstance(work_cfg.get("base"), str) else ""
+        try:
+            branch = branch.strip() or str(api(["api", "repos/{owner}/{repo}", "--jq", ".default_branch"]) or "").strip()
+            if not branch:
+                raise ValueError("no default branch")
+            rules = _load_loop_script("work")._read_rules(api, branch)
+        except Exception:                    # noqa: BLE001 - reported as unchecked below
+            rules = (set(), 0, False, "")
+        checks, _reviews, ok, _why = rules
+        if not ok:
+            return [{"name": "review_status against rulesets: not verified", "ok": True,
+                     "fix": "the base branch or its rulesets could not be read over REST; if a ruleset requires "
+                            "`sigma/review`, set work.review_status to true"}]
+        if "sigma/review" in checks:
+            return [_chk("work.review_status is on where a ruleset requires `sigma/review`", False,
+                         "a ruleset on %s requires the `sigma/review` status and work.review_status is off, so "
+                         "Sigma never posts it and every PR is unmergeable. Set `\"review_status\": true` under "
+                         "`work` in .sdlc/config.json (see docs/configuration.md), or drop the requirement." % branch)]
+        return []
+    except Exception:                        # noqa: BLE001 - a detector that cannot run says nothing
+        return []
+
+
 def _verify_reads_grant(command, root):
     """#2297: True when the verify command carries `{workers}` or names SIGMA_VERIFY_WORKERS, directly or in a script
     file it names (`bash .sdlc/verify.sh`, `./verify.sh`). A script that does neither runs however many workers it likes,
@@ -4576,6 +4609,7 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
         if _block(cfg, "work").get("enabled") and not cheap_only:
             _progress("landing rules")
             out.extend(_landing_rows(base, cfg, run, which))        # #974: branch-creation rulesets
+            out.extend(_review_status_rows(base, cfg, run, which))  # #2122: a required `sigma/review`, setting off
     out.extend(_origin_mismatch_rows(base, disc, run))      # #1314
     out.extend(_watcher_build_rows(base, cfg))                # #1315
     out.extend(_stale_watch_stop_rows(base, cfg))             # #1510
