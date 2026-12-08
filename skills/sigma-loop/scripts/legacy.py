@@ -61,6 +61,7 @@ POST_RENAME_ENV = frozenset({"SIGMA_ALLOW_COEXIST", "SIGMA_HOST", "SIGMA_CODEX_C
                              "SIGMA_SDLC_DIR",   # #2019
                              "SIGMA_LEDGER_PUBLISH_DEADLINE",   # #2076: read directly, never a fallback spelling
                              "SIGMA_LEDGER_ALLOW_UNSERIALISED",   # #2081: read directly, never a fallback spelling
+                             "SIGMA_TEST_WORKER_MB",   # #2359, #2360: the test-worker memory budget; read directly, never a fallback spelling
                              "SIGMA_GH_ACCOUNT"})   # #375, #1607, #1939
 
 #: The schema ids (kind@version) whose spelling changed only in its brand segment. A previous-name id
