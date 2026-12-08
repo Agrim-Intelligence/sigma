@@ -127,6 +127,17 @@ def test_skip_added_judge_sees_a_class_decorator():
     assert judged(cur, 'TestK::test_a', base=base) is True and judged(base, 'TestK::test_a', base=base) is False
 
 
+def test_skip_added_judge_sees_fixtures_setup_and_odd_ids():
+    fixture = BASE + '\n@pytest.fixture(autouse=True)\ndef _gate():\n    pytest.skip("linux only")\n'
+    assert judged(fixture, 'test_b') is True
+    base = 'import pytest\n\nclass TestK:\n    def test_a(self):\n        assert True\n'
+    setup = base.replace('    def test_a', '    def setup_method(self):\n        pytest.skip("linux only")\n\n    def test_a')
+    assert judged(setup, 'TestK::test_a', base=base) is True
+    assert judged(fixture, 'test_b[a::b]') is True
+    other = BASE.replace('def test_a():\n    assert True', 'def test_a():\n    pytest.skip("linux only")')
+    assert judged(other, 'test_b') is True             # a skip in another test's body is a skip the goal added
+
+
 def test_skip_added_judge_sees_conftest_and_closes_on_unreadable():
     rg = mod('red_green')
     assert judged(BASE, 'test_b', files={('c', 'tests/conftest.py'): 'import pytest\n'}) is True
@@ -160,7 +171,7 @@ def test_goal_skip_added_reads_the_real_base_through_git(tmp_path):
     judge = mod('work').goal_skip_added(rec)
     assert judge(FILE + '::test_b') is False
     (tmp_path / FILE).write_text(BASE.replace('def test_a', '@pytest.mark.skip(reason="platform")\ndef test_a'))
-    assert judge(FILE + '::test_a') is True and judge(FILE + '::test_b') is False
+    assert judge(FILE + '::test_a') is True and judge(FILE + '::test_b') is True   # a skip added anywhere in the file
 
 
 def test_loop_hands_the_judge_to_observe_in_red_and_in_verify(tmp_path, monkeypatch):
