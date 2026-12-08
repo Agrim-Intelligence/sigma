@@ -617,10 +617,21 @@ def test_fetch_label_history_skips_unparseable_events():
     assert [e[2] for e in hist[7]] == ["sdlc:parked"]
 
 
-def test_fetch_label_history_needs_a_resolvable_repo():
+def _git_init(path, origin=None):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    if origin:
+        subprocess.run(["git", "-C", str(path), "remote", "add", "origin", origin], check=True)
+
+
+def test_fetch_label_history_needs_a_resolvable_repo(tmp_path, monkeypatch):
     """With `discovery.github.repo` unset (the shipped default) the owner/name falls back to
-    `gh repo view`; when even that fails there is no repository to query and the oracle yields
-    nothing rather than raising."""
+    `gh repo view`, then (#2350) to a github.com `origin`; when neither answers there is no repository
+    to query and the oracle yields nothing rather than raising. The checkout is pinned to a repository
+    with NO `origin`, so the result does not depend on the machine the test runs on (CI checks out
+    a GitHub `origin`; a bare copy does not)."""
+    _git_init(tmp_path)
+    monkeypatch.chdir(tmp_path)
     rc = _mod("reconcile")
 
     def run(a):
@@ -629,6 +640,25 @@ def test_fetch_label_history_needs_a_resolvable_repo():
         return ""
     src = rc.sources.GitHubSource({"discovery": {"source": "github"}}, run=run)   # repo UNSET
     assert rc.fetch_label_history(src, [7]) == {}
+
+
+def test_fetch_label_history_reads_the_repository_from_a_github_origin(tmp_path, monkeypatch):
+    """The other half of the control above (#2350): the same unset repo and failing `gh repo view`, but the
+    checkout's `origin` is a GitHub repository, so the oracle queries that repository."""
+    _git_init(tmp_path, "https://github.com/Owner/Repo.git")
+    monkeypatch.chdir(tmp_path)
+    rc = _mod("reconcile")
+    docs = []
+
+    def run(a):
+        if a[:2] == ["repo", "view"]:
+            raise RuntimeError("not a git repository")
+        docs.append(" ".join(a))
+        return json.dumps({"data": {"repository": {}}})
+    src = rc.sources.GitHubSource({"discovery": {"source": "github"}}, run=run)
+    rc.fetch_label_history(src, [7])
+    assert docs and 'owner: "Owner", name: "Repo"' in docs[0], docs
+    assert src._owner_name() == ("Owner", "Repo")
 
 
 # --- #1391 step 5c: the AUTOMATIC tier ------------------------------------------------------------
