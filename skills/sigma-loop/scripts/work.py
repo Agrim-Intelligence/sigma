@@ -118,7 +118,10 @@ DEFAULTS = {"worktree_dir": ".sdlc/work", "branch_prefix": "sdlc/", "base": "",
             "checkpoint_prefix": "",
             # CI is optional: teams that run Jenkins (or any pipeline outside GitHub) after the
             # feature branch is built set this false. Default true = today's behaviour exactly.
-            "ci_required": True}
+            "ci_required": True,
+            # #2122: opt-in. True makes the post-PR review set a `sigma/review` commit status on the head it
+            # reviewed (REST), so a ruleset can require it. Only a real boolean `true` turns it on.
+            "review_status": False}
 
 #: THE ENFORCEMENT REGISTRY (#2740). Every gate this module implements, one entry each, read (never
 #: imported) by skills/sigma-doctor/scripts/enforcement_table.py to render docs/enforcement.md.
@@ -1329,6 +1332,38 @@ def _current_review_generation(sdlc_dir, goal, evidence):
                 and str(manifest.get("goal")) == str(goal)):
             return manifest_path, root / "review-results" / (generation + ".json")
     raise ValueError("review evidence does not belong to this goal's current review generation")
+
+
+REVIEW_STATUS_CONTEXT = "sigma/review"
+
+
+def review_status_enabled(config):
+    """#2122: True only for a real boolean `work.review_status: true`; anything else (a string, 1, absent) is off."""
+    return settings(config).get("review_status") is True
+
+
+def _set_review_status(sdlc_dir, config, goal, run, cwd, sha, state, why, repo=None):
+    """#2122: set `sigma/review` = `state` on exactly `sha` over REST. "" when the setting is off or the status
+    stands; otherwise the reason it was not set (never raises). The status is per commit, so a push leaves the new
+    head without it. The last status this goal set is kept in its work record, so a retry of the same state is a
+    no-op and `pending` never overwrites a verdict already on that head. Fail closed: no confirmed reply, no status."""
+    if not review_status_enabled(config):
+        return ""
+    rec = _record(sdlc_dir, goal) or {}
+    last = rec.get("review_status") if isinstance(rec.get("review_status"), dict) else {}
+    if last.get("sha") == sha and (state == "pending" or last.get("state") == state):
+        return ""
+    try:
+        gh_api.set_commit_status(_pr_api_run(run, cwd), sha, state, REVIEW_STATUS_CONTEXT, why, repo=repo)
+    except Exception as exc:                    # noqa: BLE001 - a failed post is reported, never success
+        return f"the `{REVIEW_STATUS_CONTEXT}` status was not set on {str(sha)[:12]} ({_first_line(exc)})"
+    if rec:
+        rec["review_status"] = {"sha": sha, "state": state}
+        try:
+            _save(sdlc_dir, goal, rec)
+        except OSError:
+            pass                                # the remote status stands; a retry re-posts it harmlessly
+    return ""
 
 
 def _independent_review_hold(sdlc_dir, goal, pr, head):
@@ -5484,6 +5519,18 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
             return _receipt_pending(number, status)
     rec["pr"] = number
     _save(sdlc_dir, goal, rec)
+    if review_status_enabled(config):
+        # #2122: the PR page says the review is outstanding. Never fatal: with no status the required check
+        # still reads "expected", which blocks the merge just the same.
+        try:
+            head = (run(path, ["git", "rev-parse", "HEAD"]) or "").strip().lower()
+        except Exception:                       # noqa: BLE001
+            head = ""
+        if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+            err = _set_review_status(sdlc_dir, config, goal, run, path, head, "pending",
+                                     "Sigma post-PR review pending", repo=slug)
+            if err:
+                print(f"work: pr: {err}", file=sys.stderr)
     return f"PR #{number}"
 
 
@@ -8206,7 +8253,7 @@ def _line_directive_text(body):
     return found, rest
 
 
-def _comment_directive(rec, run):
+def _comment_directive(rec, run, trace=None):
     """(directive, same_author) — the latest `sigma:` marker in the PR's PLAIN comments (None if
     none), and whether the comment that set it came from the PR's OWN author. GitHub structurally
     forbids approving or requesting-changes on your OWN pull request, so a loop that opens every PR
@@ -8245,6 +8292,7 @@ def _comment_directive(rec, run):
     pr_author = (data.get("author") or {}).get("login") or None   # "" (no REST user) is unknown, never a match
     directive = None
     same_author = None
+    acted = None                                # #2122: the last honoured marker, `unblock` included
     head = False                                # #2153: read lazily, only when an approve names a commit
     for comment in data.get("comments") or []:  # chronological; the last marker is the current state
         marker, rest = _line_directive_text(comment.get("body") or "")
@@ -8259,7 +8307,7 @@ def _comment_directive(rec, run):
                   "only OWNER, MEMBER or COLLABORATOR comments are honoured", file=sys.stderr)
             continue
         if marker == "block":
-            directive = "block"
+            directive = acted = "block"
             same_author = pr_author is not None and commenter == pr_author
         elif marker == "approve":
             named = _approve_commit(rest)
@@ -8274,13 +8322,16 @@ def _comment_directive(rec, run):
                           f"{commenter or 'an unknown commenter'}: it does not name the PR's current head commit",
                           file=sys.stderr)
                     if directive == "approve":
-                        directive, same_author = None, None
+                        directive, same_author, acted = None, None, None
                     continue
-            directive = "approve"
+            directive = acted = "approve"
             same_author = pr_author is not None and commenter == pr_author
         elif marker == "unblock":
             directive = None
             same_author = None
+            acted = "unblock"
+    if trace is not None:
+        trace["acted"] = acted
     return directive, same_author
 
 
@@ -9705,6 +9756,35 @@ def _quality_ratchet_refusal(sdlc_dir, config, goal, rec, vetted_head, actionlog
     return ""
 
 
+def _human_override_status(sdlc_dir, config, goal, rec, run):
+    """#2122: "" or a PARK reason. Under `work.review_status`, a trusted `sigma:approve` / `sigma:unblock` the gate
+    is about to act on must also put `sigma/review` = success on the PR's CURRENT head, or a ruleset that requires
+    it would refuse the very merge the human cleared. It runs BEFORE `gate()` reads the PR, because a required
+    status that is still missing is exactly what makes GitHub report the merge BLOCKED. It posts only when every
+    other review gate would let the merge on: the org-verified review gate passes and `_independent_review_hold`
+    (#2049, same head) holds nothing, so a review that blocked, or is still running, keeps its failure/pending.
+    Costs nothing (no read) when the setting is off; with it on and no human directive, one comment read."""
+    if not review_status_enabled(config):
+        return ""
+    mode, refusal = effective_review_mode(sdlc_dir, config)
+    if refusal or mode == REVIEW_OFF:
+        return ""
+    trace = {}
+    try:
+        _comment_directive(rec, run, trace)
+    except ValueError:
+        return ""                                # unreadable comments: the review gate parks on it, nothing set
+    if trace.get("acted") not in ("approve", "unblock"):
+        return ""
+    ok, _why = review_gate(sdlc_dir, config, goal, run=run, mode=mode)
+    head = _pr_head_sha(rec, run) if ok else None
+    if not ok or head is None or _independent_review_hold(sdlc_dir, goal, rec["pr"], head):
+        return ""
+    err = _set_review_status(sdlc_dir, config, goal, run, rec["worktree"], head, "success",
+                             f"Sigma: trusted human {trace['acted']} acted on")
+    return f"PR #{rec['pr']} was cleared by a trusted human `sigma:{trace['acted']}`, but {err}; merge again to retry" if err else ""
+
+
 def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
     """Three questions in the order that matters: may we merge, should we, and is anything actually
     enforcing the answer.
@@ -9787,6 +9867,9 @@ def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
     if phase_refused:
         return "PARK: " + phase_refused
 
+    status_stop = _human_override_status(sdlc_dir, config, goal, rec, run)
+    if status_stop:
+        return "PARK: " + status_stop
     ok, verdict, final_data = gate(sdlc_dir, config, goal, run=run, sleep=sleep)
     if verdict == BEHIND:                            # the ONE case a rebase is the right answer
         # #406: a rebase force-pushes a new head whose CI has not attached yet, so a SINGLE re-check
@@ -10252,6 +10335,18 @@ def post_review(sdlc_dir, config, goal, run=None, verdict="", reason="", evidenc
         refusal = _invocation_refusal(sdlc_dir, goal, expected_pr, expected_head, brief_hash, evidence)
         if refusal:
             return refusal
+    def _with_status(message):
+        # #2122: the verdict on the exact head reviewed (`expected_head`, equal to the PR head just read). The
+        # same head semantics as `_independent_review_hold`: success only for approve/unblock of that head.
+        err = _set_review_status(sdlc_dir, config, goal, run, rec["worktree"], expected_head,
+                                 "success" if v in ("approve", "unblock") else "failure",
+                                 "Sigma post-PR review: " + ("approved" if v != "block" else "changes requested"))
+        if not err:
+            return message
+        if message.startswith("PARK:"):
+            return f"{message}; {err}"
+        return f"PARK: {message} but {err}; re-run `work.py post-review` with the same evidence to retry it"
+
     try:
         evidence_id = hashlib.sha256(pathlib.Path(evidence).read_bytes()).hexdigest()[:32]
         if evidence_id != ev_sha[:32]:
@@ -10265,7 +10360,7 @@ def post_review(sdlc_dir, config, goal, run=None, verdict="", reason="", evidenc
             return blocked
         request, request_path, created = _review_post_request(sdlc_dir, goal, rec["pr"], v, body, evidence)
         if request.get("state") == "remote-confirmed" and request.get("effects_repaired") is True:
-            return f"posted sigma:{v} on PR #{rec['pr']}"
+            return _with_status(f"posted sigma:{v} on PR #{rec['pr']}")
         if request.get("state") == "abandoned":
             return "PARK: this evidence was abandoned by a human check (work.py abandon-review-post), so it will not post; publish a fresh generation"
         if not created:
@@ -10280,7 +10375,7 @@ def post_review(sdlc_dir, config, goal, run=None, verdict="", reason="", evidenc
             bound = json.loads(pathlib.Path(evidence).read_text(encoding="utf-8"))
             _repair_review_post_effects(sdlc_dir, config, goal, rec, request, request_path, bound,
                                         reason or None)
-            return f"posted sigma:{v} on PR #{rec['pr']}"
+            return _with_status(f"posted sigma:{v} on PR #{rec['pr']}")
     except Exception as exc:  # noqa: BLE001 - leave any incomplete local repair retryable
         return "PARK: review post reconciliation failed (%s)" % exc
     try:
@@ -10313,9 +10408,9 @@ def post_review(sdlc_dir, config, goal, run=None, verdict="", reason="", evidenc
     # actionlog's `gate` kind has no `cycle` field (INTERNAL_FIELDS["gate"] is gate/verdict/why
     # only) — the cycle count already lives in state/work/<goal>.json for as long as it matters.
     if over_cap:
-        return (f"PARK: post-PR review did not converge after {cycles} cycles on PR "
-                f"#{rec['pr']} — a human is needed")
-    return f"posted sigma:{v} on PR #{rec['pr']}"
+        return _with_status(f"PARK: post-PR review did not converge after {cycles} cycles on PR "
+                            f"#{rec['pr']} — a human is needed")
+    return _with_status(f"posted sigma:{v} on PR #{rec['pr']}")
 
 
 def _open_pr_refusal(sdlc_dir, rec, pr, run):
