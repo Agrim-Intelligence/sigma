@@ -126,7 +126,8 @@ def pytest_runtest_logfinish(nodeid, location):
     (#2046), now that every fixture (a `monkeypatch` of `os` among them) has been undone."""
     _dep_recorder.set_current(None)
     for path in _PENDING_REMOVAL.pop(nodeid, ()):
-        _tmp_retention.force_rmtree(path)
+        if _tmp_retention.force_rmtree(path):
+            _tmp_retention.remove_siblings(path)    # its numbered name is free again (#2418)
 
 
 def pytest_itemcollected(item):
