@@ -1224,7 +1224,7 @@ def test_daemon_relaunch_end_to_end_passes_scope(tmp_path):
     fake.write_text(
         "#!/usr/bin/env bash\n"
         f'echo "$@" >> {out}\n'
-        f'if [ "$(wc -l < {out})" = 1 ]; then\n'
+        f'if [ "$(wc -l < {out} | tr -d \' \')" = 1 ]; then\n'
         f'  {sys.executable} -I -c "import json,os,sys;json.dump({{\'run_id\':os.environ[\'SIGMA_RUN_ID\'],'
         f'\'scope\':{{\'feature\':\'a b\'}}}},open(\'{base}/state/run-scope.json\',\'w\'))"\n'
         "  echo HANDOFF; exit 0\nfi\necho DONE\n")
