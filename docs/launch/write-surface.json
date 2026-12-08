@@ -4809,6 +4809,14 @@
       "risk": "high"
     },
     {
+      "path": "skills/sigma-loop/scripts/work.py",
+      "function": "_set_review_status",
+      "rule": "gh-api-write",
+      "count": 1,
+      "gate": "work.enabled; work.review_status is exactly true (default off); one non-idempotent REST POST statuses/<sha> via gh_api.set_commit_status, context sigma/review, on the vetted head only; no retry, no fallback; a failure is reported and never counted as set; a retry of the recorded state is a no-op (#2122)",
+      "risk": "medium"
+    },
+    {
       "path": "tools/test_deps.py",
       "function": "merge",
       "rule": "fs-remove",

@@ -1419,7 +1419,7 @@
   {
    "compatible": true,
    "pattern": ".sdlc/state/work",
-   "reason": "Directory creation only; the files inside carry their own entries. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets. Vetted #2267: work.py::checkpoint writes the goal's work record only through the already vetted work.py::_save (one checkpoint key added to the same record).",
+   "reason": "Directory creation only; the files inside carry their own entries. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets. Vetted #2267: work.py::checkpoint writes the goal's work record only through the already vetted work.py::_save (one checkpoint key added to the same record). Vetted #2122: work.py::_set_review_status writes nothing itself except the same goal work record, through the already vetted work.py::_save (one review_status key: the sha and state of the last commit status set); work.py::_with_status (nested in post_review) only calls it and writes no file.",
    "verdict": "directory",
    "vetted_writers": [
     "skills/sigma-loop/scripts/work.py::_hard_plan_gate_refusal",
@@ -1437,14 +1437,16 @@
     "skills/sigma-loop/scripts/work.py::stamp_merge_check",
     "skills/sigma-loop/scripts/work.py::start",
     "skills/sigma-loop/scripts/loop.py::_record_awaiting_merge",
-    "skills/sigma-loop/scripts/work.py::checkpoint"
+    "skills/sigma-loop/scripts/work.py::checkpoint",
+    "skills/sigma-loop/scripts/work.py::_set_review_status",
+    "skills/sigma-loop/scripts/work.py::_with_status"
    ]
   },
   {
    "compatible": false,
    "issue": "#515",
    "pattern": ".sdlc/state/work/*.json",
-   "reason": "No sample reached this path and the writers differ; compatibility is unverified. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets. Vetted #2267: work.py::checkpoint writes the goal's work record only through the already vetted work.py::_save (one checkpoint key added to the same record).",
+   "reason": "No sample reached this path and the writers differ; compatibility is unverified. Vetted #2267: loop.py::_record_awaiting_merge writes nothing itself; it calls the already vetted work.mark_awaiting_merge, state.advance_cursor, ledger.safe_append, actionlog.safe_append and the agent/phase/session markers, the same per-goal bookkeeping a terminal outcome in loop.py::main gets. Vetted #2267: work.py::checkpoint writes the goal's work record only through the already vetted work.py::_save (one checkpoint key added to the same record). Vetted #2122: work.py::_set_review_status writes nothing itself except the same goal work record, through the already vetted work.py::_save (one review_status key: the sha and state of the last commit status set); work.py::_with_status (nested in post_review) only calls it and writes no file.",
    "verdict": "unsampled",
    "vetted_writers": [
     "skills/sigma-loop/scripts/work.py::_hard_plan_gate_refusal",
@@ -1462,7 +1464,9 @@
     "skills/sigma-loop/scripts/work.py::stamp_merge_check",
     "skills/sigma-loop/scripts/work.py::start",
     "skills/sigma-loop/scripts/loop.py::_record_awaiting_merge",
-    "skills/sigma-loop/scripts/work.py::checkpoint"
+    "skills/sigma-loop/scripts/work.py::checkpoint",
+    "skills/sigma-loop/scripts/work.py::_set_review_status",
+    "skills/sigma-loop/scripts/work.py::_with_status"
    ]
   }
  ]
