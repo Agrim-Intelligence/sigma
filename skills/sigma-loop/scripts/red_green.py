@@ -760,7 +760,9 @@ def skip_added_judge(read_base, read_cur):
     False only when the node's skip signature (`_skip_signature`: the whole module but for the bodies of other tests
     that never mention `skip`) is identical on the base and now, and so is every `conftest.py` on the way up
     from the file (both absent counts as identical). A moved, reworded or newly applied skip, a rewritten test body,
-    a runner node or other non-`.py` id, an unreadable or unparsable file, or any error is True. Never raises."""
+    a runner node or other non-`.py` id, an unreadable or unparsable file, or any error is True. Never raises.
+    NOT seen (deliberate evasion only): a skip in an imported helper or a base class in another file, a changed
+    `pytest.ini`, a skip gate whose flag another `test*` body flips, and an obfuscated skip in a `test*` helper."""
     def text(reader, path):
         try:
             got = reader(path)
