@@ -96,6 +96,15 @@ def test_two_concurrent_runs_keep_their_own_directories(scratch):
     assert _bases(scratch) == []               # and each removed only its own
 
 
+def test_a_passed_test_with_os_functions_patched_neither_errors_nor_keeps_its_dir(scratch):
+    """The removal runs after the test's fixtures are undone: `os.open`/`os.unlink` patched (as the suite's
+    own tests do) must not break `shutil.rmtree` (it passes `dir_fd=` to `os.open`) at teardown."""
+    r = _run(scratch, "-k", "os_patched", PROBE_PATCHED_OS="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    (path,) = _recorded(scratch)
+    assert not path.exists() and _bases(scratch) == []
+
+
 def test_keep_env_keeps_every_directory(scratch):
     r = _run(scratch, **{tr.KEEP_ENV: "1"})
     assert r.returncode == 0, r.stdout + r.stderr
