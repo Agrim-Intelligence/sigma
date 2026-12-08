@@ -741,15 +741,24 @@ PLATFORM_SKIP = re.compile(
 
 def _skip_signature(text, node):
     """What could make `node` skip, as comparable text: the whole module's AST (comments and layout drop out) with
-    only the bodies of OTHER `test*` functions that never mention `skip` emptied. So the node's own source, every
+    only the bodies of OTHER `test*` functions that never mention `skip` emptied -- except (#2413) one the node calls by
+    name and one that declares `global`, whose bodies stay. So the node's own source, every
     fixture, `setup_*`/`teardown_*`, decorator, class, import and module-level statement stays in the comparison, and
     so does the body of any test that mentions `skip`. Raises on text that does not parse."""
     import ast
     tree = ast.parse(text)
     lines = text.splitlines()
     name = node.partition('::')[2].partition('[')[0].rpartition('::')[2]
-    for n in ast.walk(tree):
-        if (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith('test') and n.name != name
+    funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    called = set()                                              # names the judged node calls (#2413): kept, not emptied
+    for f in funcs:
+        if f.name == name:
+            for c in ast.walk(f):
+                if isinstance(c, ast.Call):
+                    called.add(c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, 'attr', None))
+    for n in funcs:
+        if (n.name.startswith('test') and n.name != name and n.name not in called
+                and not any(isinstance(g, ast.Global) for g in ast.walk(n))      # #2413: it writes a module global
                 and 'skip' not in '\n'.join(lines[n.lineno - 1:n.end_lineno]).lower()):
             n.body = []
     return ast.dump(tree)
@@ -760,7 +769,12 @@ def skip_added_judge(read_base, read_cur):
     False only when the node's skip signature (`_skip_signature`: the whole module but for the bodies of other tests
     that never mention `skip`) is identical on the base and now, and so is every `conftest.py` on the way up
     from the file (both absent counts as identical). A moved, reworded or newly applied skip, a rewritten test body,
-    a runner node or other non-`.py` id, an unreadable or unparsable file, or any error is True. Never raises."""
+    a runner node or other non-`.py` id, an unreadable or unparsable file, or any error is True. Never raises.
+
+    NOT SEEN (documented, #2413; same family as an imported helper, a base class in another file and `pytest.ini`):
+    a `test*` function that never mentions `skip`, is not called by the node by name, and declares no `global` but
+    still changes state a skip gate reads (e.g. `sys.modules[__name__].FLAG = ...`, or a call made through an alias,
+    a callback or a fixture), and an obfuscated skip (`getattr(pytest, 'sk'+'ip')`) in such a function."""
     def text(reader, path):
         try:
             got = reader(path)

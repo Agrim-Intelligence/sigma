@@ -138,6 +138,31 @@ def test_skip_added_judge_sees_fixtures_setup_and_odd_ids():
     assert judged(other, 'test_b') is True             # a skip in another test's body is a skip the goal added
 
 
+GATED = ('import pytest\n\nFLAG = False\n\ndef test_a():\n    assert True\n\n'
+         'def test_b():\n    if FLAG:\n        pytest.skip("not supported on this platform")\n')
+
+
+def test_2413_a_test_that_writes_a_module_global_is_not_emptied():
+    # state coupling: test_a flips FLAG, which the gate in test_b reads; test_a never says `skip`
+    base = GATED.replace('def test_a():\n    assert True', 'def test_a():\n    global FLAG\n    assert True')
+    cur = base.replace('global FLAG\n    assert True', 'global FLAG\n    FLAG = True')
+    assert judged(cur, 'test_b', base=base) is True
+    assert judged(base, 'test_b', base=base) is False
+
+
+def test_2413_a_test_the_node_calls_is_not_emptied():
+    base = GATED.replace('def test_b():', 'def test_b():\n    test_a()')
+    cur = base.replace('def test_a():\n    assert True',
+                       "def test_a():\n    getattr(pytest, 'sk'+'ip')('not supported on this platform')")
+    assert judged(cur, 'test_b', base=base) is True
+    assert judged(base, 'test_b', base=base) is False
+
+
+def test_2413_an_ordinary_edit_to_an_unrelated_test_stays_neutral():
+    cur = GATED.replace('def test_a():\n    assert True', 'def test_a():\n    assert 1 == 1')
+    assert judged(cur, 'test_b', base=GATED) is False
+
+
 def test_skip_added_judge_sees_conftest_and_closes_on_unreadable():
     rg = mod('red_green')
     assert judged(BASE, 'test_b', files={('c', 'tests/conftest.py'): 'import pytest\n'}) is True
