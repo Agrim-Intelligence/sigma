@@ -1359,7 +1359,7 @@ def _review_status_rows(base, cfg, run, which):
             rules = (set(), 0, False, "")
         checks, _reviews, ok, _why = rules
         if not ok:
-            return [{"name": "review status rulesets: could not check", "ok": True,
+            return [{"name": "review_status against rulesets: not verified", "ok": True,
                      "fix": "the base branch or its rulesets could not be read over REST; if a ruleset requires "
                             "`sigma/review`, set work.review_status to true"}]
         if "sigma/review" in checks:

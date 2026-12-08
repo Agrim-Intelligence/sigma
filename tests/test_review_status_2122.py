@@ -328,7 +328,7 @@ def _requires(context):
 
 
 def _status_rows(rows):
-    return [r for r in rows if "sigma/review" in r["name"] or "review status" in r["name"]]
+    return [r for r in rows if "sigma/review" in r["name"] or "review_status" in r["name"]]
 
 
 def test_doctor_warns_when_a_ruleset_requires_the_status_and_the_setting_is_off(tmp_path):
@@ -345,7 +345,7 @@ def test_doctor_is_silent_when_the_setting_is_on_or_nothing_requires_it(tmp_path
 
 def test_doctor_says_so_when_the_rules_cannot_be_read(tmp_path):
     hit = _status_rows(_doctor_rows(tmp_path, None, RuntimeError("HTTP 403")))
-    assert len(hit) == 1 and hit[0]["ok"] is True and "could not check" in hit[0]["name"], hit
+    assert len(hit) == 1 and hit[0]["ok"] is True and "not verified" in hit[0]["name"], hit
 
 
 def test_doctor_reads_nothing_for_this_row_when_the_setting_is_on(tmp_path):
