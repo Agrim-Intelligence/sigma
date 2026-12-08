@@ -1202,6 +1202,27 @@ def add_sub_issue(run, parent, child, repo=None):
                 "-F", "sub_issue_id=%d" % cid])
 
 
+_STATUS_STATES = ("pending", "success", "failure", "error")
+_STATUS_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+
+
+def set_commit_status(run, sha, state, context, description="", repo=None):
+    """POST /statuses/{sha} (REST, GraphQL-free; #2122) -> the reply dict. Sets `state` for `context` on THAT commit
+    only, so a later push leaves the new head without it. Idempotent: the same call twice leaves one state.
+    Fails CLOSED: a reply that is not an object echoing the requested `state` raises, so a caller never reads an
+    unconfirmed status as set. `description` is cut to GitHub's 140 characters."""
+    if not isinstance(sha, str) or not _STATUS_SHA_RE.match(sha):
+        raise GhApiError("gh_api: a commit status needs a full lowercase hex sha", kind="invalid")
+    if state not in _STATUS_STATES or not isinstance(context, str) or not context:
+        raise GhApiError("gh_api: a commit status needs a state in %s and a context" % (_STATUS_STATES,),
+                         kind="invalid")
+    got = _json(run, ["api", _endpoint(repo, "statuses/%s" % sha), "--method", "POST", "-f", "state=%s" % state,
+                      "-f", "context=%s" % context, "-f", "description=%s" % str(description)[:140]])
+    if not isinstance(got, dict) or got.get("state") != state:
+        raise GhApiError("gh_api: the commit status reply did not confirm state %s" % state)
+    return got
+
+
 def create_pr(run, title, body, head, base, repo=None):
     return _json(run, ["api", _endpoint(repo, "pulls"), "--method", "POST", "-f", "title=%s" % title,
                        "-f", "body=%s" % body, "-f", "head=%s" % head, "-f", "base=%s" % base])
