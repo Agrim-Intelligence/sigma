@@ -49,6 +49,7 @@ def test_the_ceiling_only_lowers(machine):
 
 
 def test_the_old_formula_would_fail_the_targets(machine):
-    """Control: the pre-#2359 arithmetic (quarter of memory at 2000 MB) gives 1 and 3 on two of the machines."""
+    """Arithmetic note only (never calls the conftest, cannot go red itself): the pre-#2359 formula gives 1 and 3 on two
+    of the machines; the parametrized cases above are the controls."""
     old = lambda cpus, ram: max(1, min(cpus, ram // 4 // 2000))
     assert old(4, 15600) == 1 != 3 and old(14, 24576) == 3 != 4
