@@ -153,22 +153,33 @@ def record_group(root, sdlc_name, unit, goal, files):
     return path
 
 
+def _inside(root, name):
+    """True when `name` is an existing file that resolves inside `root` (no `..` or symlink escape)."""
+    try:
+        target = (pathlib.Path(root) / name).resolve()
+        return target.is_file() and target.is_relative_to(pathlib.Path(root).resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def _always(root, sdlc_name, taken):
     """-> (files from `<sdlc>/affected/always.txt` not already in `taken`, number listed but missing on disk).
     One path per line; blank lines and `#` comments are ignored. A missing file is counted, never a fallback."""
     path = pathlib.Path(root) / sdlc_name / "affected" / "always.txt"
     if not path.is_file():
         return set(), 0
-    found, omitted = set(), 0
+    found, gone = set(), set()
     for line in path.read_text(encoding="utf-8").splitlines():
         name = line.split("#", 1)[0].strip()
-        if not name or name in taken or name in found:
+        if not name or name in taken:
             continue
-        if name.startswith(("/", "..")) or not (pathlib.Path(root) / name).is_file():
-            omitted += 1
+        if name in found or name in gone:
+            continue
+        if not _inside(root, name):
+            gone.add(name)
         else:
             found.add(pathlib.PurePosixPath(name).as_posix())
-    return found, omitted
+    return found, len(gone)
 
 
 def _map_files(plan, root, missing_ok=False):

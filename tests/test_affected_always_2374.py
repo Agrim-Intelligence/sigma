@@ -82,3 +82,12 @@ def test_describe_says_how_many_came_from_it(tree):
 def test_a_full_suite_result_carries_the_key(tree):
     got = at.select(CONFIG, PLAN, str(tree), ".sdlc", "main", [], "git-local")
     assert got["full"] is True and got["always"] == 0
+
+
+def test_a_dotdot_or_symlink_escape_and_a_repeated_missing_path_count_once(tree):
+    outside = tree.parent / "outside_2374.py"
+    outside.write_text("def test_x():\n    pass\n")
+    (tree / "tests" / "link.py").symlink_to(outside)
+    always(tree, "tests/../../outside_2374.py\ntests/link.py\ntests/test_gone.py\ntests/test_gone.py\n")
+    got = pick(tree)
+    assert got["files"] == ["tests/test_a.py"] and got["omitted"] == 3
