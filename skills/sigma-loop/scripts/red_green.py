@@ -732,13 +732,59 @@ def _run_runners(root, nodes, runners, timeout, exec_runner):
     return results
 
 
-def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, exec_runner=None, python='python3'):
+#: #1764: a skip reason that names the machine, not the test: a platform, or a tool/module the host lacks.
+PLATFORM_SKIP = re.compile(
+    r'(platform|linux|darwin|macos|mac os|windows|win32|posix|\bwsl\b|not supported on|only (?:on|runs on|for)|'
+    r'not installed|not found|no module named|could not import|importorskip|missing (?:cli|binary|tool|command|executable)|'
+    r'requires? (?:the )?[\w.+-]+ (?:cli|binary|tool|command|executable)|\bcli\b.*(?:unavailable|missing))', re.I)
+
+
+def skip_added_judge(read_base, read_cur):
+    """#1764: a judge `node -> bool`: True when the goal may have ADDED a skip to the node's file. FAIL CLOSED: True
+    unless both texts are readable and the current file mentions `skip` no more often than the base did, so a goal
+    that adds `pytest.skip`, `skipif` or `pytestmark = ...skip...` can never turn its own skip into a neutral one.
+    A runner node or other non-`.py` id, an unreadable file or any error is True. The judge never raises."""
+    def judge(node):
+        try:
+            node = str(node)
+            file = node.partition('::')[0]
+            if not file.endswith('.py'):                        # a runner node or any non-pytest id
+                return True
+            base, cur = read_base(file), read_cur(file)
+            if not isinstance(base, str) or not isinstance(cur, str):
+                return True
+            return cur.lower().count('skip') > base.lower().count('skip')
+        except Exception:                                      # noqa: BLE001 - never a pass by accident
+            return True
+    return judge
+
+
+def _platform_skips(stdout, hashes):
+    """{node: reason} for the planned nodes pytest's `-v` result lines report SKIPPED with a platform/tool reason."""
+    out = {}
+    for line in stdout.splitlines():
+        node, sep, rest = line.partition(' SKIPPED')
+        node = node.strip()
+        if sep and node in hashes:
+            reason = rest.strip()
+            if reason.startswith('(') and ')' in reason:
+                out[node] = reason[1:reason.rindex(')')]
+    return {n: r for n, r in out.items() if PLATFORM_SKIP.search(r)}
+
+
+def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, exec_runner=None, python='python3',
+            skip_added=None):
     """Return green proof or an explicit absence; write only attributed, stable assertion reds.
 
     #2084: `runners` ({name: {command, red_pattern}}) lets the plan name runner bullets. Pytest nodes run exactly as
     before through `run`; runner commands go through the separate `exec_runner(command, cwd, seconds) -> (status,
     exit, output)` seam under ONE deadline (`timeout` seconds in all), inside the SAME started/completed pair and
-    file-hash snapshot bracket. Callers grant `runners` only under the git-local trust."""
+    file-hash snapshot bracket. Callers grant `runners` only under the git-local trust.
+
+    #1764: the result names the `interpreter` that ran the tests. A pytest node SKIPPED for a platform or missing-tool
+    reason is NEUTRAL (listed in `neutral_nodes`, neither pass nor fail) when `skip_added(node)` is False -- the goal
+    did not add the skip. No judge, or a True one, keeps the old rule: a skip is not passing. If no planned test
+    passed, nothing ran, so nothing is neutral."""
     run = run or _run
     try:
         plan_hash = digest(plan) if plan else None
@@ -752,14 +798,14 @@ def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, ex
         runner_nodes = [n for n in nodes if parse_runner(n)]
         pytest_nodes = [n for n in nodes if n not in runner_nodes]
         started = time.time()
-        proc = run(root, [python, '-m', 'pytest', '-q', '-rA', '--tb=short', '--color=no',
+        proc = run(root, [python, '-m', 'pytest', '-v', '-rA', '--tb=short', '--color=no',
                           '--rootdir=' + str(root), *pytest_nodes]) if pytest_nodes else None
         ran = _run_runners(root, runner_nodes, runners, timeout, exec_runner) if runner_nodes else {}
         completed = time.time()
         if hashes != _hashes(root, nodes) or plan_hash != digest(plan):
             raise ValueError('test or plan changed during observation')
         passed, assertion = set(), set()
-        missing = []
+        missing, neutral = [], {}
         if proc is not None:
             # Captured test output can itself contain FAILED/PASSED diagnostics. Only pytest's
             # final summary is authoritative; absent summaries earn no proof.
@@ -790,7 +836,10 @@ def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, ex
                              w.source_hash(w.test_source(node, root=root)),
                              detail='planned pytest assertion', provenance=PROVENANCE,
                              file_hash=hashes[node], observed_at=completed)
-            missing = sorted(set(pytest_nodes) - passed - accounted)
+            if skip_added is not None and (passed or accounted):
+                neutral = {n: r for n, r in _platform_skips(proc.stdout, hashes).items()
+                           if n in pytest_nodes and not skip_added(n)}
+            missing = sorted(set(pytest_nodes) - passed - accounted - set(neutral))
         exits = [proc.returncode] if proc is not None and proc.returncode else []
         errors = []
         if missing:
@@ -822,6 +871,10 @@ def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, ex
                   'passed': (proc is None or (proc.returncode == 0 and not missing)) and not bad,
                   'exit': exits[0] if exits else 0,
                   'error': '; '.join(errors)}
+        result['interpreter'] = python
+        if neutral:
+            result['neutral_nodes'] = sorted(neutral)
+            result['neutral_reasons'] = {n: neutral[n] for n in sorted(neutral)}
         if runner_nodes:
             result['runners'] = ran
         return result

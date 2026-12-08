@@ -7075,7 +7075,7 @@ def red_goal(sdlc_dir, goal):
         print("loop.py red: " + str(exc), file=sys.stderr)
         return 2
     seen = rg.observe(sdlc_dir, stem, root, plan, runners=granted, timeout=_verify_timeout_seconds(config),
-                      python=python)
+                      python=python, skip_added=work.goal_skip_added(work._record(sdlc_dir, stem)))
     if "provenance" not in seen:
         print("loop.py red: " + str(seen.get("error") or "planned tests could not be observed"),
               file=sys.stderr)
@@ -7092,7 +7092,7 @@ def red_goal(sdlc_dir, goal):
     scope = seen.get("selectors") or []
     required = rg.required_red(nodes, new_files, judge, pinned)[0]
     print("loop.py red: " + rg.classification_line(nodes, new_files, judge, pinned, scope), file=sys.stderr)
-    broken = [n for n in nodes if rg._selected(n, list(pinned)) and n not in (seen.get("passed_nodes") or [])]
+    broken = [n for n in nodes if rg._selected(n, list(pinned)) and n not in (seen.get("passed_nodes") or []) + (seen.get("neutral_nodes") or [])]
     if broken:                                            # a pin claims green on the base; one that is not is not a pin
         print("loop.py red: a pinned test did not pass, so it is not a regression pin (drop `pin:` and let it go "
               "red first, or fix the test): " + ", ".join(rg.shorten(broken, scope)), file=sys.stderr)
@@ -7270,7 +7270,8 @@ def _verify_goal_body(sdlc_dir, goal, guard):
             raise ValueError(_python_error)
         test_first = _load("red_green").observe(
             sdlc_dir, goal, root, work.verification_plan(sdlc_dir, goal, root), runners=granted,
-            timeout=_verify_timeout_seconds(config), python=_python)
+            timeout=_verify_timeout_seconds(config), python=_python,
+            skip_added=work.goal_skip_added(_wrec or None))
     except (OSError, ValueError) as exc:     # #2079: an unusable interpreter lands here: no provenance, no green
         test_first = {"passed": False, "error": str(exc)}
         print("loop.py verify: planned tests not observed: " + str(exc), file=sys.stderr)
