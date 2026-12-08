@@ -532,20 +532,21 @@ def required_red(items, new_files, judge=None, pins=()):
 
 
 def shorten(nodes, scope):
-    """#2349: the plan selectors that cover `nodes`, for a message: `tests/t.py::test_x (3 cases)` instead of three
-    collected parametrize ids. A node no selector covers keeps its own id."""
+    """#2349: collapse the parametrize cases of ONE test for a message: `tests/t.py::test_x (3 cases)` instead of three
+    collected ids carrying their full text. Only the `[...]` suffix is dropped, never a distinct test: a plan selector
+    that names a whole file or class still has each of its tests named, so a refusal says WHICH node is unrecorded.
+    A node no plan selector covers keeps its own id."""
     out, seen = [], {}
     for node in nodes:
-        cover = next((s for s in scope if _selected(node, [s])), None)
-        if cover is None:
+        if not any(_selected(node, [s]) for s in scope) or '[' not in node:
             out.append(node)
-        elif cover not in seen:
-            seen[cover] = []
-            out.append(cover)
-        if cover is not None:
-            seen[cover].append(node)
-    return [o if o not in seen or seen[o] == [o] else '%s (%d case%s)' % (o, len(seen[o]), '' if len(seen[o]) == 1 else 's')
-            for o in out]
+            continue
+        base = node.split('[', 1)[0]
+        if base not in seen:
+            seen[base] = 0
+            out.append(base)
+        seen[base] += 1
+    return [o if o not in seen else '%s (%d case%s)' % (o, seen[o], '' if seen[o] == 1 else 's') for o in out]
 
 
 def classification_line(items, new_files, judge=None, pins=None, scope=None):
