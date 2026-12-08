@@ -128,7 +128,7 @@ def test_skip_added_judge_sees_a_class_decorator():
 
 
 def test_skip_added_judge_sees_fixtures_setup_and_odd_ids():
-    fixture = BASE + '\n@pytest.fixture(autouse=True)\ndef _gate():\n    pytest.skip("linux only")\n'
+    fixture = BASE + '\n@' 'pytest.fixture(autouse=True)\ndef _gate():\n    pytest.skip("linux only")\n'
     assert judged(fixture, 'test_b') is True
     base = 'import pytest\n\nclass TestK:\n    def test_a(self):\n        assert True\n'
     setup = base.replace('    def test_a', '    def setup_method(self):\n        pytest.skip("linux only")\n\n    def test_a')
