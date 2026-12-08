@@ -229,6 +229,7 @@ def selectors(plan, runners=None):
     if plan is None:
         raise ValueError('plan has no ## Tests section')
     active, found, result, pinned = False, False, [], []
+    plain = []
     for line in pathlib.Path(plan).read_text().splitlines():
         if line.strip() == '## Tests':
             if found:
@@ -245,6 +246,8 @@ def selectors(plan, runners=None):
         selector = match[1]
         if match[2]:
             pinned.append(selector)
+        else:
+            plain.append(selector)
         runner = parse_runner(selector)
         if runner:
             spec = (runners or {}).get(runner.runner)
@@ -270,6 +273,9 @@ def selectors(plan, runners=None):
     if not result or len(result) > MAX_SELECTORS:
         message = '## Tests requires 1–25 pytest selectors; use --no-tests, or the line `none: <reason>` for a docs-only change'
         raise _rejected(message, 'no-selectors' if not result else None)
+    for twice in pinned:                                 # #2376: the pin used to win silently
+        if twice in plain:
+            raise _rejected('`%s` is listed plain and as a pin: keep one (a pin owes no red, a plain bullet does)' % twice, 'plain-and-pin')
     for pin in pinned:                                   # a pin must not exempt a bullet that is not itself a pin
         if any(s != pin and s not in pinned and _selected(s, [pin]) for s in result):
             raise _rejected('a pin covers another ## Tests bullet that is not a pin (`%s`): pin the exact test, so '
@@ -833,7 +839,7 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
     or pattern after a red voids both."""
     restore_reason = ''
     try:
-        restore_reason = _sibling('evidence_store').restore(sdlc_dir, goal)[1]   # #2294: journal from the goal branch
+        restore_reason = _sibling('evidence_store').restore_noted(sdlc_dir, goal)[1]   # #2294: journal from the goal branch
     except Exception as exc:                                   # noqa: BLE001 - nothing restored -> judged as before
         restore_reason = str(exc)
     try:
