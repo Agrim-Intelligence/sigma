@@ -1698,6 +1698,39 @@ def goal_file_verify_command(goal):
     return command
 
 
+def verify_scope_goal(config):
+    """#2047: True only when `verify.scope` is exactly `"goal"`: a goal's own `verify_command` then REPLACES the repository
+    `verify.command` for that goal's verify. Absent, null or `"repo"` is the default (both run, repository first).
+    Anything else raises ValueError, never a default: a typo must not silently narrow (or widen) what verify proves."""
+    value = ((config or {}).get("verify") or {}).get("scope")
+    if value is None or value == "repo":
+        return False
+    if value == "goal":
+        return True
+    raise ValueError("verify.scope must be \"repo\" (default) or \"goal\", not %r" % (value,))
+
+
+def _goal_verify_command(goal, sdlc_dir):
+    """The goal's own proving command: the acceptance record's, else the local goal file's; None when it declares none."""
+    cmd = goal_file_verify_command(goal)
+    if sdlc_dir is not None:
+        try:
+            acceptance = acceptance_module().read(sdlc_dir, goal)
+        except FileNotFoundError:
+            acceptance = None
+        if acceptance is not None:
+            return acceptance["verify_command"] or cmd or None
+    return cmd or None
+
+
+def verify_narrowed(goal, config, sdlc_dir=None):
+    """#2047: True when this goal's verify runs its own command INSTEAD of the repository's (`verify.scope: goal` and
+    the goal declares a command). `loop.py verify` stamps such evidence `scope: "goal"`, which `done_refusal` treats
+    as it treats an affected-only green."""
+    return bool(verify_scope_goal(config) and _goal_verify_command(goal, sdlc_dir)
+                and repository_verify_commands(config))
+
+
 def declared_verify_commands(goal, config, sdlc_dir=None):
     """The ordered proving commands `loop.py verify` runs, each in its own shell: goal frontmatter
     `verify_command` (local mode, goal given as a `.md` path), else config `verify.command`.
@@ -1707,6 +1740,10 @@ def declared_verify_commands(goal, config, sdlc_dir=None):
     disagree about whether there is anything to run (#228, #312)."""
     cmd = goal_file_verify_command(goal)
     repo_cmd = (repository_verify_commands(config) or [None])[0]
+    if verify_scope_goal(config):                  # #2047: opt-in; no goal command -> the repository command as before
+        goal_cmd = _goal_verify_command(goal, sdlc_dir)
+        if goal_cmd:
+            return [goal_cmd]
     if sdlc_dir is not None:
         try:
             acceptance = acceptance_module().read(sdlc_dir, goal)
@@ -1811,6 +1848,10 @@ def done_refusal(sdlc_dir, goal, base=None):
     if data.get("scope") == "affected" and not str(base or "").startswith("feature/"):
         return ("verify evidence is affected-only (scope: affected), which is not a full green; "
                 "re-run verify for the full suite")
+    # #2047: a goal-scoped green (`verify.scope: goal`) proves only the goal's own command; same rule as affected-only.
+    if data.get("scope") == "goal" and not str(base or "").startswith("feature/"):
+        return ("verify evidence is goal-scoped (verify.scope: goal), which is not a full green; "
+                "set verify.scope back to repo (or remove it) and re-run verify")
     # Sub-second float compare (F11/#341): `at` and `run_started_at` used to be floored to whole
     # seconds by `int(time.time())` on both sides, so a verify at T-0.4s from a PRIOR run and a run
     # starting at T+0.3s both rounded to the same integer second — the floor made a stale green
