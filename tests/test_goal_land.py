@@ -17,6 +17,7 @@ import tempfile
 import pytest
 
 import gqlfake
+from sleep_support import own_sleeps
 from test_feature_scope import _mod, _issue, _gh, _base, _is_rest_issues_call, _rest_field
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -294,7 +295,7 @@ def test_a_filtered_out_goal_costs_no_retry_sleep(monkeypatch, capsys):
     """One successful read is the answer: the backlog's retry-on-empty (1s, then 2s) does not apply."""
     lp = _mod("loop")
     slept = []
-    monkeypatch.setattr(lp.sources.time, "sleep", lambda s: slept.append(s))
+    own_sleeps(monkeypatch, lp.sources, slept)
     with tempfile.TemporaryDirectory() as d:
         base = _base(d)
         cfg, src = _source(lp, base, [_parked(10)])

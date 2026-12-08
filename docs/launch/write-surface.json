@@ -4809,6 +4809,14 @@
       "risk": "high"
     },
     {
+      "path": "tools/test_deps.py",
+      "function": "merge",
+      "rule": "fs-remove",
+      "count": 2,
+      "gate": "operator-run merge of the opt-in test dependency recorder (#2373): writes only the one output path it is told (atomic temp then replace) and removes only the per-process part files it just merged, which sit beside that output and carry its name; never touches the checkout",
+      "risk": "high"
+    },
+    {
       "path": "tools/site_nav.py",
       "function": "write",
       "rule": "fs-write",
