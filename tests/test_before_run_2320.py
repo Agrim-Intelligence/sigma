@@ -287,6 +287,20 @@ def test_a_command_killed_directly_by_a_signal_is_reported_as_a_signal(tmp_path,
     assert row["exit"] == -9 and row["exit_reading"] == "signal" and "killed by signal 9" in row["error"]
 
 
+def test_a_timeout_with_a_signal_shaped_code_records_no_exit_reading(tmp_path, monkeypatch):
+    root = ready(tmp_path)
+    br = mod("before_run")
+    real = br._prove
+    def timed_out(*a, **k):
+        done = real(*a, **k)
+        done["proc"] = subprocess.CompletedProcess(done["commands"], -9, "", "")
+        done["guarded"] = _Done("timeout", None)
+        return done
+    monkeypatch.setattr(br, "_prove", timed_out)
+    row = br.record(root / ".sdlc", GOAL, cannot_run="timed out")
+    assert "did not finish (timeout)" in row["error"] and "exit_reading" not in row
+
+
 @pytest.mark.parametrize("code,reading", [(-9, "signal"), (-15, "signal"), (129, "signal-or-exit"), (137, "signal-or-exit"),
                                           (128 + __import__("signal").NSIG - 1, "signal-or-exit"),
                                           (126, "not-run"), (127, "not-run"),

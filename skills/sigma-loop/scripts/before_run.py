@@ -257,8 +257,8 @@ def record(sdlc_dir, goal, cannot_run=None):
     row.update(trust=done["trust"], selection=done["selection"], selection_reason=done.get("selection_reason"), exit=code,
                touched=production_changes(root, sdlc_name, base_sha))
     why = unfinished(code, done["guarded"])
-    if why and exit_reading(code):
-        row["exit_reading"] = exit_reading(code)
+    if why and exit_reading(code) and not why.startswith("the verify command did not finish"):
+        row["exit_reading"] = exit_reading(code)             # not when a timeout/guard stop is what ended the run
     if why:
         if not str(cannot_run or "").strip():
             raise Refused(why + '. Fix that, or if it cannot be fixed here record why with `--cannot-run "<why>"`')
