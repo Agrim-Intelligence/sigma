@@ -65,7 +65,7 @@ def test_verify_skips_exactly_the_files_ci_nightly_skips():
 
 def test_verify_asks_for_two_workers_and_names_failures():
     """`-n auto` ran one worker for 2h16m in the first diagnostic verify: this suite's conftest answers it
-    with a quarter of available memory at 2000 MB a worker. A literal `-n N` is what neither that hook nor
+    with half of available memory at 2500 MB a worker (#2359; 1 worker in 4 CPU / 16 GB at the time). A literal `-n N` is what neither that hook nor
     the guard's cold ring lowers, so the count is spelled the way the guard itself reads it; two, because a
     re-verify in the same container holds unless the first run's whole peak fits the guard's room. pytest's `-r`
     replaces its default `fE` and prints in the letters' order; Sigma keeps the last five lines as evidence,

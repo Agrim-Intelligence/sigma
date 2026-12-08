@@ -169,16 +169,21 @@ def _ram_mb():
 
 @pytest.hookimpl(optionalhook=True)   # xdist's hook: without pytest-xdist installed it is unknown and aborts pytest (exit 3)
 def pytest_xdist_auto_num_workers(config):
-    """`-n auto` = as many workers as fit in a quarter of this machine's RAM at SIGMA_TEST_WORKER_MB each
-    (default 2000, the measured test-time peak of a worker before the script cache), capped by CPUs. A
-    constant `-n 4` copied from a laptop OOM-killed a 24 GB Mac.
+    """`-n auto` = as many workers as fit in HALF of this machine's available RAM at SIGMA_TEST_WORKER_MB each
+    (default 2500), capped by CPUs: max(1, min(cpu_count, _ram_mb() // 2 // per)). The figure is measured, not
+    guessed: on 8 Dec 2026 a whole-suite run at 4 workers in a 4 CPU / 16 GB container peaked at 2,456 MB for the
+    worst worker (RSS summed over its process tree) and 6,337 MB in total; 2,500 is that peak rounded up. Half of
+    memory because every worker can reach its peak at the same moment and the set still fits. Not measured: PSS
+    (tree RSS double-counts pages shared by fork) or any other machine. A constant `-n 4` copied from a laptop
+    OOM-killed a 24 GB Mac, so the answer stays derived from RAM. `skills/sigma-doctor` prints the same figure from
+    its own copy; tests/test_doctor_test_workers_2360.py pins the two to one answer.
 
     `PYTEST_XDIST_AUTO_NUM_WORKERS` (what the resource guard's `loop.py verify` exports) is a CEILING on that
     answer: xdist's own reader of it is `trylast` and this hook answers first, so without reading it here the
     grant never reaches this suite (#2107). A positive integer lowers the count; unset, empty, zero, negative or
     non-numeric changes nothing; it never raises it."""
-    per = int(os.environ.get("SIGMA_TEST_WORKER_MB", "2000"))
-    n = max(1, min(os.cpu_count() or 1, _ram_mb() // 4 // per))
+    per = int(os.environ.get("SIGMA_TEST_WORKER_MB", "2500"))
+    n = max(1, min(os.cpu_count() or 1, _ram_mb() // 2 // per))
     try:
         cap = int(os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", ""))
     except ValueError:

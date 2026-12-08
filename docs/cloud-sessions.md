@@ -250,8 +250,8 @@ test workers: -n auto = <N> (<C> CPUs, <M> MB memory, SIGMA_TEST_WORKER_MB=<per>
 ```
 
 `<M>` is the reading the conftest uses: `MemAvailable` from `/proc/meminfo`, else physical memory, so it moves with what
-else is running. `<N>` is the smaller of the CPU count and a quarter of that memory divided by `SIGMA_TEST_WORKER_MB`
-(default 2000), at least 1, then lowered by `PYTEST_XDIST_AUTO_NUM_WORKERS` when that is a positive integer. The doctor holds
+else is running. `<N>` is the smaller of the CPU count and half of that memory divided by `SIGMA_TEST_WORKER_MB`
+(default 2500, the measured 2,456 MB worst-worker peak rounded up), at least 1, then lowered by `PYTEST_XDIST_AUTO_NUM_WORKERS` when that is a positive integer. The doctor holds
 its own copy of this arithmetic rather than importing the conftest; a test in the Sigma repository pins the two to the same
 answer. No row appears in a repository without that conftest hook. Measured only on the container the PR ran in.
 
