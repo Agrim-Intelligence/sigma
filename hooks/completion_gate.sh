@@ -139,9 +139,13 @@ $changed
 EOF
 [ "$source_changed" -eq 1 ] || allow
 
-# A fresh plan anywhere under .sdlc/plans/ satisfies the gate.
-if [ -d "$PROJECT/.sdlc/plans" ] && \
-   find "$PROJECT/.sdlc/plans" -name '*.md' -mmin "-$((fresh_hours * 60))" 2>/dev/null | grep -q .; then
+# Capture find's output, no pipe: `find | grep -q .` under pipefail died of SIGPIPE (141, read as
+# "no plan") when many plans were fresh, as in any fresh clone (#2348). `-quit` is not POSIX, so it
+# is not relied on; find reads to the end and nothing is left to write into a closed pipe.
+fresh_plans=""
+[ -d "$PROJECT/.sdlc/plans" ] && \
+  fresh_plans="$(find "$PROJECT/.sdlc/plans" -name '*.md' -mmin "-$((fresh_hours * 60))" 2>/dev/null)"
+if [ -n "$fresh_plans" ]; then
   allow
 fi
 

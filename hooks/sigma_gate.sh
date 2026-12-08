@@ -51,9 +51,11 @@ mode="standard"
 # asky is a leading-interrogative test; grep is line-oriented, so judge only the FIRST line —
 # else a code request with a later question-shaped line gets mis-read as read-only.
 first_line="${prompt%%$'\n'*}"
-if printf '%s' "$first_line" | grep -Eiq "$asky"; then
-  if printf '%s' "$prompt" | grep -Eiq "$strong"; then mode="code"; else mode="ask"; fi
-elif printf '%s' "$prompt" | grep -Eiq "$codey"; then
+# Here-strings, not `printf | grep -q`: grep -q closing the pipe early would SIGPIPE printf on a
+# prompt bigger than the pipe buffer, and pipefail would read that as "no match" (#2348).
+if grep -Eiq "$asky" <<<"$first_line"; then
+  if grep -Eiq "$strong" <<<"$prompt"; then mode="code"; else mode="ask"; fi
+elif grep -Eiq "$codey" <<<"$prompt"; then
   mode="code"
 fi
 
