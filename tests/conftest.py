@@ -49,8 +49,12 @@ import pytest
 import resource_mode
 import _script_cache
 import _tmp_retention
+import _dep_recorder
 
 _script_cache.install()   # at import, before any test module loads a script; see tests/test_script_cache.py
+# Opt-in (#2373): with SIGMA_RECORD_TEST_DEPS=<path> set, note which repository files each test file reaches.
+# Unset: a no-op that wraps nothing. Installed after the script cache so it wraps the cache's loader too.
+_dep_recorder.install_from_env(pathlib.Path(__file__).resolve().parent.parent)
 
 
 def _first_token(cmd):
@@ -94,6 +98,24 @@ def _rss_mb():
         return 0.0
     r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return r / (1024 * 1024 if sys.platform == "darwin" else 1024)
+
+
+def pytest_collectstart(collector):
+    if isinstance(collector, pytest.Module):
+        _dep_recorder.set_current(collector.path)
+
+
+def pytest_collectreport(report):
+    _dep_recorder.set_current(None)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    _dep_recorder.set_current(item.path)
+    try:
+        return (yield)
+    finally:
+        _dep_recorder.set_current(None)
 
 
 def pytest_itemcollected(item):
@@ -230,6 +252,7 @@ def pytest_sessionstart(session):
 
 
 def pytest_sessionfinish(session, exitstatus):
+    _dep_recorder.write_part()   # no-op unless SIGMA_RECORD_TEST_DEPS is set (#2373)
     if _OWN_RESOURCE_DIR and not os.environ.get(_tmp_retention.KEEP_ENV):
         _tmp_retention.force_rmtree(_OWN_RESOURCE_DIR)
     base = getattr(session.config, "_sigma_tmp_base", None)
