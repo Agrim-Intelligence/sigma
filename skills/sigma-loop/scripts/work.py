@@ -1331,6 +1331,53 @@ def _current_review_generation(sdlc_dir, goal, evidence):
     raise ValueError("review evidence does not belong to this goal's current review generation")
 
 
+def _independent_review_hold(sdlc_dir, goal, pr, head):
+    """#2049: None, or why a merge must wait for the independent PR review of `head`.
+
+    Read from durable state only (`state/review-manifests/*.json` pointers and the create-once
+    `state/review-results/<generation>.json` results), so a relaunch holds exactly as the process
+    that started the review did. A PR review generation is bound to one head. Of the generations
+    this goal published for this PR: none -> None (no independent review was started, so this gate
+    has nothing to hold on and the other gates decide, as before); none for `head` -> hold (any
+    approval was for an older head, a push invalidated it); the LATEST one for `head` decides: no
+    result yet -> pending, `block` -> refused, `approve`/`unblock` -> None. An unreadable
+    manifest or result holds (fail closed). Not covered: a review that was never published as a
+    generation leaves no record to hold on."""
+    root = pathlib.Path(sdlc_dir) / "state"
+    mine, unreadable = [], 0
+    for path in sorted((root / "review-manifests").glob("*.json")):
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            unreadable += 1
+            continue
+        if (isinstance(manifest, dict) and str(manifest.get("goal")) == str(goal)
+                and manifest.get("pr") is not None and str(manifest.get("pr")) == str(pr)):
+            mine.append(manifest)
+    if not mine:
+        return (f"an unreadable review manifest may be hiding an independent review of PR #{pr}; "
+                "repair or remove it" if unreadable else None)
+    current = sorted((m for m in mine if m.get("head_sha") == head), key=lambda m: str(m.get("created_at")))
+    if not current:
+        return (f"no independent review covers PR #{pr}'s current head {str(head)[:12]} (an earlier "
+                "approval was for an older head); publish a fresh review generation and approve it")
+    latest = current[-1]
+    result_path = root / "review-results" / (str(latest.get("generation_id")) + ".json")
+    try:
+        verdict = json.loads(result_path.read_text(encoding="utf-8")).get("verdict")
+    except FileNotFoundError:
+        return (f"the independent review of PR #{pr}'s current head {str(head)[:12]} is still running "
+                "(no verdict recorded yet); merge after it approves")
+    except (OSError, ValueError):
+        return f"the independent review result for PR #{pr} is unreadable; repair or re-run the review"
+    if verdict in ("approve", "unblock"):
+        return None
+    if verdict == "block":
+        return (f"the independent review of PR #{pr}'s current head {str(head)[:12]} requested changes; "
+                "fix them and get a fresh review approved")
+    return f"the independent review of PR #{pr} recorded no usable verdict; re-run the review"
+
+
 def _create_exclusive(path, data):
     """Create `path` holding `data` only if nothing is there yet; False when something already was.
 
@@ -9805,6 +9852,10 @@ def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
         return (f"{verdict} — {reviewed} — auto_merge is off (to let Sigma merge, set work.auto_merge "
                 f"to \"protected\" or \"always\" in .sdlc/config.json){ratchet_skipped}, "
                 f"leaving PR #{rec['pr']} for a human")
+    # #2049: a merge (or arm) waits for the independent review of the head it will carry; durable state only.
+    review_hold = _independent_review_hold(sdlc_dir, goal, rec["pr"], (ci["head_sha"] or "").strip())
+    if review_hold:
+        return f"PARK: holding PR #{rec['pr']}: {review_hold}"
     # #1474's both-green check is DELIBERATELY NOT CALLED HERE. See `sibling_gate`'s own docstring
     # for the full reasoning; the short form is that every merge this function can perform is a
     # `sdlc/<n>` -> `feature/<unit>` merge inside one repo, which cannot land half of a cross-repo
