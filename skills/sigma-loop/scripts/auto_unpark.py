@@ -977,8 +977,9 @@ def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_p
     chain.py's direct call is covered. A dry run and `force=True` (the CLI) are never gated. Each
     issue's comments are read once per sweep, and not again while its `updated_at` is unchanged.
 
-    #2140: `unpark_only=True` (the watch tick, `watch_tick`) lifts `sdlc:blocked` and nothing else: no
-    `sdlc:blocking` reconciliation, no filing-cap re-arm, no rank raise, and no interval stamp (so it never
+    #2140: `unpark_only=True` (the watch tick, `watch_tick`) does the unpark and nothing else: the same swap, audit
+    comment and applier/decision-record close as a pick's unpark, but no `sdlc:blocking` reconciliation, no
+    filing-cap re-arm, no rank raise, and no interval stamp (so it never
     delays the pick's own full sweep). Idempotent: a lifted goal no longer carries the label."""
     if not mirror.is_github_mode(config):
         return {"apply": bool(apply), "checked": 0, "eligible": 0, "actions": [], "unparked": []}
@@ -1022,8 +1023,7 @@ def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_p
     if apply and (actions or rearms):
         source._ensure_labels()
     actions = triage.apply_actions(source, actions, apply)
-    if not unpark_only:
-        _raise_blocker_ranks(source, edges, apply)      # #1407: blocker >= blocked, same sweep
+    _raise_blocker_ranks(source, edges, apply)          # #1407 (no edges are computed when unpark_only): blocker >= blocked, same sweep
     unpark_results = actions[:n_unpark]
     unparked = []
     if apply:

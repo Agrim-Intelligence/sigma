@@ -74,11 +74,17 @@ def test_a_still_blocked_goal_is_not_cleared(tmp_path):
 def test_two_ticks_in_a_row_do_nothing_the_second_time(tmp_path):
     au = _mod("auto_unpark")
     cfg = _config()
-    first = _runner({"7": "CLOSED"})
-    assert au.watch_tick(str(tmp_path / ".sdlc"), cfg, run=first)
-    second = _sweep_runner(parked="[]", states={"7": "CLOSED"})      # the label query no longer finds it
-    assert au.watch_tick(str(tmp_path / ".sdlc"), cfg, run=second) == ""
-    assert not _writes(second)
+    inner = _runner({"7": "CLOSED"})
+
+    def run(args):                      # stateful: once the blocked label was removed, the query stops finding it
+        if gqlfake.rest_list_params(args) is not None and any("--remove-label" in c for c in inner.calls):
+            return "[]"
+        return inner(args)
+    run.calls = inner.calls
+    assert au.watch_tick(str(tmp_path / ".sdlc"), cfg, run=run)
+    n = len(inner.calls)
+    assert au.watch_tick(str(tmp_path / ".sdlc"), cfg, run=run) == ""
+    assert not _writes(type("R", (), {"calls": inner.calls[n:]}))
 
 
 def test_a_rest_failure_leaves_labels_untouched(tmp_path):
@@ -93,15 +99,20 @@ def test_a_rest_failure_leaves_labels_untouched(tmp_path):
     assert not _writes(listing)
 
 
-def test_the_tick_pass_only_lifts_blocked_and_never_stamps_the_pick_interval(tmp_path):
+def test_the_tick_pass_writes_exactly_the_unpark_and_never_stamps_the_pick_interval(tmp_path, monkeypatch):
     au = _mod("auto_unpark")
     cfg = _config()
     cfg["discovery"]["auto_unpark"]["interval_minutes"] = 10
     sd = tmp_path / ".sdlc"
     run = _runner({"7": "CLOSED"})
+    rearm_calls = []
+    monkeypatch.setattr(au, "compute_filing_cap_rearms", lambda *a, **k: rearm_calls.append(1) or [])
     assert au.watch_tick(str(sd), cfg, run=run)
-    assert not list(sd.rglob("*last*")) or not any("swept_at" in f.read_text() for f in sd.rglob("*") if f.is_file())
-    assert not any("labels=sdlc:blocking" in c or "--add-label" in c and "sdlc:blocking" in c for c in run.calls)
+    assert not (sd / "state" / "auto-unpark-last.json").exists() and not list(sd.rglob("auto-unpark-last*"))
+    assert [c[:3] for c in _writes(run)] == [["issue", "edit", "42"], ["issue", "edit", "42"], ["issue", "comment", "42"]]
+    assert rearm_calls == []
+    au.sweep_unpark(str(sd), cfg, apply=True, run=_runner({"7": "CLOSED"}), force=True)
+    assert rearm_calls == [1]           # the full sweep still re-arms: the tick's skip is the only difference
 
 
 def test_the_step_is_closed_for_local_sources_and_the_off_mode(tmp_path):
