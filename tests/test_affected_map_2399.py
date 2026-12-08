@@ -143,10 +143,24 @@ def test_a_configured_map_path_is_used(tree):
 
 def test_a_map_path_outside_the_repository_is_a_full_run(tree, tmp_path_factory):
     outside = tmp_path_factory.mktemp("out") / "m.json"
-    outside.write_text("{}")
+    when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    outside.write_text(json.dumps({"version": 1, "generated": when, "files": MAP}))
     cfg = {"verify": {"command": "pytest", "affected": {"enabled": True, "command": "pytest {files}",
                                                         "map": str(outside)}}}
-    assert pick(tree, NIGHTLY, cfg)["full"] is True
+    got = pick(tree, NIGHTLY, cfg)
+    assert got["full"] is True and "outside the repository" in got["reason"]
+
+
+def test_a_production_file_whose_only_dependent_was_deleted_is_a_full_run(tree):
+    write_map(tree, {"tests/test_gone.py": ["skills/x.py"]})
+    got = pick(tree, ["skills/x.py"])
+    assert got["full"] is True and got["reason"] == "no recorded dependents for skills/x.py"
+
+
+def test_a_dot_slash_changed_deleted_test_is_skipped(tree):
+    write_map(tree)
+    got = pick(tree, ["./tests/test_gone.py"])
+    assert got["full"] is False and got["omitted"] == 0
 
 
 def test_no_map_leaves_selection_unchanged(tree):

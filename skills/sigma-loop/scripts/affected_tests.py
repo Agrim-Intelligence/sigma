@@ -194,7 +194,7 @@ def _load_map(root, name, explicit, max_age):
     return files, None
 
 
-def _from_map(files, changed, name):
+def _from_map(files, changed, name, root):
     """-> (set of selected paths, None) or (None, reason). A changed test file selects itself; a changed path selects
     every test whose recorded dependencies include it; a production path nothing depends on is never ignored."""
     picked = set()
@@ -206,7 +206,8 @@ def _from_map(files, changed, name):
             picked.add(path)
         dependents = {test for test, deps in files.items() if path in deps}
         picked |= dependents
-        if is_test or dependents or path == name:
+        live = {test for test in dependents if listed_problem(root, test) is None}   # a deleted dependent runs nothing
+        if is_test or live or path == name:
             continue
         if path.startswith(_PRODUCTION_ROOTS):     # a known dependency target always has a dependent, so is selected above
             return None, "no recorded dependents for %s" % path
@@ -333,12 +334,12 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
         if why:
             return _full(why)
         if recorded is not None:
-            picked, why = _from_map(recorded, changed, pathlib.PurePosixPath(mapname).as_posix())
+            picked, why = _from_map(recorded, changed, pathlib.PurePosixPath(mapname).as_posix(), root)
             if why:
                 return _full(why)
             for name in sorted(picked - mapped):
                 bad = listed_problem(root, name)
-                if bad == "missing on disk" and name in changed:
+                if bad == "missing on disk" and name in {pathlib.PurePosixPath(c).as_posix() for c in changed}:
                     continue                   # a deleted changed test has nothing to run
                 if bad:
                     gone[name] = bad
