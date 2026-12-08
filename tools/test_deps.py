@@ -48,6 +48,9 @@ def merge(out):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[1] in ("--help", "-h"):
+        print("usage: test_deps.py merge <path>\n\n" + __doc__)
+        return 0
     if len(argv) != 3 or argv[1] != "merge":
         print(__doc__, file=sys.stderr)
         return 2

@@ -108,6 +108,25 @@ def test_merge_with_no_parts_refuses(tmp_path):
     assert p.returncode != 0 and "no parts" in p.stderr and not (tmp_path / "none.json").exists()
 
 
+def test_help_exits_zero_with_a_usage_line_the_onboarding_control_accepts():
+    """The README-usage control runs `--help` on every script a user guide names and needs exit 0 and a
+    `usage` line (#2418); a bare unknown command still exits 2."""
+    script = str(ROOT / "tools/test_deps.py")
+    for flag in ("--help", "-h"):
+        p = subprocess.run([sys.executable, script, flag], capture_output=True, text=True)
+        assert p.returncode == 0 and "usage: " in p.stdout and "merge" in p.stdout, (flag, p)
+    p = subprocess.run([sys.executable, script], capture_output=True, text=True)
+    assert p.returncode == 2 and p.stdout == ""
+
+
+def test_the_configuration_guide_spells_the_merge_gesture_from_the_installed_tree():
+    """A user copies `<installed-sigma>/tools/test_deps.py merge <path>`; `tools/test_deps.py` alone only
+    works inside Sigma's own checkout, which the onboarding control's readme-usage mode refuses (#2418)."""
+    text = (ROOT / "docs/configuration.md").read_text(encoding="utf-8")
+    assert "python3 <installed-sigma>/tools/test_deps.py merge <path>" in text
+    assert "python3 tools/test_deps.py" not in text
+
+
 def test_end_to_end_a_real_test_file_gets_its_edges(tmp_path):
     """The conftest wiring: a real test file run under the variable yields its script edge, via merge."""
     out = tmp_path / "deps.json"

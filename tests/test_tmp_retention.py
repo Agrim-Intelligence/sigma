@@ -66,6 +66,28 @@ def test_a_passed_tests_dir_is_removed_at_its_teardown_not_only_at_session_end(s
     assert passed and not any(p.exists() for p in passed)
 
 
+def test_a_sibling_named_after_a_passed_tests_dir_is_removed_with_it(scratch):
+    """#2418: the numbered name is reused once the dir is removed, so `<name>-outdir` must go too."""
+    r = _run(scratch, "-k", "sibling", PROBE_SIBLINGS="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    recorded = _recorded(scratch)
+    assert len(recorded) == 3 and not any(p.exists() for p in recorded)
+
+
+def test_remove_siblings_matches_the_name_alone_and_never_a_digit_neighbour(tmp_path):
+    base = tmp_path / "base"
+    base.mkdir()
+    me = base / "test_x_1"
+    me.mkdir()
+    (base / "test_x_1-out").mkdir()
+    (base / "leak-test_x_1.md").write_text("x")
+    (base / "test_x_10").mkdir()
+    (base / "test_x_10-out").mkdir()
+    (base / "other").mkdir()
+    assert sorted(tr.remove_siblings(me)) == ["leak-test_x_1.md", "test_x_1-out"]
+    assert sorted(p.name for p in base.iterdir()) == ["other", "test_x_1", "test_x_10", "test_x_10-out"]
+
+
 def test_a_failed_tests_dir_is_kept_and_a_person_can_delete_it(scratch):
     r = _run(scratch, PROBE_FAIL="1")
     assert r.returncode == 1, r.stdout + r.stderr

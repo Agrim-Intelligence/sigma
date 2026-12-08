@@ -12,6 +12,7 @@ STALE_DAYS, ours by owner) is removed by the next run's start, so leftovers are 
 failed runs, not unbounded.
 """
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -50,6 +51,35 @@ def force_rmtree(path):
     make_tree_writable(path)
     shutil.rmtree(path, ignore_errors=True)
     return not os.path.lexists(path)
+
+
+def remove_siblings(path):
+    """Remove the entries beside `path` (in its parent) that are named after it: a test that keeps a
+    victim or an out-of-tree directory as `<tmp_path.name>-outdir` leaves it in the shared base, and once
+    `path` itself is removed pytest hands the same numbered name to the next test, whose
+    `mkdir()` then raises FileExistsError (#2418). `path.name` must not be followed by a digit in the entry's name,
+    so `x_1` never reaches `x_10`'s entries. Returns the names removed. Best effort."""
+    path = os.fspath(path)
+    parent, name = os.path.split(path)
+    pattern = re.compile(re.escape(name) + r"(?!\d)")
+    removed = []
+    try:
+        entries = os.listdir(parent)
+    except OSError:
+        return removed
+    for entry in entries:
+        full = os.path.join(parent, entry)
+        if full == path or not pattern.search(entry):
+            continue
+        if os.path.isdir(full) and not os.path.islink(full):
+            force_rmtree(full)
+        else:
+            try:
+                os.unlink(full)
+            except OSError:
+                continue
+        removed.append(entry)
+    return removed
 
 
 def new_run_base():
