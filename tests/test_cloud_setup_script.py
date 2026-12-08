@@ -141,6 +141,20 @@ STUBS = {
     "uv": "exit 2",
     "python3": "exit 1",
 }
+SYSTEM_DIRS = ("/usr/bin", "/bin", "/usr/local/bin")
+
+
+def _system_tool(name):
+    """The host's own `name`, never a wrapper earlier on PATH. A Claude Code cloud container puts a guard
+    shim for `rm` ahead of /usr/bin (it refuses every deletion), so `shutil.which("rm")` there returned the
+    shim and the script's `rm -f` of the untrusted keyring silently did nothing (#2391)."""
+    for directory in SYSTEM_DIRS:
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which(name)
+
+
 REAL = ("awk", "cat", "find", "grep", "head", "install", "readlink", "rm", "sort", "tail", "which")
 PPA_KEY = re.search(r"^GIT_PPA_KEY=([0-9A-F]{40})$", TEXT, re.MULTILINE).group(1)
 
@@ -160,7 +174,7 @@ def _run_offline(tmp_path, python_dirs=0, checkout=True, stubs=None, env=None, t
         (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
         (bin_dir / name).chmod(0o755)
     for name in REAL:
-        real = shutil.which(name)
+        real = _system_tool(name)
         if real is None:
             pytest.skip(f"no {name} on this host")
         (bin_dir / name).symlink_to(real)
@@ -189,6 +203,17 @@ def _run_offline(tmp_path, python_dirs=0, checkout=True, stubs=None, env=None, t
                                               "LOG": str(tmp_path / "calls.log"), **(env or {})})
     assert result.returncode == 0, result.stderr
     return result.stdout.splitlines()
+
+
+def test_real_tools_come_from_the_system_not_from_a_wrapper_on_path(tmp_path, monkeypatch):
+    """#2391: a wrapper named like a system tool, first on PATH, must not be the tool the script is run with."""
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "rm").write_text("#!/bin/sh\nexit 1\n")
+    (shim / "rm").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("rm") == str(shim / "rm")
+    assert _system_tool("rm") != str(shim / "rm")
 
 
 @needs_bash
