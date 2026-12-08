@@ -243,6 +243,66 @@ def test_a_command_killed_by_a_signal_is_not_a_baseline(tmp_path):
     assert r.returncode == 2 and "143" in r.stderr and rows(root) == [], r.stderr
 
 
+def test_a_child_that_exits_137_normally_is_refused_saying_it_cannot_be_told_from_a_signal(tmp_path):
+    root = project(tmp_path)
+    script(root, "exit 137\n")
+    approve_plan(root)
+    r = record(root)
+    assert r.returncode == 2 and rows(root) == [], r.stderr
+    for clause in ("exited 137", "above 128", "128+9", "cannot tell", "exit 1"):
+        assert clause in r.stderr, (clause, r.stderr)
+    r = record(root, "--cannot-run", "runner exits with its failure count")
+    assert r.returncode == 0, r.stderr
+    row = rows(root)[-1]
+    assert row["kind"] == "run-failed" and row["exit"] == 137 and row["exit_reading"] == "signal-or-exit"
+    assert "exited 137" in row["error"]
+
+
+def test_a_shell_wrapper_whose_child_was_killed_is_reported_as_the_same_ambiguous_case(tmp_path):
+    root = project(tmp_path)
+    script(root, "bash -c 'kill -KILL $$'\ncode=$?\nexit $code\n")
+    approve_plan(root)
+    r = record(root)
+    assert r.returncode == 2 and rows(root) == [], r.stderr
+    assert "exited 137" in r.stderr and "128+9" in r.stderr and "cannot tell" in r.stderr, r.stderr
+
+
+def test_a_command_killed_directly_by_a_signal_is_reported_as_a_signal(tmp_path, monkeypatch):
+    # Through `sh -c` a killed child surfaces as 128+N here, so a negative code is only reachable by faking the
+    # runner's result: the seam is `_prove`, which returns what `loop.before_run_proving` returns.
+    root = ready(tmp_path)
+    br = mod("before_run")
+    real = br._prove
+    def killed(*a, **k):
+        done = real(*a, **k)
+        done["proc"] = subprocess.CompletedProcess(done["commands"], -9, "", "")
+        return done
+    monkeypatch.setattr(br, "_prove", killed)
+    monkeypatch.chdir(root)
+    with pytest.raises(br.Refused) as e:
+        br.record(root / ".sdlc", GOAL)
+    assert "killed by signal 9" in str(e.value) and "cannot tell" not in str(e.value)
+    assert rows(root) == []
+    row = br.record(root / ".sdlc", GOAL, cannot_run="killed by the OOM killer")
+    assert row["exit"] == -9 and row["exit_reading"] == "signal" and "killed by signal 9" in row["error"]
+
+
+@pytest.mark.parametrize("code,reading", [(-9, "signal"), (-15, "signal"), (129, "signal-or-exit"), (137, "signal-or-exit"),
+                                          (128 + __import__("signal").NSIG - 1, "signal-or-exit"),
+                                          (126, "not-run"), (127, "not-run"),
+                                          (0, ""), (1, ""), (128, ""), (255, "")])
+def test_the_reading_of_an_unfinished_exit_code(code, reading):
+    assert mod("before_run").exit_reading(code) == reading
+    why = mod("before_run").unfinished(code, None)
+    assert (why == "") is (reading == "")
+    if reading == "signal":
+        assert "killed by signal %d" % -code in why and "cannot tell" not in why
+    if reading == "signal-or-exit":
+        assert "128+%d" % (code - 128) in why and "cannot tell" in why and "exit 1" in why and str(code) in why
+    if reading == "not-run":
+        assert "signal" not in why
+
+
 def test_a_change_is_rejected_even_without_a_verify_command(tmp_path):
     root = ready(tmp_path, command=None)
     (root / "app.py").write_text("VALUE = 2\n")
