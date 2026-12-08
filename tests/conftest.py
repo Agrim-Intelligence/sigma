@@ -49,8 +49,10 @@ import pytest
 import resource_mode
 import _script_cache
 import _tmp_retention
+import git_maintenance_support
 
 _script_cache.install()   # at import, before any test module loads a script; see tests/test_script_cache.py
+git_maintenance_support.disable_maintenance(os.environ)   # #1765: no background git maintenance in any fixture repo
 
 
 def _first_token(cmd):
