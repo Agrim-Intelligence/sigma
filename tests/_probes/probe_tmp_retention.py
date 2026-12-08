@@ -50,3 +50,17 @@ def test_waits_for_the_other_run_then_checks_its_own_dir(tmp_path):
     assert len(list(sync.glob("*.ready"))) == peers, "the other run never started"
     time.sleep(0.5)    # the other run's startup (and any pruning it does) has happened by now
     assert (tmp_path / "mine.txt").read_text() == os.environ["PROBE_ID"]
+
+
+@pytest.mark.skipif(not os.environ.get("PROBE_PATCHED_OS"), reason="only the patched-os scenario")
+def test_a_passing_test_with_os_patched_still_has_its_dir_removed(monkeypatch, tmp_path):
+    """`monkeypatch` is requested BEFORE `tmp_path`, so it is undone AFTER pytest's own removal would run:
+    the order that errored tests/test_parity_resources.py and tests/test_upkeep_landing.py (#2046)."""
+    (tmp_path / "f").write_text("x")
+    _record(tmp_path)
+
+    def refuse(*a, **k):
+        raise AssertionError("os was patched")
+    monkeypatch.setattr(os, "open", refuse)
+    monkeypatch.setattr(os, "unlink", refuse)
+    monkeypatch.setattr(os, "replace", refuse)

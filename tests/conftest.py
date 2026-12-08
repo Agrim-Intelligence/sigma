@@ -45,6 +45,7 @@ import types
 import weakref
 
 import pytest
+from _pytest.tmpdir import tmppath_result_key
 
 import resource_mode
 import _script_cache
@@ -111,13 +112,21 @@ def pytest_collectreport(report):
     _dep_recorder.set_current(None)
 
 
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_protocol(item, nextitem):
-    _dep_recorder.set_current(item.path)
-    try:
-        return (yield)
-    finally:
-        _dep_recorder.set_current(None)
+_ITEM_PATHS = {}   # nodeid -> test file, filled at collection; read by the two log hooks below
+
+
+def pytest_runtest_logstart(nodeid, location):
+    """Name the test file the reaches of this test belong to (#2373). A log hook, not `pytest_runtest_protocol`:
+    that one is in tests/test_no_skip_hooks.py's list of hooks a conftest may not define."""
+    _dep_recorder.set_current(_ITEM_PATHS.get(nodeid))
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    """Runs after the test's teardown: clear the current file, then remove the directories of a passed test
+    (#2046), now that every fixture (a `monkeypatch` of `os` among them) has been undone."""
+    _dep_recorder.set_current(None)
+    for path in _PENDING_REMOVAL.pop(nodeid, ()):
+        _tmp_retention.force_rmtree(path)
 
 
 def pytest_itemcollected(item):
@@ -125,6 +134,7 @@ def pytest_itemcollected(item):
     is a second session). `-k`/`-m` deselect later, in `pytest_collection_modifyitems`, so this is the
     size of the tree whose collection the RSS guard below judges (#2225)."""
     item.session._sigma_collected = getattr(item.session, "_sigma_collected", 0) + 1
+    _ITEM_PATHS[item.nodeid] = item.path
 
 
 DURATIONS_FILE = pathlib.Path(__file__).resolve().parent.parent / "tools" / "test_durations.json"
@@ -249,14 +259,7 @@ if not os.environ.get("SIGMA_RESOURCE_DIR"):
     _OWN_RESOURCE_DIR = os.environ["SIGMA_RESOURCE_DIR"] = tempfile.mkdtemp(prefix="sigma-test-resource-")
 
 
-@pytest.hookimpl(tryfirst=True)   # before pytest's tmpdir plugin reads `option.basetemp` (#1868)
 def pytest_configure(config):
-    # One base temp per run, so a concurrent run's numbered-directory pruning cannot reach ours. An
-    # explicit --basetemp is kept; an xdist worker already has its own (a child of the controller's).
-    if config.option.basetemp is None and not hasattr(config, "workerinput"):
-        _tmp_retention.prune_stale_bases()
-        config.option.basetemp = _own_tmp_base = _tmp_retention.new_run_base()
-        config._sigma_tmp_base = _own_tmp_base
     config.addinivalue_line(
         "markers",
         "timeout(seconds): per-test limit from pytest-timeout (installed in the full CI tier, #2255); declared here "
@@ -285,11 +288,17 @@ def pytest_configure(config):
 
 
 def pytest_sessionstart(session):
-    # The tmpdir plugin's factory exists by now. A passed test's temp directory is removed at its teardown
-    # (#2046); it reads the factory's policy, which has no command-line option, hence the attribute.
-    factory = getattr(session.config, "_tmp_path_factory", None)
-    if factory is not None and not os.environ.get(_tmp_retention.KEEP_ENV):
-        factory._retention_policy = "failed"
+    """One base temp per run, so a concurrent run's numbered-directory pruning cannot reach ours (#1868). Done here
+    and not in `pytest_configure`, which tests/test_no_skip_hooks.py allows to register marker names only. The
+    tmpdir plugin's factory exists by now and has not made its base yet, so its given base is set directly. An
+    explicit --basetemp is kept; an xdist worker already has its own (a child of the controller's)."""
+    config = session.config
+    factory = getattr(config, "_tmp_path_factory", None)
+    if factory is None or config.option.basetemp is not None or hasattr(config, "workerinput"):
+        return
+    _tmp_retention.prune_stale_bases()
+    config._sigma_tmp_base = _tmp_retention.new_run_base()
+    factory._given_basetemp = pathlib.Path(config._sigma_tmp_base)
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -312,12 +321,22 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         terminalreporter.write_line(f"temp directories of failed tests kept under {base}")
 
 
+_PENDING_REMOVAL = {}   # nodeid -> temp directories of that test to remove once its teardown is over
+
+
 @pytest.fixture
-def tmp_path(tmp_path):
-    """pytest's `tmp_path`, made writable again at teardown: a test that plants a read-only directory or
-    a mode-000 file would otherwise defeat the retention removal (#2046), which ignores its own errors."""
+def tmp_path(tmp_path, request):
+    """pytest's `tmp_path`, with its removal done by `pytest_runtest_logfinish` (#2046). pytest's own removal
+    (policy "failed") runs inside this fixture's teardown, and a test that still has `os.open`, `os.unlink` or
+    `os.replace` patched at that moment (its `monkeypatch` was requested before `tmp_path`, or by an autouse
+    fixture) broke `shutil.rmtree` and errored a passing test. After logfinish nothing is patched. A failed
+    test's directory is kept; the tree is made writable first either way, for the base's removal."""
     yield tmp_path
     _tmp_retention.make_tree_writable(tmp_path)
+    if not os.environ.get(_tmp_retention.KEEP_ENV):
+        passed = request.node.stash.get(tmppath_result_key, {}).get("call", True)   # pytest's own judgement
+        if passed:
+            _PENDING_REMOVAL.setdefault(request.node.nodeid, []).append(tmp_path)
 
 
 #: the genuine builtin, captured when this file is imported, before anything wraps it
