@@ -194,3 +194,15 @@ def test_a_scalar_gates_parent_never_crashes_the_stop_gate_read(tmp_path):
         repo = tmp_path / ("p%r" % (value,))
         repo.mkdir()
         assert _run(_scalar_repo(repo, value)) == "", value
+
+
+def test_many_fresh_plans_allow_the_stop_not_sigpipe_block(tmp_path):
+    # #2348: same `find | grep -q` under pipefail as plan_gate.sh; many fresh plans (a fresh clone)
+    # made find die of SIGPIPE and the Stop gate block despite a fresh plan.
+    repo = _enabled_repo(tmp_path)
+    plans = repo / ".sdlc" / "plans"
+    plans.mkdir()
+    for i in range(3000):
+        plans.joinpath(f"plan-{i:05d}-" + "x" * 120 + ".md").write_text("# plan\n")
+    for _ in range(5):
+        assert _run(repo) == ""
