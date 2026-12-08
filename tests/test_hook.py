@@ -345,4 +345,3 @@ def test_a_very_large_question_with_a_code_word_is_classified_code_not_ask():
     prompt = "how do we do this? create the module\n" + ("padding line with no keywords\n" * 20000)
     ctx = _run(prompt)["hookSpecificOutput"]["additionalContext"]
     assert "CODE CHANGE" in ctx
-
