@@ -227,6 +227,17 @@ ENFORCEMENT_GATES = (
                   "COLLABORATOR commenter (others are ignored with a stderr note) and an unreadable "
                   "comment list parks the merge (as does an unreadable review decision under `approval`)",
      "readme": "PR review gate (on by default)"},
+    {"control": "Merge waits for the independent review of the PR head (#2049)",
+     "function": "_independent_review_hold", "kind": "python-gate", "hosts": "all",
+     "enabled_by": ("work.enabled",), "settings": (),
+     "mechanism": "before a merge or arm, `merge()` parks when a published independent review generation "
+                  "for this goal and PR exists and none covers the current head (a push invalidates an "
+                  "earlier approval), when the latest one for the head has no verdict yet, or when it "
+                  "recorded `block`; an unreadable manifest or result holds (fail closed); read from "
+                  "durable state only, so a relaunch holds exactly as the process that started the review did",
+     "condition": "a goal with no published review generation for the PR is not held by this gate, and a "
+                  "review that was never published as a generation leaves no record to hold on; the other "
+                  "merge gates decide as before"},
     {"control": "Invocation adapter gate on the autonomous approval post (opt-in)",
      "function": "_invocation_refusal", "kind": "python-gate", "hosts": "all",
      "enabled_by": ("invocation.adapter",), "settings": ("invocation.ttl_seconds",),
