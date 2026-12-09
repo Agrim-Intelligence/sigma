@@ -118,7 +118,9 @@ def test_merge_with_no_parts_refuses(tmp_path):
 
 
 def test_end_to_end_a_real_test_file_gets_its_edges(tmp_path):
-    """(A file of at most 200 tests: above that the collection RSS guard exited 3 here inside a large xdist worker, reporting a peak close to the worker's own (likely an inherited maxrss; not isolated).) The conftest wiring: a real test file run under the variable yields its script edge, via merge."""
+    """The conftest wiring: a real test file run under the variable yields its script edge, via merge."""
+    # A file of at most 200 tests: the collection RSS guard exited 3 for tests/test_sources.py (330 tests) here
+    # inside a large xdist worker, at a peak close to the worker's own (likely an inherited maxrss; not isolated).
     out = tmp_path / "deps.json"
     env = _clean_env(SIGMA_RECORD_TEST_DEPS=str(out))
     p = subprocess.run([sys.executable, "-m", "pytest", "tests/test_red_green_regression.py", "-q", "-p", "no:cacheprovider",
