@@ -91,7 +91,7 @@ def test_a_known_target_outside_production_roots_with_a_dependent_selects(tree):
 
 
 def test_a_known_target_selects_its_dependents_and_an_unknown_non_production_path_is_ignored(tree):
-    write_map(tree, {"tests/test_other.py": ["docs/x.md"]})
+    write_map(tree, {**{t: [] for t in TESTS}, "tests/test_other.py": ["docs/x.md"]})   # every test keyed (#2454)
     assert pick(tree, ["docs/x.md"])["files"] == ["tests/test_a.py", "tests/test_other.py"]
     assert pick(tree, ["docs/y.md"])["files"] == ["tests/test_a.py"]
 

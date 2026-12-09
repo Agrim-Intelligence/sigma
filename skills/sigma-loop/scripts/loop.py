@@ -9210,9 +9210,16 @@ def _dispatch(argv):
                 _w = [r for r in _rows if r.get("kind") == "phase_waived"]
                 if work.phase_gate_on(config) and any(r.get("kind") == "verdict" and r.get("route") == "inline"
                                                       for r in _rows):
-                    print("loop: WARNING: a review route is INLINE here, so the different-agent and "
-                          "one-subagent-per-phase checks did not apply to this goal (the phases are recorded, "
-                          "not proved independent)", file=sys.stderr)
+                    if (config.get("review") or {}).get("independent") is False:    # #2450: opt-out, not "maker reviewed"
+                        print("loop: WARNING: review.independent is false, so the different-agent and "
+                              "one-subagent-per-phase checks did not apply to this goal: the phases are recorded, "
+                              "not proved independent (a review may still have gone to a fresh subagent; "
+                              "nothing here proves it did)", file=sys.stderr)
+                    else:
+                        print("loop: WARNING: a review route is INLINE here (reviewed inline by the maker, the host "
+                              "cannot spawn a reviewer), so the different-agent and one-subagent-per-phase checks "
+                              "did not apply to this goal (the phases are recorded, not proved independent)",
+                              file=sys.stderr)
             except Exception:                # noqa: BLE001 - a diagnostic never costs a terminal record
                 _w = []
             if _w:
