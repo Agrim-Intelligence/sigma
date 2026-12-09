@@ -4,6 +4,7 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **`tests/test_dep_recorder.py` passes in a git worktree (#2429)**: `test_writes_outside_paths_temp_and_git_are_ignored` opened `<repo>/.git/HEAD`, which raised `NotADirectoryError` where `.git` is a file; it now asks `git rev-parse --absolute-git-dir`, and a new test runs it inside a real linked worktree.
 ## 1.0.41 — 2026-12-09 — faster and narrower test runs: workers sized from measured memory, heaviest first, a recorded test-to-file map, plus fixes
 
 Test runs start more workers where memory allows, run the heaviest tests first with work stealing, and stage the onboarding control. A recorded test-to-file map, with directory edges, narrows affected-only selection and fails closed, and the nightly run refreshes it. Also opt-in `verify.scope: goal` and `work.review_status`, and fixes.
