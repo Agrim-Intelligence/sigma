@@ -339,6 +339,87 @@ def test_ensure_ignore_skips_a_dir_already_covered_and_adds_the_rest(tmp_path):
     assert ".sdlc/state/" in added and ".sdlc/work/" in added   # only the missing ones
 
 
+def _git_ignores(root, rel):
+    return subprocess.run(["git", "-C", str(root), "check-ignore", "--quiet", rel]).returncode == 0
+
+
+def test_reinit_leaves_gitignore_byte_identical_when_globs_already_cover(tmp_path):
+    """#2448: a `.gitignore` that already ignores every runtime dir by GLOB (`.sdlc/*`, `/*-out/`,
+    the shape this repository commits) is not rewritten: the old textual check read `.sdlc/*` as
+    covering nothing and appended six lines, leaving `M .gitignore` in the root checkout."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    text = "*.pyc\n.sdlc/*\n!.sdlc/plans/\n/*-out/"                # no trailing newline, either
+    (tmp_path / ".gitignore").write_bytes(text.encode())
+    for t in setup.RUNTIME_IGNORES:                               # the premise: git agrees
+        assert _git_ignores(tmp_path, t + "probe")
+    added, skipped = setup.ensure_ignore(str(tmp_path), scope="tracked")
+    assert added == [] and set(skipped) == set(setup.RUNTIME_IGNORES)
+    assert (tmp_path / ".gitignore").read_bytes() == text.encode()
+
+
+def test_reinit_is_byte_identical_whatever_the_rule_order(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for order in (list(setup.RUNTIME_IGNORES), list(reversed(setup.RUNTIME_IGNORES))):
+        (tmp_path / ".gitignore").write_text("a/\n" + "".join(t + "\n" for t in order))
+        before = (tmp_path / ".gitignore").read_bytes()
+        setup.ensure_ignore(str(tmp_path), scope="tracked")
+        assert (tmp_path / ".gitignore").read_bytes() == before
+
+
+def test_first_init_then_second_init_changes_nothing(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    setup.ensure_ignore(str(tmp_path), scope="tracked")
+    first = (tmp_path / ".gitignore").read_bytes()
+    assert setup.ensure_ignore(str(tmp_path), scope="tracked")[0] == []
+    assert (tmp_path / ".gitignore").read_bytes() == first
+
+
+def test_glob_coverage_clauses_each_still_add_when_they_do_not_cover(tmp_path):
+    """Each clause of the glob matcher, broken on its own, must let a non-covering rule through."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    cases = {
+        "anchored rule vs deeper path": "/state/\n",             # root-level `state` only
+        "negation re-includes the dir": ".sdlc/*\n!.sdlc/state/\n",
+        "wrong segment count": "/*\n!/.sdlc\n",
+        "unanchored glob that cannot match": "*.log\n",
+        "double star is one segment, not any depth": "**/**/never/\n",
+    }
+    for label, text in cases.items():
+        (tmp_path / ".gitignore").write_text(text)
+        added, _ = setup.ensure_ignore(str(tmp_path), scope="tracked")
+        assert ".sdlc/state/" in added, label
+    # and the matcher agrees with git on the first of them
+    (tmp_path / ".gitignore").write_text(cases["negation re-includes the dir"])
+    assert not _git_ignores(tmp_path, ".sdlc/state/probe")
+
+
+def test_glob_coverage_matches_git_for_unanchored_and_anchored_rules(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for text, target, expect in [
+        ("state/\n", ".sdlc/state/", True),                     # unanchored basename, any depth
+        ("/state/\n", ".sdlc/state/", False),                   # anchored at root only
+        (".sdlc/s*\n", ".sdlc/state/", True),
+        ("/.sdlc/\n", ".sdlc/state/", True),
+        ("*-out/\n", "graphify-out/", True),
+        ("/*-out\n", "graphify-out/", True),
+        ("[gh]raphify-out/\n", "graphify-out/", True),
+        ("**/state/\n", ".sdlc/state/", True),
+        (".sdlc/**\n", ".sdlc/state/", True),
+    ]:
+        (tmp_path / ".gitignore").write_text(text)
+        assert setup._ignore_covers(text, target) is expect, (text, target)
+        assert _git_ignores(tmp_path, target + "probe") is expect, (text, target)
+
+
+def test_local_scope_still_writes_exclude_and_leaves_gitignore_alone(tmp_path):
+    (tmp_path / ".git" / "info").mkdir(parents=True)
+    (tmp_path / ".gitignore").write_text(".sdlc/*\n")
+    added, _ = setup.ensure_ignore(str(tmp_path), scope="local")
+    assert added == ["graphify-out/"]                             # the glob covers the .sdlc ones
+    assert (tmp_path / ".gitignore").read_text() == ".sdlc/*\n"
+    assert "graphify-out/" in (tmp_path / ".git" / "info" / "exclude").read_text()
+
+
 # ------------------------------------------------------------------ ignore_status
 
 
