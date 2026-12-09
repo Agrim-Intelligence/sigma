@@ -401,7 +401,9 @@ def _record(tmp_path, action, env_value="1", text=None):
     env["SIGMA_RECORD_TEST_DEPS"] = str(tmp_path / "deps.json")
     if env_value is not None:
         env["SIGMA_RECORD_FUNCS"] = env_value
-    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path, env=env)
+    # -I: an outer recorded run puts its boot directory on PYTHONPATH of every child; this probe is its own recorder and
+    # must not start with that tracer already holding the monitoring tool id.
+    p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=tmp_path, env=env)
     assert p.returncode == 0, p.stderr
     docs = []
     for part in sorted(tmp_path.glob("deps.json.part.*")):

@@ -78,7 +78,10 @@ def test_environment_is_scrubbed_and_home_is_kept_on_purpose(world, monkeypatch)
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)    # so only the runner can put it there
     go(world)
     seen = fake.runs(world["side"])[-1]
-    assert seen["pythonpath"] is None and seen["venv"] is None and seen["pytest_vars"] == []
+    # A run with SIGMA_RECORD_FUNCS set (the nightly's function recording, #2433) has the recorder put its own boot
+    # directory on the child's PYTHONPATH after the runner scrubbed it; that directory is the only value let through.
+    recorder_dir = str(pathlib.Path(__file__).resolve().parent / "_funcs_boot") if os.environ.get("SIGMA_RECORD_FUNCS") else None
+    assert seen["pythonpath"] in (None, recorder_dir) and seen["venv"] is None and seen["pytest_vars"] == []
     assert seen["bytecode"] == "1"
     assert seen["home"] == os.environ["HOME"]
 
