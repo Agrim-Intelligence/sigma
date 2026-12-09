@@ -131,3 +131,14 @@ def test_sampler_sees_a_grandchild_that_holds_memory():
 def test_no_command_is_a_usage_error_not_a_silent_pass():
     r = subprocess.run([sys.executable, str(SAMPLER)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 2 and "ci_mem_sampler.py [--interval" in r.stderr
+
+
+def test_summary_prints_when_the_wrapper_is_terminated():
+    import signal
+    import time
+    p = subprocess.Popen([sys.executable, str(SAMPLER), "--interval", "0.1", "--", sys.executable, "-c", "import time; time.sleep(60)"],
+                         stderr=subprocess.PIPE, text=True)
+    time.sleep(1.0)
+    p.send_signal(signal.SIGTERM)
+    _, err = p.communicate(timeout=60)
+    assert "ci_mem_sampler: peak tree RSS" in err
