@@ -64,3 +64,14 @@ def test_a_passing_test_with_os_patched_still_has_its_dir_removed(monkeypatch, t
     monkeypatch.setattr(os, "open", refuse)
     monkeypatch.setattr(os, "unlink", refuse)
     monkeypatch.setattr(os, "replace", refuse)
+
+
+@pytest.mark.skipif(not os.environ.get("PROBE_SIBLINGS"), reason="only the sibling-directory scenario")
+@pytest.mark.parametrize("n", range(3))
+def test_a_sibling_named_after_tmp_path_does_not_collide_with_the_next_test(tmp_path, n):
+    """The shape of tests/test_redteam_blockers.py's `-outdir`: made without exist_ok beside tmp_path, and
+    the next parametrization gets the same numbered name once the last one is removed (#2418)."""
+    sibling = tmp_path.parent / (tmp_path.name + "-outdir")
+    sibling.mkdir()
+    (sibling / "f").write_text("x")
+    _record(sibling)

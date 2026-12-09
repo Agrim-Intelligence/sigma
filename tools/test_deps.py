@@ -89,6 +89,9 @@ def merge(out):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[1] in ("--help", "-h"):
+        print("usage: test_deps.py merge [--require-complete] <path>\n\n" + __doc__)
+        return 0
     strict = "--require-complete" in argv
     argv = [a for a in argv if a != "--require-complete"]
     if len(argv) != 3 or argv[1] != "merge":

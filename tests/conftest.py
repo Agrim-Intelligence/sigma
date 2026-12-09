@@ -126,7 +126,8 @@ def pytest_runtest_logfinish(nodeid, location):
     (#2046), now that every fixture (a `monkeypatch` of `os` among them) has been undone."""
     _dep_recorder.set_current(None)
     for path in _PENDING_REMOVAL.pop(nodeid, ()):
-        _tmp_retention.force_rmtree(path)
+        if _tmp_retention.force_rmtree(path):
+            _tmp_retention.remove_siblings(path)    # its numbered name is free again (#2418)
 
 
 def pytest_itemcollected(item):
@@ -253,10 +254,30 @@ def _scripts_load_fresh_at_test_time(request):
 # #1939 follow-up: the per-account GraphQL bucket (gh_quota) lives in the machine-wide resource state folder, and a
 # test run wrote this machine's real bucket. Set before any script is collected: every test gets a session temp
 # folder unless the caller set one; tests of the default location pass their own env or monkeypatch it already.
-_OWN_RESOURCE_DIR = None   # set only by the process that creates it (an xdist worker inherits the env var), removed at session end (#2046)
-if not os.environ.get("SIGMA_RESOURCE_DIR"):
-    import tempfile
-    _OWN_RESOURCE_DIR = os.environ["SIGMA_RESOURCE_DIR"] = tempfile.mkdtemp(prefix="sigma-test-resource-")
+_OWN_RESOURCE_DIR = None   # set only by the process that creates it, removed at that process's exit (#2046)
+_INHERITED_ENV = "SIGMA_TEST_RESOURCE_DIR_OWNER"   # the folder a controller made, so a worker can tell it is not the caller's
+
+
+def claim_resource_dir(env, make=None):
+    """Return the folder this process made for itself, or None when it keeps the caller's.
+
+    A caller-set SIGMA_RESOURCE_DIR is kept (a test of the default location passes its own). Otherwise this
+    process makes a temp folder and records it in `_INHERITED_ENV`. An xdist worker inherits both
+    variables, sees its SIGMA_RESOURCE_DIR equal to the recorded one, and makes its OWN folder, so no two workers
+    share one per-account GraphQL bucket (a refusal one test records must not hold another's CLI, #2425)."""
+    if make is None:
+        import tempfile
+        make = lambda: tempfile.mkdtemp(prefix="sigma-test-resource-")
+    current = env.get("SIGMA_RESOURCE_DIR")
+    if current and current != env.get(_INHERITED_ENV):
+        return None
+    mine = make()
+    env["SIGMA_RESOURCE_DIR"] = mine
+    env[_INHERITED_ENV] = mine   # every maker records, so a pytest started by a worker's test also separates its workers
+    return mine
+
+
+_OWN_RESOURCE_DIR = claim_resource_dir(os.environ)
 
 
 def pytest_configure(config):
