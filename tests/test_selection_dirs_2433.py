@@ -8,6 +8,7 @@ treating a directory edge as excusing an unmapped production file; accepting a v
 import datetime
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -108,6 +109,21 @@ def test_convert_a_version_one_map_at_its_commit(repo, tmp_path_factory):
     assert r["version"] == 2 and r["dirs"] == {"tests/a.py": ["docs/"]} and r["generated"] == "2026-12-09T00:00:00Z"
     with pytest.raises(SystemExit):                       # a converted map is not converted twice
         td.convert(str(dst), str(dst.with_name("again.json")), root=str(repo))
+
+
+def test_convert_is_atomic_and_cleans_its_temp_file(repo, tmp_path_factory, monkeypatch):
+    src = tmp_path_factory.mktemp("a") / "in.json"
+    dst = src.with_name("out.json")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    src.write_text(json.dumps({"version": 1, "commit": head, "files": {"tests/b.py": ["README.md"]}}))
+    dst.write_text("OLD")
+    def boom(*a, **k):
+        raise OSError("replace failed")
+    monkeypatch.setattr(td.os, "replace", boom)
+    with pytest.raises(OSError):
+        td.convert(str(src), str(dst), root=str(repo))
+    assert dst.read_text() == "OLD"                       # the existing output is never half-written
+    assert not os.path.exists(str(dst) + ".tmp")          # and no temp sibling is left
 
 
 # ---- selection -------------------------------------------------------------------------------------------------

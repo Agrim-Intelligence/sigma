@@ -164,10 +164,17 @@ def convert(src, dst, ref=None, root=None):
     files, dirs = split_universe(files, tracked)
     result = {"version": 2, "commit": data.get("commit"), "generated": data.get("generated"),
               "files": {k: sorted(v) for k, v in sorted(files.items())}, "dirs": dict(sorted(dirs.items()))}
-    with open(dst + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=1)
-        fh.write("\n")
-    os.replace(dst + ".tmp", dst)
+    try:
+        with open(dst + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(result, fh, indent=1)
+            fh.write("\n")
+        os.replace(dst + ".tmp", dst)
+    except BaseException:          # a failed write leaves no half-written sibling behind
+        try:
+            os.unlink(dst + ".tmp")
+        except OSError:
+            pass
+        raise
     return result
 
 
