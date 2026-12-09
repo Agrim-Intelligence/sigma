@@ -6476,7 +6476,7 @@ def readiness_check(sdlc_dir, goal, config, source):
         return "PROCEED"
     if not isinstance(body, str) or not body.strip():
         return "PROCEED"
-    missing = ib.readiness_missing(body, config)
+    missing = ib.drop_recorded(ib.readiness_missing(body, config), sdlc_dir, goal)      # #2449
     if not missing:
         return "PROCEED"
     detail = "not agent-ready: missing " + ", ".join("`## %s`" % m for m in missing)

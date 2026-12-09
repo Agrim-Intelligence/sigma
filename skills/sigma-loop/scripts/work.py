@@ -4698,7 +4698,7 @@ def _readiness_refusal(sdlc_dir, config, goal):
     except Exception as exc:                # noqa: BLE001 - fail open: the next start retries
         print(f"readiness: check skipped, goal body unreadable ({exc})", file=sys.stderr)
         return None
-    missing = ib.check(body, required)
+    missing = ib.drop_recorded(ib.check(body, required), sdlc_dir, goal)      # #2449: a drafted record counts
     if not missing:
         return None
     detail = "goal is not agent-ready: missing " + ", ".join(f"`## {m}`" for m in missing)

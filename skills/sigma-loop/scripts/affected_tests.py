@@ -161,7 +161,7 @@ def _map_files(plan, root, missing_ok=False):
     for _cid, value in bullets:
         if not value or re.match(r"(?i)(none|untestable)\b", value):
             return None, "a ## Test map entry is %s, so the impact is not declared" % (value.split(":")[0] or "empty")
-        for part in (p.strip() for p in value.split(",")):
+        for part in reuse.map_parts(value):
             if ">" in part or re.match(r"[a-z][a-z0-9_-]*:\s", part):
                 return None, "a ## Test map entry is runner-form (%s), which this selection does not judge" % part[:40]
             name = part.split("::")[0].strip()

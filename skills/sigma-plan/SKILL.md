@@ -16,7 +16,7 @@ Selection triggers: [selection](references/selection.md).
 ## Context-efficient inspection
 
 Locate first: `rg --files` for paths, `rg -n` for symbols or claims. Read only the
-relevant lines in a bounded range, widening only when the boundary is unclear; never dump whole files or broad search output. Save bulky test or diagnostic output to a
+relevant lines in a bounded range, widening only when unclear; never dump whole files or broad searches. Save bulky test or diagnostic output to a
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
@@ -33,16 +33,16 @@ State these when a plan creates or reshapes a module ([design principles](refere
 
 ## 3. Tasks — right-sized + bite-sized
 - A **task** is the smallest unit with its own test cycle worth a reviewer's gate, ending in an **independently testable deliverable**; fold setup/docs into the task needing them. Split only where a reviewer could reject one and approve its neighbor.
-- Each **step** is one action (~2–5 min): *write the failing test → run it, watch it fail → minimal code to pass → run, green.* Steps never end in a literal commit: `sigma-loop` step 6's `work.py commit` is the ONLY commit for this goal, made once by the orchestrator, and a step that runs `git commit` defeats its secret scan (`sigma-loop`'s no-phase-commits rule); leave the worktree uncommitted.
+- Each **step** is one action (~2–5 min): *write the failing test → watch it fail → minimal code to pass → green.* Steps never end in a literal commit: `sigma-loop` step 6's `work.py commit` is the ONLY commit for this goal, made once by the orchestrator, and a step that runs `git commit` defeats its secret scan (`sigma-loop`'s no-phase-commits rule); leave the worktree uncommitted.
 
 ## 4. Definition of done
 Each task's proof: command, expected output, the goal's `done_when`.
 
 Write `## Tests`: 1–25 backticked pytest selectors (or `runner: path > suite > test`), one per bullet, or `none: <reason>` (docs-only).
 
-A file selector covers every collected test. A base-green test ends ` pin: <reason>` (owes no red). Else `work.py pr --no-tests <reason>`.
+A file selector covers its tests. A base-green test ends ` pin: <reason>` (owes no red). Else `work.py pr --no-tests <reason>`.
 
-Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`); else all run.
+Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`); else all run. Values: `tests/x.py::test_a`, bare or in backticks.
 
 After step 5, run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`: exit 2 fails Plan; fix what it names.
 
