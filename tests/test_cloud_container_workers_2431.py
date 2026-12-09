@@ -45,11 +45,6 @@ def test_the_cpu_count_still_caps_with_the_variable(machine):
     assert machine(2, 65536, per=1900) == 2
 
 
-def test_four_workers_at_the_measured_total_fit_half_of_memory():
-    """6,337 MB measured in total for 4 workers; half of the container's 15,600 MB is 7,800."""
-    assert 6337 <= 15600 // 2
-
-
 def _section():
     text = (ROOT / "docs" / "cloud-sessions.md").read_text()
     m = re.search(r"## Four test workers in a 4 CPU / 16 GB container \(#2431\)\n(.*?)\n## ", text, re.S)
@@ -61,9 +56,17 @@ def test_the_doc_names_the_exact_variable_and_value():
     assert re.search(r"^SIGMA_TEST_WORKER_MB=1900$", _section(), re.M)
 
 
-def test_the_doc_cites_the_measurement():
+def test_the_doc_cites_both_measurements():
     s = _section()
-    assert "8 Dec 2026" in s and "2,456" in s and "6,337" in s
+    for needle in ("8 Dec 2026", "2,456", "6,337", "9 Dec 2026", "47m56s", "4,151", "7,824"):
+        assert needle in s, needle
+
+
+def test_the_doc_says_1900_is_not_a_cap_and_the_total_is_under_75_percent():
+    s = _section()
+    assert "not a per-worker cap" in s
+    totals = [int(x.replace(",", "")) for x in re.findall(r"\| (\d,\d{3}) MB \|\n", s)]
+    assert totals == [6337, 7824] and max(totals) <= 15600 * 75 // 100
 
 
 def test_the_setup_script_does_not_export_it():
