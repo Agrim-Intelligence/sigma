@@ -4,6 +4,7 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **`resource_lease.py wait` no longer holds when the resource mode is `off` (#2434)**: the CLI passed only the config block to the guard, so `SIGMA_RESOURCE_MODE=off` was ignored and a busy machine exited 10 as in `enforce`; the CLI now resolves the mode with `resource_guard.resolve_mode` (environment, then `resource.mode`, then `enforce`), and `enforce` is unchanged.
 - **`tests/test_dep_recorder.py` passes in a git worktree (#2429)**: `test_writes_outside_paths_temp_and_git_are_ignored` opened `<repo>/.git/HEAD`, which raised `NotADirectoryError` where `.git` is a file; it now asks `git rev-parse --absolute-git-dir`, and a new test runs it inside a real linked worktree.
 ## 1.0.41 — 2026-12-09 — faster and narrower test runs: workers sized from measured memory, heaviest first, a recorded test-to-file map, plus fixes
 
