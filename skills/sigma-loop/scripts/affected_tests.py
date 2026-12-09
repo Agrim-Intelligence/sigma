@@ -6,7 +6,8 @@ configured the command is derived from a plain pytest `verify.command` (`derive`
 
   selection = the test files named by the plan's `## Test map`  +  the per-feature group  +  the always-run set
               (+ when a recorded dependency map exists, #2399: every changed test file and every test file whose recorded
-              dependencies include a changed path).
+              dependencies include a changed path; and, #2454, every test file on disk that is no key in the map: it ran with no
+              entry or was added after the map was recorded, so nothing says what it depends on and it fails closed).
 
 The recorded map is `tools/test_deps.json` (or `verify.affected.map`), the file `tools/test_deps.py merge` writes. It is read
 only; it FAILS CLOSED to a full run when it is unreadable, older than `verify.affected.map_max_age_days` (default 7), or a
@@ -37,6 +38,7 @@ import json
 import pathlib
 import re
 import shlex
+import subprocess
 
 FEATURE_PREFIX = "feature/"
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -137,7 +139,7 @@ def not_applicable_reason(config, base):
 
 def _full(reason):
     return {"full": True, "files": [], "omitted": 0, "command": None, "reason": reason, "group": 0,
-            "always": 0, "from_map": None, "from_dirs": None}
+            "always": 0, "from_map": None, "from_dirs": None, "unmapped": None}
 
 
 DEFAULT_MAP = "tools/test_deps.json"
@@ -204,6 +206,32 @@ def _load_map(root, name, explicit, max_age):
     return files, dirs, None
 
 
+def _is_test_file(path):
+    return path.startswith("tests/") and pathlib.PurePosixPath(path).name.startswith("test_") and path.endswith(".py")
+
+
+def _tracked_tests(root):
+    """-> sorted tracked test files (`git ls-files tests/`; every file on disk under `tests/` when git cannot say, as in
+    a tree that is not a repository), using the test-file naming `_from_map` applies to a changed path."""
+    try:
+        done = subprocess.run(["git", "ls-files", "-z", "--", "tests/"], cwd=str(root), capture_output=True, timeout=60)
+        names = done.stdout.decode("utf-8", "replace").split("\0") if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        names = None
+    if names is None:
+        base = pathlib.Path(root)
+        names = [p.relative_to(base).as_posix() for p in (base / "tests").rglob("test_*.py")] if (base / "tests").is_dir() else []
+    return sorted({pathlib.PurePosixPath(n).as_posix() for n in names if n and _is_test_file(n)})
+
+
+def _unmapped(root, files, dirs, taken):
+    """#2454: every test file on disk that is no key in the map (it ran with no entry when the map was recorded, or was
+    added after), not already in `taken`. Nothing is known about what it depends on, so it fails closed: it runs. A
+    tracked file deleted in the worktree has nothing to run and is skipped."""
+    keys = set(files) | set(dirs or ())
+    return {n for n in _tracked_tests(root) if n not in keys and n not in taken and listed_problem(root, n) is None}
+
+
 def _under(path, directory):
     return directory == "./" or path.startswith(directory)
 
@@ -218,8 +246,7 @@ def _from_map(files, changed, name, root, dirs=None):
     for path in changed:
         path = pathlib.PurePosixPath(path).as_posix()
         by_dir |= {test for test, ds in (dirs or {}).items() if any(_under(path, d) for d in ds)}
-        is_test = path in files or (path.startswith("tests/") and pathlib.PurePosixPath(path).name.startswith("test_")
-                                    and path.endswith(".py"))
+        is_test = path in files or _is_test_file(path)
         if is_test:
             picked.add(path)
         dependents = {test for test, deps in files.items() if path in deps}
@@ -366,6 +393,11 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
             from_map = len(extra)
             from_dirs = len(extra & by_dir)
             mapped_all = mapped | extra
+        unmapped = None
+        if recorded is not None:
+            found = _unmapped(root, recorded, dir_edges, mapped_all)
+            unmapped = len(found)
+            mapped_all = mapped_all | found
         group = set()
         directory = _group_dir(root, sdlc_name, unit)
         for member in sorted(directory.glob("*.txt")) if directory.is_dir() else ():
@@ -384,7 +416,8 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
             return _full("nothing in the selection exists yet")
         return {"full": False, "files": files, "omitted": len(gone), "omitted_why": gone, "reason": "affected-only",
                 "command": conf["command"].replace("{files}", shlex.join(files)), "group": len(group),
-                "always": len(always), "mapped": sorted(mapped), "from_map": from_map, "from_dirs": from_dirs}
+                "always": len(always), "mapped": sorted(mapped), "from_map": from_map, "from_dirs": from_dirs,
+                "unmapped": unmapped}
     except Exception as exc:                         # noqa: BLE001 - every doubt is the full suite
         return _full("the selection failed (%s)" % type(exc).__name__)
 
@@ -407,9 +440,10 @@ def describe(selection, seconds):
         return "affected-tests: full suite (%s); %.1fs" % (selection["reason"], seconds)
     mapped = selection.get("from_map")
     return ("affected-tests: affected-only, selected %d file(s) (%d from the feature group, %d from "
-            "always.txt%s), left out %d listed file(s) (missing, outside the repository, or not a regular file); %.1fs. Not a full green." % (
+            "always.txt%s%s), left out %d listed file(s) (missing, outside the repository, or not a regular file); %.1fs. Not a full green." % (
                 len(selection["files"]), selection["group"], selection.get("always", 0),
                 "" if mapped is None else ", %d from the recorded dependency map%s" % (
                     mapped, "" if selection.get("from_dirs") is None else " (%d of them by a directory edge)" % selection["from_dirs"]),
+                "" if selection.get("unmapped") is None else ", %d with no entry in the map" % selection["unmapped"],
                 selection["omitted"],
                 seconds))
