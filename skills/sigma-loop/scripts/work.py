@@ -298,12 +298,12 @@ ENFORCEMENT_GATES = (
                   "`credential-assignment` by exact line hash (printed by `work.py line-hash`) or "
                   "exact path, and an agent removes the literal or parks, never adds an entry; a "
                   "small explicit synthetic-fixture list exempts known test values"},
-    {"control": "Plan must be on the goal branch before PR", "function": "_plan_missing_from_branch",
+    {"control": "Plan must be on the goal branch before PR", "function": "_missing_branch_files",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",), "settings": (),
      "mechanism": "refuses `work.py pr` while the goal's plan exists on disk but is not committed "
                   "on the goal branch"},
     {"control": "Research dossier must be on the branch before PR",
-     "function": "_research_missing_from_branch", "kind": "python-gate", "hosts": "all",
+     "function": "_missing_branch_files", "kind": "python-gate", "hosts": "all",
      "enabled_by": ("work.enabled",), "settings": (),
      "mechanism": "refuses `work.py pr` while the goal's research dossier exists on disk but is not "
                   "committed on the goal branch"},
@@ -2190,9 +2190,11 @@ def not_a_worktree_reason(sdlc_dir, path):
     code, top = _git_out(path, "rev-parse", "--show-toplevel")
     if code or not top or pathlib.Path(top).resolve() != path.resolve():
         return f"{path} is not a git worktree (a plain directory, or git cannot read it)"
-    mine, theirs = (_git_out(p, "rev-parse", "--path-format=absolute", "--git-common-dir")
-                    for p in (project_root(sdlc_dir), path))
-    if mine[0] or theirs[0] or not mine[1] or pathlib.Path(mine[1]).resolve() != pathlib.Path(theirs[1]).resolve():
+    def common(p):          # no `--path-format` (git 2.31+): a relative answer is relative to `p`
+        code, out = _git_out(p, "rev-parse", "--git-common-dir")
+        return None if code or not out else (pathlib.Path(p) / out).resolve()
+    mine, theirs = common(project_root(sdlc_dir)), common(path)
+    if mine is None or theirs is None or mine != theirs:
         return f"{path} is a worktree of another repository, not of {project_root(sdlc_dir)}"
     return ""
 
