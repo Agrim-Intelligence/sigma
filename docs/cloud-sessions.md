@@ -255,6 +255,25 @@ else is running. `<N>` is the smaller of the CPU count and half of that memory d
 its own copy of this arithmetic rather than importing the conftest; a test in the Sigma repository pins the two to the same
 answer. No row appears in a repository without that conftest hook. Measured only on the container the PR ran in.
 
+## Four test workers in a 4 CPU / 16 GB container (#2431)
+
+Sigma's own `sigma-cloud` containers (4 CPUs, MemAvailable about 15,600 MB) get three workers from `-n auto` under the
+default of 2500 MB a worker. The owner approved four there on 9 Dec 2026, by one environment variable and no change to the
+default formula for any other machine:
+
+```
+SIGMA_TEST_WORKER_MB=1900
+```
+
+Set it in the cloud environment's own **Environment variables** setting (outside this repository), not in `tools/cloud/setup.sh`:
+the setup script runs as root before the session and its exports do not reach the session's processes, and writing a global
+file from it would reach every machine that script runs on. With it, `15600 // 2 // 1900` is 4 on a 4 CPU container, and a
+container with less memory still gets fewer (a 7 GB one: 1). The 1900 figure is below the 2,456 MB worst worker measured on
+8 Dec 2026 (whole suite, 4 workers, 52.5 min, 6,337 MB in total, 16 GB, no swap; three workers took about 66 min); it rests on
+half of memory still holding the measured total, not on every worker staying under 1900. The verify command in `setup.sh`
+keeps its literal `-n 2` (the operator's approval is the hash of that string), so the variable changes `-n auto` runs only.
+A test in the Sigma repository (#2431) pins the arithmetic and this section.
+
 ## REST-first issue reads (#895 slice 2a)
 
 `gh_api.read_issue(run, number, fields, ...)` returns one issue in `gh issue view --json <fields>` shape.
