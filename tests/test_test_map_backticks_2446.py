@@ -65,3 +65,8 @@ def test_a_backticked_runner_name_holding_a_comma_matches_whole():
     covered = lambda test, exact_only=False: test == whole  # noqa: E731
     for value in (whole, "`%s`" % whole):
         assert reuse._value_errors("AC-1", value, covered, reuse._load("review_tests")) == []
+
+
+def test_odd_backtick_shapes_are_left_alone_and_named_not_covered():
+    for odd in ("``", "` `", "`tests/test_a.py::test_x, tests/test_b.py::test_y`"):
+        assert _errors(odd), odd

@@ -2447,7 +2447,7 @@ def _goal_readiness_rows(cfg, base, gh_cfg, run, github):
                                  "could not read the open goals (REST list failed); the count is UNKNOWN, not zero"))
             else:
                 required = ib.readiness_required(cfg)
-                lacking = [i for i in issues if ib.check(i.get("body") or "", required)]
+                lacking = [i for i in issues if ib.drop_recorded(ib.check(i.get("body") or "", required), base, i.get("number"))]      # #2449
                 more = "; %d+ unchecked" % _READINESS_BODY_CAP if len(issues) >= _READINESS_BODY_CAP else ""
                 name = "goal readiness: %d of %d checked open goal(s) lack %s%s" % (
                     len(lacking), len(issues), " / ".join("`## %s`" % r for r in required), more)

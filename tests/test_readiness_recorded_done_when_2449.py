@@ -1,7 +1,8 @@
 """#2449: readiness does not warn that `## Done when` is missing once an acceptance record exists.
 
-The record is what `acceptance.py record --draft` writes for an issue whose body has no criteria section. Each test
-builds the record the real way (`acceptance.record` with a draft), so a reader of some other file is red. The control
+The record is what `acceptance.py record --draft` writes for an issue whose body has no criteria section. These tests
+hand-write that file's shape and check it parses with `acceptance.read`; the doctor test in
+test_goal_readiness_init_doctor.py builds it with the real writer (`acceptance.record` with a draft). The control
 cases (no record, an unreadable record, a different missing section) keep the warning, so a guard that always drops
 the section is red too. This file never prints."""
 import importlib.util
