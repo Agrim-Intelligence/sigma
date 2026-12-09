@@ -6,6 +6,13 @@ child a test spawns). Standard library only, and only on Python 3.12+: ``sys.mon
 decorators, default values and docstring run at import, in the enclosing scope) is not recorded, and one that is
 entered is. Entered, not line-level: a branch of the function that did not run still counts, which can only select more.
 
+Import-time functions (the review of #2440): a module is executed once per process, so a function it calls while loading
+runs for the first test file that imports it and never again for the next file, which still consumes its result. Every
+function entered while a selected file's top-level code is running is therefore also noted, process-wide and not per test,
+as ``import_time``; ``affected_tests`` selects the whole file for a change to one. A top level that exits by an
+exception is never popped (``PY_UNWIND`` cannot be a local event), so every later entry of that process counts as
+import-time: more files selected, never fewer.
+
 Cost: a code object that is not a selected file is disabled after its first start (``DISABLE``), so it costs one callback
 per test file (``restart_events`` re-arms them at each file boundary, which is why a selected function also fires once per
 test file and then disables itself). Measured numbers are in the pull request that introduced this module.
@@ -43,6 +50,9 @@ class Tracer:
         self._cache = {}      # code filename -> repo-relative path or False
         self.started = False
         self._armed_for = None
+        self._stack = []       # top-level code objects of selected files that are executing right now
+        self.import_names = {}         # repo file -> names entered while a selected file's top level ran (process-wide)
+        self.dirty_import = {}
 
     def _rel(self, filename):
         rel = self._cache.get(filename)
@@ -61,13 +71,32 @@ class Tracer:
 
     def _on_start(self, code, offset):
         rel = self._rel(code.co_filename)
-        if rel is not False and self.current is not None:
-            names = self.hits.setdefault(self.current, {}).setdefault(rel, set())
-            name = code.co_qualname
-            if name not in names:
-                names.add(name)
-                self.dirty.setdefault(self.current, {}).setdefault(rel, set()).add(name)
+        if rel is False:
+            return sys.monitoring.DISABLE
+        name = code.co_qualname
+        if name == MODULE:
+            self._stack.append(code)
+            sys.monitoring.set_local_events(TOOL_ID, code, sys.monitoring.events.PY_RETURN)
+        elif self._stack:
+            seen = self.import_names.setdefault(rel, set())
+            if name not in seen:
+                seen.add(name)
+                self.dirty_import.setdefault(rel, set()).add(name)
+        if self.current is None:
+            return None                  # not attributable now: stay armed so the next entry is seen (never DISABLE here)
+        names = self.hits.setdefault(self.current, {}).setdefault(rel, set())
+        if name not in names:
+            names.add(name)
+            self.dirty.setdefault(self.current, {}).setdefault(rel, set()).add(name)
         return sys.monitoring.DISABLE
+
+    def _on_leave(self, code, offset, value):
+        if self._stack and self._stack[-1] is code:
+            self._stack.pop()
+        elif code in self._stack:
+            self._stack.remove(code)
+        sys.monitoring.set_local_events(TOOL_ID, code, 0)
+        return None
 
     def start(self):
         if self.started or not available() or not self.prefixes:
@@ -78,6 +107,7 @@ class Tracer:
         except ValueError:
             return False     # another tool owns the id: record nothing rather than fight it
         mon.register_callback(TOOL_ID, mon.events.PY_START, self._on_start)
+        mon.register_callback(TOOL_ID, mon.events.PY_RETURN, self._on_leave)
         mon.set_events(TOOL_ID, mon.events.PY_START)
         self.started = True
         return True
@@ -86,7 +116,8 @@ class Tracer:
         if self.started:
             mon = sys.monitoring
             mon.set_events(TOOL_ID, 0)
-            mon.register_callback(TOOL_ID, mon.events.PY_START, None)
+            for event in (mon.events.PY_START, mon.events.PY_RETURN):
+                mon.register_callback(TOOL_ID, event, None)
             mon.free_tool_id(TOOL_ID)
             self.started = False
 
@@ -96,6 +127,12 @@ class Tracer:
             self._armed_for = test
             if self.started:
                 sys.monitoring.restart_events()     # re-arm: a function disabled under the previous file fires again
+
+    def drain_import(self):
+        """-> {file: [names]} entered during a selected file's import since the last call, and clear it."""
+        out = {f: sorted(n) for f, n in sorted(self.dirty_import.items())}
+        self.dirty_import = {}
+        return out
 
     def drain(self):
         """-> {test: {file: [names]}} noted since the last drain (names sorted), and clear it."""

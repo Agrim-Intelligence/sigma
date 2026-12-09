@@ -164,6 +164,9 @@ def _on_disk(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "DISK", str(tmp_path), raising=False)
 
 
+IMPORT_TIME = {HUB: []}
+
+
 def _pick(changed, scopes, funcs=FUNCS, files=FILES, stats=None):
     picked, why, _ = at._from_map(files, changed, "tools/test_deps.json", DISK, None, funcs, scopes, stats)
     return picked, why
@@ -230,7 +233,7 @@ def _repo(tmp_path, new_hub_body):
     (tmp_path / "tools" / "test_deps.json").write_text(json.dumps({
         "version": 2, "commit": base, "generated": stamp,
         "files": {k: sorted(v) for k, v in FILES.items()}, "dirs": {},
-        "funcs": {t: {f: sorted(n) for f, n in v.items()} for t, v in FUNCS.items()}}))
+        "funcs": {t: {f: sorted(n) for f, n in v.items()} for t, v in FUNCS.items()}, "import_time": IMPORT_TIME}))
     return base
 
 
@@ -296,8 +299,9 @@ def test_a_version_1_map_ignores_funcs(tmp_path):
 
 # ---- merge -----------------------------------------------------------------------------------------------------
 
-def _log(funcs=None, child=None, text=None, spawned=None):
-    return {"funcs": {t: {f: set(n) for f, n in v.items()} for t, v in (funcs or {}).items()},
+def _log(funcs=None, child=None, text=None, spawned=None, starts=None, dones=None, py_spawns=None, import_time=None):
+    return {"starts": dict(starts or {}), "dones": dict(dones or {}), "py_spawns": dict(py_spawns or {}),
+            "import_time": {f: set(n) for f, n in (import_time or {}).items()}, "funcs": {t: {f: set(n) for f, n in v.items()} for t, v in (funcs or {}).items()},
             "child": {t: set(v) for t, v in (child or {}).items()}, "text_reads": {t: set(v) for t, v in (text or {}).items()},
             "spawned": {t: set(v) for t, v in (spawned or {}).items()}}
 
@@ -329,6 +333,43 @@ def test_a_spawned_file_needs_a_child_that_reported_it():
     base = {"funcs": {"tests/test_0.py": {HUB: ["a"]}}, "spawned": {"tests/test_0.py": [HUB]}}
     assert td.build_funcs(files, _log(**base), hub_fanin=1) == {}
     assert td.build_funcs(files, _log(child={"tests/test_0.py": [HUB]}, **base), hub_fanin=1) == {"tests/test_0.py": {HUB: ["a"]}}
+
+
+def test_a_child_that_started_and_never_reported_withholds_every_edge_of_the_test():
+    files = _edges(1)
+    funcs = {"tests/test_0.py": {HUB: ["a"]}}
+    assert td.build_funcs(files, _log(funcs=funcs, starts={"tests/test_0.py": 1}, dones={"tests/test_0.py": 1}), hub_fanin=1)
+    assert td.build_funcs(files, _log(funcs=funcs, starts={"tests/test_0.py": 2}, dones={"tests/test_0.py": 1}), hub_fanin=1) == {}
+
+
+def test_more_python_spawns_than_reports_withholds_the_edges_of_the_test():
+    files = _edges(1)
+    funcs = {"tests/test_0.py": {HUB: ["a"]}}
+    assert td.build_funcs(files, _log(funcs=funcs, py_spawns={"tests/test_0.py": 2}, dones={"tests/test_0.py": 2}), hub_fanin=1)
+    assert td.build_funcs(files, _log(funcs=funcs, py_spawns={"tests/test_0.py": 2}, dones={"tests/test_0.py": 1}), hub_fanin=1) == {}
+
+
+def test_import_time_functions_are_listed_per_hub_without_the_module_marker():
+    log = _log(funcs={"tests/test_0.py": {HUB: ["a"]}}, import_time={HUB: ["_load", "<module>"], "other.py": ["x"]})
+    assert td.build_import_time({"tests/test_0.py": {HUB: ["a"]}}, log) == {HUB: ["_load"]}
+
+
+def test_a_changed_import_time_function_selects_every_dependent():
+    funcs = {t: {f: set(n) for f, n in v.items()} for t, v in FUNCS.items()}
+    funcs[""] = {HUB: {"_load"}}
+    funcs["tests/test_a.py"][HUB] = {"alpha", "_load"}
+    picked, _ = _pick([HUB], {HUB: frozenset({"_load"})}, funcs=funcs)
+    assert picked == {"tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_text.py"}
+
+
+def test_funcs_without_an_import_time_entry_are_a_full_run(tmp_path):
+    base = _repo(tmp_path, OLD.replace("total = x + y", "total = x - y"))
+    path = tmp_path / "tools" / "test_deps.json"
+    data = json.loads(path.read_text())
+    del data["import_time"]
+    path.write_text(json.dumps(data))
+    got = _select(tmp_path, base, True)
+    assert got["full"] and "import_time" in got["reason"] or "unreadable" in got["reason"]
 
 
 def test_a_function_record_without_a_file_edge_is_ignored():
@@ -382,11 +423,13 @@ MOD = textwrap.dedent('''\
 ''')
 
 
-def _record(tmp_path, action, env_value="1", text=None):
+def _record(tmp_path, action, env_value="1", text=None, extra=None):
     """Run `action` in a fresh interpreter with the recorder installed over a synthetic repository; -> parsed journal lines."""
     root = tmp_path / "repo"
     (root / "skills" / "sigma-loop" / "scripts").mkdir(parents=True)
     (root / "skills" / "sigma-loop" / "scripts" / "mod.py").write_text(MOD)
+    for name, body in (extra or {}).items():
+        (root / "skills" / "sigma-loop" / "scripts" / name).write_text(body)
     (root / "tests").mkdir()
     code = textwrap.dedent(f"""
         import sys, os, json, importlib.util, subprocess, pathlib
@@ -469,6 +512,49 @@ def test_a_python_child_reports_the_functions_it_entered_under_the_spawning_test
 def test_a_text_read_is_noted_so_merge_can_withhold_the_edge(tmp_path):
     docs, _ = _record(tmp_path, LOAD_CALL + "; open(root / 'skills/sigma-loop/scripts/mod.py').read()")
     assert any(PATH in d.get("text_reads", {}).get("tests/test_probe.py", []) for d in docs)
+
+
+@needs_monitoring
+def test_a_function_called_while_the_file_loads_is_noted_as_import_time_process_wide(tmp_path):
+    imp = ("m = importlib.util.spec_from_file_location('m', root / 'skills/sigma-loop/scripts/imp.py'); "
+           "mod = importlib.util.module_from_spec(m); m.loader.exec_module(mod); mod.later()")
+    docs, _ = _record(tmp_path, imp, extra={"imp.py": "def _load():\n    return 1\nCONFIG = _load()\ndef later():\n    return CONFIG\n"})
+    names = {n for d in docs for n in (d.get("import_time") or {}).get("skills/sigma-loop/scripts/imp.py", [])}
+    assert "_load" in names and "later" not in names
+
+
+@needs_monitoring
+def test_a_function_entered_between_test_items_of_one_file_is_still_seen_afterwards(tmp_path):
+    action = LOAD_CALL.split(";")[0] + "; mod = importlib.util.module_from_spec(m); m.loader.exec_module(mod); r.set_current(None); mod.used(); r.set_current(str(root / 'tests/test_probe.py')); mod.used()"
+    docs, _ = _record(tmp_path, action)
+    assert "used" in _funcs(docs)["tests/test_probe.py"][PATH]
+
+
+@needs_monitoring
+def test_a_python_child_leaves_a_start_and_a_done_marker(tmp_path):
+    action = ("subprocess.run([sys.executable, str(root / 'skills/sigma-loop/scripts/mod.py')], cwd=root, "
+              "env={'PATH': os.environ['PATH']}, capture_output=True)")
+    docs, _ = _record(tmp_path, action)
+    assert sum(d.get("child_start", {}).get("tests/test_probe.py", 0) for d in docs) == 1
+    assert sum(d.get("child_done", {}).get("tests/test_probe.py", 0) for d in docs) == 1
+    assert max(d.get("py_spawns", {}).get("tests/test_probe.py", 0) for d in docs) == 1
+
+
+@needs_monitoring
+def test_a_child_killed_before_it_exits_leaves_a_start_without_a_done(tmp_path):
+    action = ("subprocess.run([sys.executable, '-c', 'import os; os._exit(0)'], env={'PATH': os.environ['PATH']}, cwd=root)")
+    docs, _ = _record(tmp_path, action)
+    assert sum(d.get("child_start", {}).get("tests/test_probe.py", 0) for d in docs) == 1
+    assert sum(d.get("child_done", {}).get("tests/test_probe.py", 0) for d in docs) == 0
+
+
+@needs_monitoring
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork")
+def test_a_forked_process_leaves_a_start_without_a_done(tmp_path):
+    action = "pid = os.fork(); (os._exit(0) if pid == 0 else os.waitpid(pid, 0))"
+    docs, _ = _record(tmp_path, action)
+    assert sum(d.get("child_start", {}).get("tests/test_probe.py", 0) for d in docs) == 1
+    assert sum(d.get("child_done", {}).get("tests/test_probe.py", 0) for d in docs) == 0
 
 
 def test_the_value_selects_prefixes_and_off_values_select_none():

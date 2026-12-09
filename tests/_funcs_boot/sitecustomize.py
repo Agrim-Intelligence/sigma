@@ -36,13 +36,8 @@ def _start():
         return
     tracer.current = test
 
-    def _write():
-        tracer.stop()
-        funcs = tracer.drain()
-        if not funcs:
-            return
-        line = json.dumps({"version": 1, "files": {}, "ran": [], "funcs": funcs, "origin": "child"},
-                          separators=(",", ":")) + "\n"
+    def _append(doc):
+        line = json.dumps(dict(doc, version=1, files={}, ran=[], origin="child"), separators=(",", ":")) + "\n"
         try:
             fd = os.open(out, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
             try:
@@ -51,6 +46,11 @@ def _start():
                 os.close(fd)
         except OSError:
             pass
+    _append({"child_start": {test: 1}})        # a start with no matching `child_done` is a child that died: merge withholds
+
+    def _write():
+        tracer.stop()
+        _append({"funcs": tracer.drain(), "import_time": tracer.drain_import(), "child_done": {test: 1}})
     atexit.register(_write)
 
 

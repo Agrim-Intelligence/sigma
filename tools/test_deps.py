@@ -23,7 +23,9 @@ Function edges (#2433, rule d): when the parts carry ``funcs`` (``SIGMA_RECORD_F
 files only: those at least ``HUB_FANIN`` (200) test files reach, counted from the file edges before directory edges drop
 any. An entry is written only where it is a complete account of what the test runs of that file: not when the test opened
 the file as text (``text_reads``), and not when it handed its path to a subprocess and no Python child reported entering a
-function of it (``spawned``). Whatever is missing stays a file-level edge, which ``affected_tests`` always selects.
+function of it (``spawned``), and not when a Python child or forked process of the test started and never reported
+back (``child_start`` without ``child_done``, or more Python spawns than reports). ``import_time`` lists, per hub, the
+functions entered while the hub's top-level code ran: a change to one selects every dependent. Whatever is missing stays a file-level edge, which ``affected_tests`` always selects.
 
 A part is a journal, one JSON line per flush: ``{"version":1,"files":{test:[paths]},"ran":[test,...]}``
 (an older single-document part, whole file one JSON object, is still read). After writing OUT, merge compares
@@ -119,6 +121,13 @@ def _collect_funcs(log, data):
             log["funcs"].setdefault(test, {}).setdefault(path, set()).update(names)
             if child:
                 log["child"].setdefault(test, set()).add(path)
+    for path, names in (data.get("import_time") or {}).items():
+        log["import_time"].setdefault(path, set()).update(names)
+    for key in ("starts", "dones"):
+        for test, n in (data.get("child_start" if key == "starts" else "child_done") or {}).items():
+            log[key][test] = log[key].get(test, 0) + n
+    for test, n in (data.get("py_spawns") or {}).items():
+        log["py_spawns"][test] = max(log["py_spawns"].get(test, 0), n)       # a running total per process, one process per test file
     for key in ("text_reads", "spawned"):
         for test, paths in (data.get(key) or {}).items():
             log[key].setdefault(test, set()).update(paths)
@@ -133,6 +142,8 @@ def build_funcs(files, log, hub_fanin=HUB_FANIN):
     hubs = {p for p, n in fan.items() if n >= hub_fanin}
     out = {}
     for test, per_file in log["funcs"].items():
+        if log["starts"].get(test, 0) > log["dones"].get(test, 0) or log["py_spawns"].get(test, 0) > log["dones"].get(test, 0):
+            continue            # a Python child (or fork) of this test never reported back: its record is not a full account
         for path, names in per_file.items():
             if path not in hubs or path not in files.get(test, ()):
                 continue
@@ -142,6 +153,12 @@ def build_funcs(files, log, hub_fanin=HUB_FANIN):
                 continue                       # a subprocess got the path and reported nothing: not a full account
             out.setdefault(test, {})[path] = sorted(n for n in names if n != MODULE_CODE)
     return {t: dict(sorted(v.items())) for t, v in sorted(out.items())}
+
+
+def build_import_time(funcs, log):
+    """-> {hub: [names]} entered while a hub's top-level code ran, for the hubs that have function edges."""
+    hubs = {p for per in funcs.values() for p in per}
+    return {p: sorted(n for n in log["import_time"].get(p, ()) if n != MODULE_CODE) for p in sorted(hubs)}
 
 
 def _git_lines(argv, cwd):
@@ -154,7 +171,8 @@ def merge(out, root=None):
     if not parts:
         raise SystemExit(f"test_deps: no parts found for {out} (expected {out}.part.*)")
     files, ran = {}, set()
-    func_log = {"funcs": {}, "child": {}, "text_reads": {}, "spawned": {}}
+    func_log = {"funcs": {}, "child": {}, "text_reads": {}, "spawned": {}, "import_time": {}, "starts": {}, "dones": {},
+                "py_spawns": {}}
     for p in parts:
         for data in _read_part(p):
             for test, deps in data["files"].items():
@@ -173,12 +191,14 @@ def merge(out, root=None):
         tracked = []        # no git: no directory edges are derived, every file edge stays as recorded
         print(f"test_deps: WARNING cannot list tracked files in {here}; no directory edges derived", file=sys.stderr)
     funcs = build_funcs(files, func_log)
+    import_time = build_import_time(funcs, func_log)
     files, dirs = split_universe(files, tracked)
     result = {"version": 2, "commit": sha,
               "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "files": {k: sorted(v) for k, v in sorted(files.items())}, "dirs": dict(sorted(dirs.items()))}
     if funcs:
         result["funcs"] = funcs
+        result["import_time"] = import_time
     tmp = out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=1)
@@ -212,6 +232,7 @@ def convert(src, dst, ref=None, root=None):
               "files": {k: sorted(v) for k, v in sorted(files.items())}, "dirs": dict(sorted(dirs.items()))}
     if data.get("funcs"):
         result["funcs"] = data["funcs"]
+        result["import_time"] = data.get("import_time", {})
     try:
         with open(dst + ".tmp", "w", encoding="utf-8") as fh:
             json.dump(result, fh, indent=1)

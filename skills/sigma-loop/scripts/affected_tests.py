@@ -175,7 +175,8 @@ def _map_settings(config):
 
 def _load_map(root, name, explicit, max_age):
     """-> (None, None, None, None) when there is no map to consult (nothing configured, no file at the default path),
-    (files {test: set(paths)}, dirs {test: [dir/]}, funcs {test: {hub: set(names)}}, None) for a fresh readable map, or
+    (files {test: set(paths)}, dirs {test: [dir/]}, funcs {test: {hub: set(names)}} with `import_time` folded in as
+    funcs[""] = {hub: set(names)}, None) for a fresh readable map, or
     (None, None, None, reason) when the selection must be full. Version 1 maps have no `dirs`; version 2 maps (#2433) add
     directory edges and optionally `funcs`."""
     path = pathlib.Path(root) / name
@@ -206,6 +207,12 @@ def _load_map(root, name, explicit, max_age):
                     isinstance(f, str) and isinstance(n, list) and all(isinstance(x, str) for x in n) for f, n in per_file.items()):
                 raise ValueError("a malformed function edge")
             funcs[pathlib.PurePosixPath(test).as_posix()] = {pathlib.PurePosixPath(f).as_posix(): set(n) for f, n in per_file.items()}
+        raw_imp = data.get("import_time")
+        if funcs and (not isinstance(raw_imp, dict) or not all(isinstance(f, str) and isinstance(n, list) and
+                                                               all(isinstance(x, str) for x in n) for f, n in raw_imp.items())):
+            raise ValueError("function edges without a valid import_time entry")
+        if funcs:
+            funcs[""] = {pathlib.PurePosixPath(f).as_posix(): set(n) for f, n in raw_imp.items()}   # the key "" is no test
         files = {}
         for test, deps in data["files"].items():
             if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
@@ -252,7 +259,9 @@ def _from_map(files, changed, name, root, dirs=None, funcs=None, scopes=None, st
             entered = set()
             for per_file in funcs.values():
                 entered |= per_file.get(path, set())
-            if scope <= entered:           # else a changed function nobody entered: new, renamed, moved or never run
+            # whole file when a changed function was entered by no test (new, renamed, moved, never run), or ran while
+            # the file loaded (import_time: it reaches every dependent, not just the file that imported it first).
+            if scope <= entered and not scope & funcs.get("", {}).get(path, set()):
                 kept = {t for t in dependents if path not in funcs.get(t, {}) or funcs[t][path] & scope}
                 narrowed |= dependents - kept
         picked |= kept

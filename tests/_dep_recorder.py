@@ -60,6 +60,7 @@ class _State:
         self.func_prefixes = ()
         self.text_reads, self.dirty_text_reads = {}, {}
         self.spawned, self.dirty_spawned = {}, {}
+        self.py_spawns, self.dirty_py_spawns = {}, {}   # Python children handed the boot directory, per test file
         self.hooks = hooks
         self.originals = {}
         self.wrappers = {}   # hook -> (owner, attribute name, our wrapper), for reassert()
@@ -160,6 +161,36 @@ def _boot_dir():
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "_funcs_boot")
 
 
+def _after_fork():
+    """A forked child (multiprocessing, os.fork) shares the tracer but usually leaves through os._exit, so what it
+    entered is lost: say it started and never that it finished, and `merge` withholds the test's function edges."""
+    st = _state
+    if st is None or st.tracer is None or not st.current:
+        return
+    line = json.dumps({"version": 1, "files": {}, "ran": [], "origin": "child", "child_start": {st.current: 1}},
+                      separators=(",", ":")) + "\n"
+    try:
+        fd = os.open(part_path(st.out, CHILD_PART), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _python_like(args, kw):
+    """True when the command's program is a Python interpreter (a shell command line, whose children we cannot tell,
+    counts too): the children the boot directory can make report, so each must answer with a `child_done`."""
+    try:
+        first = args[0] if isinstance(args, (list, tuple)) else str(args).split()[0]
+        if kw.get("shell") or (isinstance(first, str) and os.path.basename(first) in ("sh", "bash", "zsh", "env")):
+            return True
+        return os.path.basename(os.fsdecode(first)).lower().startswith("python")
+    except (IndexError, TypeError, ValueError):
+        return True
+
+
 def _child_env(st, env):
     """`env` (or the current environment) with what a Python child needs to record its function entries."""
     env = dict(os.environ if env is None else env)
@@ -186,6 +217,8 @@ def install(root, out, hooks=ALL_HOOKS, func_prefixes=()):
             st.tracer = _func_trace.Tracer(st.root, func_prefixes)
             st.func_prefixes = tuple(func_prefixes)
             st.tracer.start()
+            if hasattr(os, "register_at_fork"):
+                os.register_at_fork(after_in_child=_after_fork)
     if "loader" in hooks:
         real = st.originals["loader"] = importlib.util.spec_from_file_location
 
@@ -201,6 +234,9 @@ def install(root, out, hooks=ALL_HOOKS, func_prefixes=()):
         def __init__(self, args, *a, **k):
             if _state is not None and _state.current is not None:
                 if _state.tracer is not None and _state.current:
+                    if _python_like(args, k):
+                        _state.py_spawns[_state.current] = _state.py_spawns.get(_state.current, 0) + 1
+                        _state.dirty_py_spawns[_state.current] = _state.py_spawns[_state.current]
                     if len(a) > 9:      # `env` given positionally
                         a = list(a)
                         a[9] = _child_env(_state, a[9])
@@ -291,13 +327,19 @@ def flush():
     ``os._exit`` right after. Returns the journal path, or None when nothing was pending."""
     st = _state
     funcs = st.tracer.drain() if st is not None and st.tracer is not None else {}
-    if st is None or not (st.dirty_edges or st.dirty_ran or funcs or st.dirty_text_reads or st.dirty_spawned):
+    imports = st.tracer.drain_import() if st is not None and st.tracer is not None else {}
+    if st is None or not (st.dirty_edges or st.dirty_ran or funcs or imports or st.dirty_text_reads or st.dirty_spawned
+                          or st.dirty_py_spawns):
         return None
     path = part_path(st.out)
     doc = {"version": 1, "files": {k: sorted(v) for k, v in sorted(st.dirty_edges.items())},
            "ran": sorted(st.dirty_ran)}
     if funcs:
         doc["funcs"] = funcs
+    if imports:
+        doc["import_time"] = imports
+    if st.dirty_py_spawns:
+        doc["py_spawns"] = st.dirty_py_spawns
     if st.dirty_text_reads:
         doc["text_reads"] = {k: sorted(v) for k, v in sorted(st.dirty_text_reads.items())}
     if st.dirty_spawned:
@@ -310,7 +352,7 @@ def flush():
     finally:
         os.close(fd)
     st.dirty_edges, st.dirty_ran = {}, set()
-    st.dirty_text_reads, st.dirty_spawned = {}, {}
+    st.dirty_text_reads, st.dirty_spawned, st.dirty_py_spawns = {}, {}, {}
     return path
 
 
