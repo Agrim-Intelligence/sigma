@@ -211,7 +211,7 @@ tests/test_doc_claims.py
 tests/test_no_direct_gh.py
 ```
 
-A recorded dependency map (#2399) adds to the selection. When `tools/test_deps.json` exists (or `verify.affected.map` names another file inside the repository), the selection also holds every changed test file and every test file whose recorded dependencies include a changed path, so a change to `skills/sigma-loop/scripts/red_green.py` selects the tests recorded as reaching it, not only the ones the plan names. Write the map with `SIGMA_RECORD_TEST_DEPS=<path> python -m pytest ...` then `python3 tools/test_deps.py merge <path>`. It is read only here and fails closed to a full run, naming the reason, when:
+A recorded dependency map (#2399) adds to the selection. When `tools/test_deps.json` exists (or `verify.affected.map` names another file inside the repository), the selection also holds every changed test file and every test file whose recorded dependencies include a changed path, so a change to `skills/sigma-loop/scripts/red_green.py` selects the tests recorded as reaching it, not only the ones the plan names. Write the map with `SIGMA_RECORD_TEST_DEPS=<path> python -m pytest ...` then `python3 tools/test_deps.py merge <path>` (it prints each test file that ran with no entry on stderr, and `--require-complete` makes that exit 1; the map is still written). It is read only here and fails closed to a full run, naming the reason, when:
 
 - a changed production file (under `skills/`, `hooks/` or `tools/`) has no recorded dependent: `no recorded dependents for <path>`;
 - the map is older than `verify.affected.map_max_age_days` (default `7`, a positive number; anything else is a full run) by its `generated` stamp, or is dated more than a day in the future;
