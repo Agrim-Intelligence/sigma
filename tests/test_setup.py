@@ -411,6 +411,15 @@ def test_glob_coverage_matches_git_for_unanchored_and_anchored_rules(tmp_path):
         assert _git_ignores(tmp_path, target + "probe") is expect, (text, target)
 
 
+def test_ignored_parent_beats_a_child_reinclude(tmp_path):
+    """git cannot re-include under an excluded parent, so `.sdlc/` then `!.sdlc/state/` still ignores it."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    text = ".sdlc/\n!.sdlc/state/\n"
+    (tmp_path / ".gitignore").write_text(text)
+    assert _git_ignores(tmp_path, ".sdlc/state/probe")
+    assert setup._ignore_covers(text, ".sdlc/state/") is True
+
+
 def test_local_scope_still_writes_exclude_and_leaves_gitignore_alone(tmp_path):
     (tmp_path / ".git" / "info").mkdir(parents=True)
     (tmp_path / ".gitignore").write_text(".sdlc/*\n")
