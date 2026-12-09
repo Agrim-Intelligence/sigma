@@ -4,18 +4,18 @@ This page summarises this release. The detailed entries are in the `1.0.42` sect
 [CHANGELOG](../CHANGELOG.md). Start with [Upgrading from 1.0.41](#upgrading-from-1041) if you only want to know what
 changes for you.
 
-Test selection works out of the box. The repository commits a test-to-file map, test files with no entry in the map
-always run, a goal based on `main` can select tests, and a fresh clone's first goal no longer runs the whole suite
-without telling you. Several fixes and clearer messages come with it.
+Test selection covers more goals, safely. Sigma's own repository commits its test-to-file map, test files with no entry
+in a map always run, a goal based on `main` can select tests, and a fresh clone's first goal no longer runs the whole
+suite without telling you. Several fixes and clearer messages come with it.
 
 ## Test selection
 
-- **A committed test-to-file map.** `tools/test_deps.json` records which repository files each test file reaches, so
-  affected-only selection uses a map without any setup. It is refreshed by downloading the `test-deps` artifact of the
-  latest nightly CI run and copying it over `tools/test_deps.json`, or by recording the whole suite yourself:
-  `SIGMA_RECORD_TEST_DEPS=<path> python -m pytest tests -n 4`, then
-  `python3 <installed-sigma>/tools/test_deps.py merge --require-complete <path>`. A map older than
-  `verify.affected.map_max_age_days` (default 7) makes affected-only run the full suite and say why.
+- **Sigma commits its own test-to-file map.** `tools/test_deps.json` in the Sigma repository records which files each
+  Sigma test reaches, so Sigma's own goals narrow their test runs with no setup; it is refreshed weekly from the
+  `test-deps` artifact of Sigma's nightly CI. In your repository, affected-only reads `tools/test_deps.json` (or the
+  file `verify.affected.map` names) when the repository commits a map in the same format, written by
+  `python3 <installed-sigma>/tools/test_deps.py merge`. A map older than `verify.affected.map_max_age_days`
+  (default 7) makes affected-only run the full suite and say why.
 - **Test files with no map entry always run.** While a map is in use, every tracked `tests/**/test_*.py` that is not a
   key in it joins the selection, and verify's line says how many.
 - **A goal based on `main` can select tests.** Set `verify.affected.enabled: true` and the before run of a goal based on
@@ -49,7 +49,7 @@ without telling you. Several fixes and clearer messages come with it.
 
 1. **Restart sessions, and stop a running watcher** so it picks up the new code: `touch .sdlc/state/watch.stop`, then
    remove the file and start the watcher again.
-2. **Affected-only uses the committed map** when `tools/test_deps.json` exists, and runs the full suite when the map is
-   older than `verify.affected.map_max_age_days`.
+2. **Affected-only reads `tools/test_deps.json`** when your repository commits one, and runs the full suite when the
+   map is older than `verify.affected.map_max_age_days`.
 3. **To narrow goals based on `main`**, set `verify.affected.enabled: true`. It is not set for you.
 4. **If a before run refuses and prints a `work.py start` command**, run that command, then run the before run again.

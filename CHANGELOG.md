@@ -4,7 +4,7 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
-## 1.0.42 — 2026-12-09 — test selection that works out of the box: a committed test-to-file map, unmapped tests always run, and fixes
+## 1.0.42 — 2026-12-09 — test selection for more goals: Sigma commits its test-to-file map, unmapped tests always run, `main`-based goals can select, and fixes
 
 Affected-only selection now works in practice: the repository commits a test-to-file map, test files with no entry in it always run, and a goal based on `main` can select when `verify.affected.enabled: true`. A fresh clone's first goal no longer runs the whole suite silently, and the detected verify command skips fixture trees. Also fixes: the resource lease wait honours `off`, goal worktree recovery accepts only real worktrees, `init` leaves `.gitignore` alone when it already covers Sigma's directories, and the test-first, doctor and review-independence messages are clearer.
 
