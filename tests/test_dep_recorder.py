@@ -12,6 +12,15 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TESTS = ROOT / "tests"
 
 
+def _clean_env(**extra):
+    """The environment for a pytest run started BY a test: the outer run's recorder variable, xdist worker
+    identity and options must not reach it (#2404: the suite run with the recorder on leaked the variable)."""
+    env = {k: v for k, v in os.environ.items()
+           if k != "SIGMA_RECORD_TEST_DEPS" and not k.startswith("PYTEST_XDIST") and k != "PYTEST_ADDOPTS"}
+    env.update(extra)
+    return env
+
+
 def _probe(action, hooks, tmp_path, env_out=True):
     """Install the recorder over the repo in a fresh interpreter, run `action`, return the edges."""
     code = textwrap.dedent(f"""
@@ -129,24 +138,173 @@ def test_the_configuration_guide_spells_the_merge_gesture_from_the_installed_tre
 
 def test_end_to_end_a_real_test_file_gets_its_edges(tmp_path):
     """The conftest wiring: a real test file run under the variable yields its script edge, via merge."""
+    # A file of at most 200 tests: the collection RSS guard exited 3 for tests/test_sources.py (330 tests) here
+    # inside a large xdist worker, at a peak close to the worker's own (likely an inherited maxrss; not isolated).
     out = tmp_path / "deps.json"
-    env = {**os.environ, "SIGMA_RECORD_TEST_DEPS": str(out)}
-    p = subprocess.run([sys.executable, "-m", "pytest", "tests/test_sources.py", "-q", "-p", "no:cacheprovider",
+    env = _clean_env(SIGMA_RECORD_TEST_DEPS=str(out))
+    p = subprocess.run([sys.executable, "-m", "pytest", "tests/test_red_green_regression.py", "-q", "-p", "no:cacheprovider",
                         "-x"], cwd=ROOT, env=env, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-800:]
     subprocess.run([sys.executable, str(ROOT / "tools/test_deps.py"), "merge", str(out)], check=True, capture_output=True)
     files = json.loads(out.read_text())["files"]
-    assert "skills/sigma-loop/scripts/sources.py" in files["tests/test_sources.py"]
+    assert "skills/sigma-loop/scripts/red_green.py" in files["tests/test_red_green_regression.py"]
 
 
 def test_end_to_end_a_load_at_collection_time_is_attributed_to_the_module_being_collected(tmp_path):
     """tests/test_board_status_spelling.py loads sources.py at import time only, so its edge exists only if
     the conftest sets the current file while the module is collected (pytest_collectstart)."""
     out = tmp_path / "deps.json"
-    env = {**os.environ, "SIGMA_RECORD_TEST_DEPS": str(out)}
+    env = _clean_env(SIGMA_RECORD_TEST_DEPS=str(out))
     p = subprocess.run([sys.executable, "-m", "pytest", "tests/test_board_status_spelling.py", "--collect-only", "-q",
                         "-p", "no:cacheprovider"], cwd=ROOT, env=env, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-800:]
     subprocess.run([sys.executable, str(ROOT / "tools/test_deps.py"), "merge", str(out)], check=True, capture_output=True)
     files = json.loads(out.read_text())["files"]
     assert "skills/sigma-loop/scripts/sources.py" in files["tests/test_board_status_spelling.py"]
+
+
+# ---- #2404: edges lost in a long run -------------------------------------------------------------------------
+
+def _probe_process(tmp_path, out, body, worker="gw0"):
+    """Run `body` in a fresh interpreter with the recorder installed over the repo; no `write_part` is called
+    unless `body` calls it. Environment names the xdist worker, as a real worker's does."""
+    code = textwrap.dedent(f"""
+        import sys, os, pathlib
+        sys.path.insert(0, {str(TESTS)!r})
+        import _dep_recorder as r
+        root = pathlib.Path({str(ROOT)!r})
+        r.install(root, {str(out)!r})
+    """) + textwrap.dedent(body)
+    p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=tmp_path,
+                       env=_clean_env(PYTEST_XDIST_WORKER=worker))
+    return p
+
+
+def _merge(out, *flags):
+    return subprocess.run([sys.executable, str(ROOT / "tools/test_deps.py"), "merge", str(out), *flags],
+                          capture_output=True, text=True)
+
+
+def test_a_process_killed_without_a_session_end_still_leaves_its_finished_files(tmp_path):
+    """A `--timeout-method=thread` timeout calls os._exit: the old end-of-session write never ran, so a whole
+    worker's edges were gone. Each finished test now reaches disk (flush at set_current(None))."""
+    out = tmp_path / "deps.json"
+    p = _probe_process(tmp_path, out, """
+        r.set_current(str(root / 'tests/test_one.py'))
+        open(root / 'CHANGELOG.md').close()
+        r.set_current(None)
+        r.set_current(str(root / 'tests/test_two.py'))
+        open(root / 'docs/output-contract.md').close()
+        os._exit(0)
+    """)
+    assert p.returncode == 0, p.stderr
+    m = _merge(out)
+    assert m.returncode == 0, m.stderr
+    d = json.loads(out.read_text())["files"]
+    assert d == {"tests/test_one.py": ["CHANGELOG.md"]}   # test_two was in flight when the process died
+
+
+def test_two_processes_with_the_same_worker_name_do_not_replace_each_other(tmp_path):
+    """A test that runs pytest in a subprocess inherits the output path, and a replaced xdist worker reuses a
+    name: with one part file per worker name the later process replaced the earlier one's edges."""
+    out = tmp_path / "deps.json"
+    body = """
+        r.set_current(str(root / 'tests/{t}.py'))
+        open(root / '{f}').close()
+        r.set_current(None)
+        r.write_part()
+    """
+    assert _probe_process(tmp_path, out, body.format(t="test_a", f="CHANGELOG.md")).returncode == 0
+    assert _probe_process(tmp_path, out, body.format(t="test_b", f="docs/output-contract.md")).returncode == 0
+    assert _merge(out).returncode == 0
+    assert json.loads(out.read_text())["files"] == {"tests/test_a.py": ["CHANGELOG.md"],
+                                                    "tests/test_b.py": ["docs/output-contract.md"]}
+
+
+def test_merge_names_a_test_file_that_ran_and_has_no_entry(tmp_path):
+    out = tmp_path / "deps.json"
+    (tmp_path / "deps.json.part.gw0-1").write_text(json.dumps(
+        {"version": 1, "files": {"tests/a.py": ["x.py"]}, "ran": ["tests/a.py", "tests/lost.py"]}) + "\n")
+    m = _merge(out)
+    assert m.returncode == 0 and "tests/lost.py" in m.stderr and "tests/a.py" not in m.stderr, (m.stdout, m.stderr)
+    assert "2 test files ran, 1 of them with no entry" in m.stdout
+    assert json.loads(out.read_text())["files"] == {"tests/a.py": ["x.py"]}
+
+
+def test_require_complete_fails_on_a_gap_but_still_writes_the_map(tmp_path):
+    out = tmp_path / "deps.json"
+    (tmp_path / "deps.json.part.gw0-1").write_text(json.dumps(
+        {"version": 1, "files": {}, "ran": ["tests/lost.py"]}) + "\n")
+    m = _merge(out, "--require-complete")
+    assert m.returncode == 1 and "tests/lost.py" in m.stderr and out.exists()
+
+
+def test_a_complete_run_reports_no_gap(tmp_path):
+    out = tmp_path / "deps.json"
+    (tmp_path / "deps.json.part.gw0-1").write_text(json.dumps(
+        {"version": 1, "files": {"tests/a.py": ["x.py"]}, "ran": ["tests/a.py"]}) + "\n")
+    m = _merge(out, "--require-complete")
+    assert m.returncode == 0 and "WARNING" not in m.stderr and "0 of them with no entry" in m.stdout
+
+
+def test_merge_drops_a_journal_line_cut_short_by_a_killed_process(tmp_path):
+    out = tmp_path / "deps.json"
+    good = json.dumps({"version": 1, "files": {"tests/a.py": ["x.py"]}, "ran": ["tests/a.py"]})
+    (tmp_path / "deps.json.part.gw0-1").write_text(good + "\n" + '{"version":1,"files":{"tests/b')
+    assert _merge(out).returncode == 0
+    assert json.loads(out.read_text())["files"] == {"tests/a.py": ["x.py"]}
+
+
+def test_merge_still_reads_a_single_document_part(tmp_path):
+    out = tmp_path / "deps.json"
+    (tmp_path / "deps.json.part.gw0").write_text(json.dumps({"version": 1, "files": {"tests/a.py": ["x.py"]}}, indent=1))
+    assert _merge(out).returncode == 0
+    assert json.loads(out.read_text())["files"] == {"tests/a.py": ["x.py"]}
+
+
+def test_installing_from_the_environment_twice_keeps_the_recorded_edges_and_wraps_once(tmp_path):
+    """#2404, the cause: tests/test_doctor_test_workers_2360.py executes tests/conftest.py a second time as a
+    module, which calls install_from_env again. That used to replace the recorder state (every edge so far
+    gone) and wrap Popen.__init__ of whatever class `subprocess.Popen` was at that moment."""
+    out = tmp_path / "deps.json"
+    p = _probe_process(tmp_path, out, """
+        import subprocess
+        env = {r.ENV: str(%r)}
+        first = r.install_from_env(root, env)
+        r.set_current(str(root / 'tests/test_one.py'))
+        open(root / 'CHANGELOG.md').close()
+        wrapped = subprocess.Popen.__init__
+        second = r.install_from_env(root, env)
+        assert second is first, "a second install replaced the recorder state"
+        assert subprocess.Popen.__init__ is wrapped, "a second install wrapped Popen again"
+        assert first.edges == {'tests/test_one.py': {'CHANGELOG.md'}}, first.edges
+    """ % str(out))
+    assert p.returncode == 0, p.stderr
+
+
+def test_installing_for_a_different_output_path_starts_a_new_recording(tmp_path):
+    p = _probe_process(tmp_path, tmp_path / "a.json", """
+        a = r.install_from_env(root, {r.ENV: 'a.json'})
+        b = r.install_from_env(root, {r.ENV: 'b.json'})
+        assert b is not a and b.out == 'b.json' and r._state is b
+    """)
+    assert p.returncode == 0, p.stderr
+
+
+def test_a_wrapper_replaced_mid_run_is_put_back_at_the_next_test(tmp_path):
+    """#2404: tests/conftest.py executed a second time runs `_script_cache.install()`, which assigns the loader
+    again and drops the recorder's wrapper; every later test file in that worker lost its loader edges."""
+    out = tmp_path / "deps.json"
+    p = _probe_process(tmp_path, out, """
+        import importlib.util
+        r.set_current(str(root / 'tests/test_one.py'))
+        mine = importlib.util.spec_from_file_location
+        importlib.util.spec_from_file_location = mine.__wrapped__ if hasattr(mine, '__wrapped__') else (lambda n, l=None, *a, **k: None)
+        r.set_current(None)
+        r.set_current(str(root / 'tests/test_two.py'))
+        assert importlib.util.spec_from_file_location is mine, "the loader wrapper was not put back"
+        importlib.util.spec_from_file_location('m', root / 'skills/sigma-loop/scripts/red_game.py')
+        importlib.util.spec_from_file_location('m', root / 'skills/sigma-loop/scripts/red_green.py')
+        assert r._state.edges == {'tests/test_two.py': {'skills/sigma-loop/scripts/red_green.py'}}, r._state.edges
+    """)
+    assert p.returncode == 0, p.stderr

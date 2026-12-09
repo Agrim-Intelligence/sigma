@@ -11,8 +11,12 @@ launched as subprocesses, and files are read), so three seams record them at run
 * ``open``       -- ``builtins.open`` and ``io.open`` (``Path.read_text``/``read_bytes``/``open`` go
                     through ``io.open``); only read modes are noted.
 
-Paths outside the repository, temp paths, ``.git`` and bytecode are ignored. Each pytest process writes its own
-part, ``<output>.part.<worker>``, at session end; ``tools/test_deps.py merge <output>`` combines the parts.
+Paths outside the repository, temp paths, ``.git`` and bytecode are ignored. Each pytest process appends to the
+journal of its worker name, ``<output>.part.<worker>``, one JSON line per flush (when a test or collection ends, and at
+session end), so a worker killed mid-run (a ``--timeout-method=thread`` timeout calls ``os._exit``) loses at most
+the test in flight, and two processes that share a name (a replaced xdist worker, a test that runs pytest in a subprocess
+and so inherits the variable) append to one file, one line each, instead of replacing each other's. Each line also lists the test files that ran (``ran``), which is what lets
+``tools/test_deps.py merge <output>`` name a test file that ran and has no entry.
 Attribution: the module being collected, then the test item's file while it runs.
 """
 import builtins
@@ -36,8 +40,12 @@ class _State:
         self.out = out
         self.current = None
         self.edges = {}
+        self.ran = set()
+        self.dirty_edges = {}   # edges noted since the last flush
+        self.dirty_ran = set()
         self.hooks = hooks
         self.originals = {}
+        self.wrappers = {}   # hook -> (owner, attribute name, our wrapper), for reassert()
 
 
 def _rel(st, path):
@@ -67,7 +75,10 @@ def note(path):
         return
     rel = _rel(st, path)
     if rel is not None and rel != st.current:
-        st.edges.setdefault(st.current, set()).add(rel)
+        known = st.edges.setdefault(st.current, set())
+        if rel not in known:
+            known.add(rel)
+            st.dirty_edges.setdefault(st.current, set()).add(rel)
 
 
 def set_current(path):
@@ -77,6 +88,7 @@ def set_current(path):
         return
     if path is None:
         st.current = None
+        flush()
         return
     try:
         p = os.path.realpath(os.fspath(path))
@@ -84,6 +96,22 @@ def set_current(path):
         st.current = None
         return
     st.current = p[len(st.prefix):].replace(os.sep, "/") if p.startswith(st.prefix) else None
+    reassert()
+    if st.current is not None and st.current not in st.ran:
+        st.ran.add(st.current)
+        st.dirty_ran.add(st.current)
+
+
+def reassert():
+    """Put back any of our wrappers something replaced since install (#2404). tests/conftest.py is executed a
+    second time by a test, and its `_script_cache.install()` assigns the loader again, silently dropping ours:
+    every later test file in that worker then lost its loader edges. Called at the start of each test."""
+    st = _state
+    if st is None:
+        return
+    for owner, attr, wrapper in st.wrappers.values():
+        if getattr(owner, attr) is not wrapper:
+            setattr(owner, attr, wrapper)
 
 
 def _read_mode(mode, kw_flags=None):
@@ -102,6 +130,7 @@ def install(root, out, hooks=ALL_HOOKS):
                 note(location)
             return real(name, location, *a, **k)
         importlib.util.spec_from_file_location = spec_from_file_location
+        st.wrappers["loader"] = (importlib.util, "spec_from_file_location", spec_from_file_location)
     if "subprocess" in hooks:
         real_init = st.originals["subprocess"] = subprocess.Popen.__init__
 
@@ -120,6 +149,7 @@ def install(root, out, hooks=ALL_HOOKS):
                         note(s)
             return real_init(self, args, *a, **k)
         subprocess.Popen.__init__ = __init__
+        st.wrappers["subprocess"] = (subprocess.Popen, "__init__", __init__)
     if "open" in hooks:
         real_open = st.originals["open"] = (builtins.open, io.open)
 
@@ -129,6 +159,8 @@ def install(root, out, hooks=ALL_HOOKS):
             return real_open[0](file, mode, *a, **k)
         builtins.open = open_
         io.open = open_
+        st.wrappers["open"] = (builtins, "open", open_)
+        st.wrappers["io.open"] = (io, "open", open_)
     return st
 
 
@@ -149,7 +181,16 @@ def uninstall():
 def install_from_env(root, environ=None):
     environ = os.environ if environ is None else environ
     out = environ.get(ENV)
-    return install(root, out) if out else None
+    if not out:
+        return None
+    if _state is not None and _state.out == out:
+        # Idempotent (#2404): a test that executes tests/conftest.py a second time as a module (the doctor's
+        # worker-figure test loads it to compare answers) lands here. A second `install` discarded every edge
+        # the worker had recorded so far and wrapped `Popen.__init__` of the guard subclass that was patched in
+        # at that moment, so the worker lost its earlier test files and, after the test, its subprocess hook.
+        reassert()
+        return _state
+    return install(root, out)
 
 
 def part_path(out, worker=None):
@@ -157,15 +198,26 @@ def part_path(out, worker=None):
     return f"{out}.part.{worker}"
 
 
-def write_part(worker=None):
+def flush():
+    """Append what was noted since the last flush as one JSON line. A single ``os.write`` on an ``O_APPEND``
+    descriptor: it bypasses the wrapped ``open``, cannot interleave with another process, and survives a
+    ``os._exit`` right after. Returns the journal path, or None when nothing was pending."""
     st = _state
-    if st is None:
+    if st is None or not (st.dirty_edges or st.dirty_ran):
         return None
-    path = part_path(st.out, worker)
-    data = {"version": 1, "files": {k: sorted(v) for k, v in sorted(st.edges.items())}}
+    path = part_path(st.out)
+    line = json.dumps({"version": 1, "files": {k: sorted(v) for k, v in sorted(st.dirty_edges.items())},
+                       "ran": sorted(st.dirty_ran)}, separators=(",", ":")) + "\n"
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=1)
-    os.replace(tmp, path)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, line.encode("utf-8"))
+    finally:
+        os.close(fd)
+    st.dirty_edges, st.dirty_ran = {}, set()
     return path
+
+
+def write_part(worker=None):
+    """Session end: flush whatever is pending. Kept under its old name for the conftest hook."""
+    return flush()
