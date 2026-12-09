@@ -150,7 +150,8 @@ def resolve(sdlc_dir, env=None, which=None):
     if review.get("independent") is False:
         # The loop already honours this flag; without it here, a direct /sigma-review told the agent
         # to dispatch while doctor reported "a fresh reviewer is not spawned" for the same config.
-        return _out("inline", "other", "review.independent is false (operator opted out)",
+        return _out("inline", "other", "review.independent is false (operator opted out: reviews are not proved independent, "
+                    "whether or not each went to a fresh subagent)",
                     timeout=timeout)
     if host not in HOSTS:
         return _out("inline", "other", "unknown review.host %r; expected one of %s"
