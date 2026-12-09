@@ -1,1 +1,2 @@
 tests/test_dep_recorder.py
+tests/test_dep_recorder_worktree.py
