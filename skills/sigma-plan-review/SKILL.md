@@ -49,7 +49,7 @@ it and check the file, naming the scratch directory the maker can write:
 python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/review_context.py" brief .sdlc "<goal>" \
   --for plan-review > /tmp/brief-<goal>.md
 python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reviewer.py" check /tmp/brief-<goal>.md \
-  --scratch "$(pwd)/.sdlc/work/<goal>"
+  --scratch "$(pwd)/.sdlc/state/scratch/<goal>"
 ```
 
 For **`process`** / **`command`** only, execute the checked brief. `run` repeats the leak check on
@@ -57,7 +57,7 @@ the exact text it sends, stops the process group on timeout, and rejects non-zer
 
 ```
 python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reviewer.py" run .sdlc /tmp/brief-<goal>.md \
-  --scratch "$(pwd)/.sdlc/work/<goal>" --goal "<goal>" --phase plan_review
+  --scratch "$(pwd)/.sdlc/state/scratch/<goal>" --goal "<goal>" --phase plan_review
 ```
 
 `check` and `run` exit non-zero if the brief NAMES a shared scratch path (`check` also if it cannot be read): a file the maker can write and the reviewer reads is a maker→reviewer channel. Implementation content is not flagged. A non-zero `check` blocks dispatch on every mechanism, `subagent` included: fix the brief, dispatch only after `check` exits 0.

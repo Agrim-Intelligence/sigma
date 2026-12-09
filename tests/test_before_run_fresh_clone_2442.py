@@ -45,7 +45,7 @@ def test_work_disabled_keeps_the_old_no_record_behaviour(tmp_path):
 
 def test_a_goal_worktree_on_disk_without_a_record_is_not_a_missing_record(tmp_path):
     root = work_on(tmp_path)
-    (root / ".sdlc/work" / STEM).mkdir(parents=True)           # work.root recovers this path
+    git(root, "worktree", "add", "-q", "-b", "sdlc/x", str(root / ".sdlc/work" / STEM))   # a real worktree: work.root recovers it (#2443)
     r = record(root)
     assert "no work record" not in r.stderr
 
