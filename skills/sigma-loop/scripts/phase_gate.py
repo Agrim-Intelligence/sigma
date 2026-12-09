@@ -169,7 +169,13 @@ def status(sdlc_dir, config, goal):
                 if v.get("route") == "inline" and v.get("waiver"):
                     notes.append(f"{ph}: INLINE by owner decision: {v.get('waiver_reason') or 'no reason recorded'}")
                 elif v.get("route") == "inline":
-                    notes.append(f"{ph}: INLINE route (the host cannot spawn an independent reviewer)")
+                    if (config or {}).get("review", {}).get("independent") is False if isinstance(
+                            (config or {}).get("review"), dict) else False:      # #2450
+                        notes.append(f"{ph}: not proved independent (review.independent is false; "
+                                     "a fresh subagent may still have reviewed it)")
+                    else:
+                        notes.append(f"{ph}: INLINE route (reviewed inline by the maker: the host cannot spawn an "
+                                     "independent reviewer)")
                 if ok and ph == "plan_review":
                     plan = rc.phase_doc_file(sdlc_dir, goal, "plans")
                     if plan and v.get("plan_hash") and rc.plan_sha256(plan) != v["plan_hash"]:

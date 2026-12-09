@@ -43,6 +43,7 @@ ENV_XDIST = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 # `bash scripts/verify.sh` that runs vitest obeys the grant too. Without them vitest starts cpus-1 workers.
 ENV_NODE_RUNNERS = ("VITEST_MAX_FORKS", "VITEST_MAX_THREADS")
 _LITERAL = re.compile(r"(?<![\w-])(?:-n|--numprocesses)(?:\s+|=)(\d+)(?![\w.-])")
+_AUTO = re.compile(r"(?<![\w-])(?:-n|--numprocesses)(?:\s+|=)auto(?![\w.-])")
 
 
 def _sibling(name):
@@ -98,6 +99,21 @@ def literal_workers(command):
     """N from a literal `-n N` / `--numprocesses N` (the largest, if several), else None. `auto` is not literal."""
     found = [int(m) for m in _LITERAL.findall(command)]
     return max(found) if found else None
+
+
+def runner_reads_ceiling(command, root):
+    """#2445: True when `command` runs `-n auto` and the checkout's `tests/conftest.py` sizes it through
+    `pytest_xdist_auto_num_workers` AND reads PYTEST_XDIST_AUTO_NUM_WORKERS, so the grant reaches the runner as a
+    ceiling on `auto` without `{workers}`. A literal `-n N`, a command without `-n auto`, or a conftest that does not
+    read the variable is False. Unreadable files read as False."""
+    if not _AUTO.search(command or "") or _LITERAL.search(command or ""):
+        return False
+    try:
+        with open(os.path.join(str(root), "tests", "conftest.py"), encoding="utf-8", errors="replace") as fh:
+            body = fh.read(400000)
+    except OSError:
+        return False
+    return "def pytest_xdist_auto_num_workers" in body and ENV_XDIST in body
 
 
 def proc_table(proc="/proc"):
@@ -370,8 +386,13 @@ def run(kind, commands, root, timeout, goal, *, config=None, repo=None, env=None
         if ignored:
             lease.log_event(lease.state_dir(), {"event": "WORKER-GRANT-IGNORED", "id": admitted.id, "granted": n,
                                                 "observed": ignored, "command": " && ".join(commands)[:200]})
-            sys.stderr.write("WORKER-GRANT-IGNORED: granted %d, saw %d processes; make the verify command read "
-                             "{workers} or SIGMA_VERIFY_WORKERS: %s\n" % (n, ignored, " && ".join(commands)[:200]))
+            if any(runner_reads_ceiling(c, root) for c in commands):    # #2445: the runner does read the ceiling
+                sys.stderr.write("WORKER-GRANT-IGNORED: granted %d, saw %d processes. `-n auto` reads the granted "
+                                 "ceiling through tests/conftest.py, so the extra are likely test subprocesses, not "
+                                 "unlowered workers (not measured which): %s\n" % (n, ignored, " && ".join(commands)[:200]))
+            else:
+                sys.stderr.write("WORKER-GRANT-IGNORED: granted %d, saw %d processes; make the verify command read "
+                                 "{workers} or SIGMA_VERIFY_WORKERS: %s\n" % (n, ignored, " && ".join(commands)[:200]))
         return Outcome(None, last, outputs, code, n, meter.peak, grant_ignored=ignored)
     finally:
         (lease.release if ran else lease.discard)(admitted.id)
