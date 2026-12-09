@@ -9121,7 +9121,11 @@ def test_verify_does_NOT_claim_the_project_root_when_it_recovered_a_worktree(cap
     lp = _loop()
     with tempfile.TemporaryDirectory() as d:
         base = _verify_base(d, command="true")
-        wt = pathlib.Path(base) / "work" / "42"; wt.mkdir(parents=True)
+        wt = pathlib.Path(base) / "work" / "42"; wt.parent.mkdir(parents=True, exist_ok=True)
+        g = lambda *a: subprocess.run(["git", "-C", str(pathlib.Path(base).parent), "-c", "user.name=t", "-c", "user.email=t@e.x",
+                                       "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
+        g("init", "-q"); g("commit", "-q", "--allow-empty", "-m", "base")   # #2443: the recovered path must be a real worktree
+        g("worktree", "add", "-q", "-b", "sdlc/42", str(wt))
         assert lp.verify_goal(base, "42") == 0
         err = capsys.readouterr().err
         assert "PROJECT ROOT" not in err, err

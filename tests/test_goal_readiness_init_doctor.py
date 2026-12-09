@@ -167,3 +167,24 @@ def test_goal_readiness_unfilled_template_fails_readiness_for_its_empty_checkbox
     with pytest.raises(ValueError, match='acceptance statement is empty'):   # the right reason, not the comment
         acceptance.criteria(body)
     assert issue_body.check(body, ['Done when']) == ['Done when']
+
+
+def test_goal_readiness_doctor_does_not_count_a_goal_with_an_acceptance_record(tmp_path):
+    """#2449: the record `acceptance.py record --draft` writes counts as the goal's Done when."""
+    acceptance = mod(ROOT / 'skills/sigma-loop/scripts/acceptance.py', 'acc_gr2')
+    (tmp_path / '.sdlc').mkdir()
+    (tmp_path / 'draft.md').write_text(GOOD)
+    class Src:
+        def fetch_title_body(self, goal):
+            return {'title': 'b', 'body': 'prose'}
+
+        def fetch_comments_strict(self, goal):
+            return {'comments': []}
+
+        def note(self, goal, text):
+            pass
+    acceptance.record(tmp_path / '.sdlc', '2', config={}, source=Src(), draft=str(tmp_path / 'draft.md'))
+    issues = [{'number': 1, 'title': 'a', 'body': GOOD}, {'number': 2, 'title': 'b', 'body': 'prose'},
+              {'number': 3, 'title': 'c', 'body': ''}]
+    out = names(rows(CFG, Run(issues), tmp=tmp_path))
+    assert any('1 of 3 checked open goal(s) lack `## Done when`' in n for n in out), out

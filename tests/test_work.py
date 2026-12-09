@@ -586,7 +586,12 @@ def test_root_recovers_the_worktree_when_the_record_is_lost(tmp_path):
     d = _sdlc(tmp_path)
     goal = _started(d)
     work.record_path(d, goal).unlink()
-    assert work.root(d, goal).endswith("work/0001-x")
+    wt = tmp_path / ".sdlc" / "work" / "0001-x"
+    wt.rmdir()                      # #2443: the recovered path must be a REAL worktree, not the plain dir `_started` made
+    g = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@e.x",
+                                   "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
+    g("init", "-q"); g("commit", "-q", "--allow-empty", "-m", "base"); g("worktree", "add", "-q", "-b", "sdlc/0001-x", str(wt))
+    assert work.root(d, goal) == str(wt.resolve())
 
 
 def test_root_still_falls_back_when_no_worktree_exists_on_disk(tmp_path):
