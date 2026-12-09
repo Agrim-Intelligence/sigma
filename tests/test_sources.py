@@ -5,6 +5,7 @@ import json, pathlib, importlib.util, re, subprocess, tempfile
 import pytest
 
 import gqlfake
+from sleep_support import own_sleeps
 
 S = pathlib.Path(__file__).resolve().parent.parent / "skills" / "sigma-loop" / "scripts"
 
@@ -4767,7 +4768,7 @@ def test_312_an_empty_blocking_lane_is_read_once_and_never_slept_on(monkeypatch)
     members is an answer: one read, no sleep. The backlog's own empty-read retry (#447) is kept."""
     src = _mod("sources")
     slept = []
-    monkeypatch.setattr(src.time, "sleep", lambda s: slept.append(s))
+    own_sleeps(monkeypatch, src, slept)
     calls = []
     gh = src.GitHubSource({"discovery": {"source": "github"}}, run=_blocking_empty_runner(calls))
     assert gh.next_pending() == "5"
@@ -4779,7 +4780,7 @@ def test_312_a_failing_blocking_lane_read_is_still_retried(monkeypatch):
     """Empty-because-error is not empty-because-none: a transient failure keeps its retry."""
     src = _mod("sources")
     slept = []
-    monkeypatch.setattr(src.time, "sleep", lambda s: slept.append(s))
+    own_sleeps(monkeypatch, src, slept)
     calls = []
     gh = src.GitHubSource({"discovery": {"source": "github"}},
                           run=_blocking_empty_runner(calls, fail_blocking_times=1))

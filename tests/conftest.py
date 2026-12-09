@@ -45,11 +45,19 @@ import types
 import weakref
 
 import pytest
+from _pytest.tmpdir import tmppath_result_key
 
 import resource_mode
 import _script_cache
+import _tmp_retention
+import _dep_recorder
+import git_maintenance_support
 
 _script_cache.install()   # at import, before any test module loads a script; see tests/test_script_cache.py
+git_maintenance_support.disable_maintenance(os.environ)   # #1765: no background git maintenance in any fixture repo
+# Opt-in (#2373): with SIGMA_RECORD_TEST_DEPS=<path> set, note which repository files each test file reaches.
+# Unset: a no-op that wraps nothing. Installed after the script cache so it wraps the cache's loader too.
+_dep_recorder.install_from_env(pathlib.Path(__file__).resolve().parent.parent)
 
 
 def _first_token(cmd):
@@ -95,11 +103,73 @@ def _rss_mb():
     return r / (1024 * 1024 if sys.platform == "darwin" else 1024)
 
 
+def pytest_collectstart(collector):
+    if isinstance(collector, pytest.Module):
+        _dep_recorder.set_current(collector.path)
+
+
+def pytest_collectreport(report):
+    _dep_recorder.set_current(None)
+
+
+_ITEM_PATHS = {}   # nodeid -> test file, filled at collection; read by the two log hooks below
+
+
+def pytest_runtest_logstart(nodeid, location):
+    """Name the test file the reaches of this test belong to (#2373). A log hook, not `pytest_runtest_protocol`:
+    that one is in tests/test_no_skip_hooks.py's list of hooks a conftest may not define."""
+    _dep_recorder.set_current(_ITEM_PATHS.get(nodeid))
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    """Runs after the test's teardown: clear the current file, then remove the directories of a passed test
+    (#2046), now that every fixture (a `monkeypatch` of `os` among them) has been undone."""
+    _dep_recorder.set_current(None)
+    for path in _PENDING_REMOVAL.pop(nodeid, ()):
+        if _tmp_retention.force_rmtree(path):
+            _tmp_retention.remove_siblings(path)    # its numbered name is free again (#2418)
+
+
 def pytest_itemcollected(item):
     """Count every collected item on its own session (not a module global: an in-process `pytest.main`
     is a second session). `-k`/`-m` deselect later, in `pytest_collection_modifyitems`, so this is the
     size of the tree whose collection the RSS guard below judges (#2225)."""
     item.session._sigma_collected = getattr(item.session, "_sigma_collected", 0) + 1
+    _ITEM_PATHS[item.nodeid] = item.path
+
+
+DURATIONS_FILE = pathlib.Path(__file__).resolve().parent.parent / "tools" / "test_durations.json"
+
+
+def load_durations(path=None):
+    """Measured seconds per test node id, from `tools/test_durations.json` (tests over 1 s; see
+    `tools/test_durations.py` to regenerate). A missing, unreadable or malformed file is an empty map:
+    the order is then exactly pytest's own (#2372)."""
+    import json
+    try:
+        data = json.loads((path or DURATIONS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: float(v) for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
+def order_heaviest_first(items, durations):
+    """Recorded items first, longest first; unrecorded items after them in their original order.
+    `sorted` is stable, so equal durations also keep their original order. Deterministic from the file
+    alone, so every xdist worker computes the same order (xdist requires identical collection)."""
+    if not durations:
+        return list(items)
+    recorded = [i for i in items if i.nodeid in durations]
+    rest = [i for i in items if i.nodeid not in durations]
+    return sorted(recorded, key=lambda i: -durations[i.nodeid]) + rest
+
+
+def pytest_collection_modifyitems(config, items):
+    """Start the long tests first so they overlap the many short ones (with `--dist worksteal` an idle
+    worker steals queued work). Reorders only; selects and deselects nothing (#2372)."""
+    items[:] = order_heaviest_first(items, load_durations())
 
 
 def pytest_collection_finish(session):
@@ -132,16 +202,21 @@ def _ram_mb():
 
 @pytest.hookimpl(optionalhook=True)   # xdist's hook: without pytest-xdist installed it is unknown and aborts pytest (exit 3)
 def pytest_xdist_auto_num_workers(config):
-    """`-n auto` = as many workers as fit in a quarter of this machine's RAM at SIGMA_TEST_WORKER_MB each
-    (default 2000, the measured test-time peak of a worker before the script cache), capped by CPUs. A
-    constant `-n 4` copied from a laptop OOM-killed a 24 GB Mac.
+    """`-n auto` = as many workers as fit in HALF of this machine's available RAM at SIGMA_TEST_WORKER_MB each
+    (default 2500), capped by CPUs: max(1, min(cpu_count, _ram_mb() // 2 // per)). The figure is measured, not
+    guessed: on 8 Dec 2026 a whole-suite run at 4 workers in a 4 CPU / 16 GB container peaked at 2,456 MB for the
+    worst worker (RSS summed over its process tree) and 6,337 MB in total; 2,500 is that peak rounded up. Half of
+    memory because every worker can reach its peak at the same moment and the set still fits. Not measured: PSS
+    (tree RSS double-counts pages shared by fork) or any other machine. A constant `-n 4` copied from a laptop
+    OOM-killed a 24 GB Mac, so the answer stays derived from RAM. `skills/sigma-doctor` prints the same figure from
+    its own copy; tests/test_doctor_test_workers_2360.py pins the two to one answer.
 
     `PYTEST_XDIST_AUTO_NUM_WORKERS` (what the resource guard's `loop.py verify` exports) is a CEILING on that
     answer: xdist's own reader of it is `trylast` and this hook answers first, so without reading it here the
     grant never reaches this suite (#2107). A positive integer lowers the count; unset, empty, zero, negative or
     non-numeric changes nothing; it never raises it."""
-    per = int(os.environ.get("SIGMA_TEST_WORKER_MB", "2000"))
-    n = max(1, min(os.cpu_count() or 1, _ram_mb() // 4 // per))
+    per = int(os.environ.get("SIGMA_TEST_WORKER_MB", "2500"))
+    n = max(1, min(os.cpu_count() or 1, _ram_mb() // 2 // per))
     try:
         cap = int(os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", ""))
     except ValueError:
@@ -179,9 +254,30 @@ def _scripts_load_fresh_at_test_time(request):
 # #1939 follow-up: the per-account GraphQL bucket (gh_quota) lives in the machine-wide resource state folder, and a
 # test run wrote this machine's real bucket. Set before any script is collected: every test gets a session temp
 # folder unless the caller set one; tests of the default location pass their own env or monkeypatch it already.
-if not os.environ.get("SIGMA_RESOURCE_DIR"):
-    import tempfile
-    os.environ["SIGMA_RESOURCE_DIR"] = tempfile.mkdtemp(prefix="sigma-test-resource-")
+_OWN_RESOURCE_DIR = None   # set only by the process that creates it, removed at that process's exit (#2046)
+_INHERITED_ENV = "SIGMA_TEST_RESOURCE_DIR_OWNER"   # the folder a controller made, so a worker can tell it is not the caller's
+
+
+def claim_resource_dir(env, make=None):
+    """Return the folder this process made for itself, or None when it keeps the caller's.
+
+    A caller-set SIGMA_RESOURCE_DIR is kept (a test of the default location passes its own). Otherwise this
+    process makes a temp folder and records it in `_INHERITED_ENV`. An xdist worker inherits both
+    variables, sees its SIGMA_RESOURCE_DIR equal to the recorded one, and makes its OWN folder, so no two workers
+    share one per-account GraphQL bucket (a refusal one test records must not hold another's CLI, #2425)."""
+    if make is None:
+        import tempfile
+        make = lambda: tempfile.mkdtemp(prefix="sigma-test-resource-")
+    current = env.get("SIGMA_RESOURCE_DIR")
+    if current and current != env.get(_INHERITED_ENV):
+        return None
+    mine = make()
+    env["SIGMA_RESOURCE_DIR"] = mine
+    env[_INHERITED_ENV] = mine   # every maker records, so a pytest started by a worker's test also separates its workers
+    return mine
+
+
+_OWN_RESOURCE_DIR = claim_resource_dir(os.environ)
 
 
 def pytest_configure(config):
@@ -210,6 +306,58 @@ def pytest_configure(config):
         "real_atexit: this test exercises the real atexit.register; the suite otherwise unregisters every "
         "loop.py exit hook at teardown (#2081). Such a test removes its own callback.",
     )
+
+
+def pytest_sessionstart(session):
+    """One base temp per run, so a concurrent run's numbered-directory pruning cannot reach ours (#1868). Done here
+    and not in `pytest_configure`, which tests/test_no_skip_hooks.py allows to register marker names only. The
+    tmpdir plugin's factory exists by now and has not made its base yet, so its given base is set directly. An
+    explicit --basetemp is kept; an xdist worker already has its own (a child of the controller's)."""
+    config = session.config
+    factory = getattr(config, "_tmp_path_factory", None)
+    if factory is None or config.option.basetemp is not None or hasattr(config, "workerinput"):
+        return
+    _tmp_retention.prune_stale_bases()
+    config._sigma_tmp_base = _tmp_retention.new_run_base()
+    factory._given_basetemp = pathlib.Path(config._sigma_tmp_base)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    _dep_recorder.write_part()   # no-op unless SIGMA_RECORD_TEST_DEPS is set (#2373)
+    if _OWN_RESOURCE_DIR and not os.environ.get(_tmp_retention.KEEP_ENV):
+        _tmp_retention.force_rmtree(_OWN_RESOURCE_DIR)
+    base = getattr(session.config, "_sigma_tmp_base", None)
+    if not base or os.environ.get(_tmp_retention.KEEP_ENV):
+        return
+    if exitstatus == 0:
+        _tmp_retention.force_rmtree(base)           # also what mktemp'd and session-scoped dirs need
+    else:
+        _tmp_retention.make_tree_writable(base)      # kept for the failed tests; a person can rm -rf it
+        _tmp_retention.remove_empty_dirs(base)
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    base = getattr(config, "_sigma_tmp_base", None)
+    if base and os.path.isdir(base):
+        terminalreporter.write_line(f"temp directories of failed tests kept under {base}")
+
+
+_PENDING_REMOVAL = {}   # nodeid -> temp directories of that test to remove once its teardown is over
+
+
+@pytest.fixture
+def tmp_path(tmp_path, request):
+    """pytest's `tmp_path`, with its removal done by `pytest_runtest_logfinish` (#2046). pytest's own removal
+    (policy "failed") runs inside this fixture's teardown, and a test that still has `os.open`, `os.unlink` or
+    `os.replace` patched at that moment (its `monkeypatch` was requested before `tmp_path`, or by an autouse
+    fixture) broke `shutil.rmtree` and errored a passing test. After logfinish nothing is patched. A failed
+    test's directory is kept; the tree is made writable first either way, for the base's removal."""
+    yield tmp_path
+    _tmp_retention.make_tree_writable(tmp_path)
+    if not os.environ.get(_tmp_retention.KEEP_ENV):
+        passed = request.node.stash.get(tmppath_result_key, {}).get("call", True)   # pytest's own judgement
+        if passed:
+            _PENDING_REMOVAL.setdefault(request.node.nodeid, []).append(tmp_path)
 
 
 #: the genuine builtin, captured when this file is imported, before anything wraps it

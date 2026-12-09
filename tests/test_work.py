@@ -518,6 +518,16 @@ def _issue_calls(run, ref):
     return [c for c in run.calls if f"/issues/{ref}" in c]
 
 
+def _reattached(run):
+    """True when `run` recorded a `git worktree add <path> <branch>` -- the reattach, the call WITHOUT `-b`.
+    Decided on the token right after `worktree add`, never on `"-b" not in <whole line>` (#2420): the line
+    carries the worktree's PATH, the path starts at a temp base named `sigma-pytest-<8 random chars>`, and a
+    run whose random part begins with `b` put `-b` in every path, so the substring test failed (or, under
+    `not any(...)`, passed vacuously) for the whole group, about 1 run in 37 -- seen as a flake in CI."""
+    return any(c.startswith("git worktree add ") and not c.startswith("git worktree add -b ")
+               for c in run.calls)
+
+
 def _sdlc(tmp_path, config=None):
     d = tmp_path / ".sdlc"
     (d / "state").mkdir(parents=True)
@@ -670,7 +680,7 @@ def test_start_reattaches_to_a_branch_that_outlived_its_record(tmp_path):
     d = _sdlc(tmp_path)
     run = _runner([("rev-parse", "main"), ("worktree add -b", RuntimeError("already exists"))])
     work.start(d, ON, "0001-x.md", run=run)
-    assert any(c.startswith("git worktree add ") and "-b" not in c for c in run.calls)
+    assert _reattached(run)
 
     # Same fallback, but with the ledger ON and no rival claim for the goal: the guard added by
     # #388 must narrow an unsafe resume, not newly block a legitimate one when there is nothing to
@@ -678,7 +688,22 @@ def test_start_reattaches_to_a_branch_that_outlived_its_record(tmp_path):
     d2 = _sdlc(tmp_path / "ledger-on", LEDGER_ON)
     run2 = _runner([("rev-parse", "main"), ("worktree add -b", RuntimeError("already exists"))])
     work.start(d2, LEDGER_ON, "0001-x.md", run=run2)
-    assert any(c.startswith("git worktree add ") and "-b" not in c for c in run2.calls)
+    assert _reattached(run2)
+
+
+def test_the_reattach_check_does_not_read_the_worktree_path_for_a_dash_b(tmp_path):
+    """#2420: a project under a directory whose name begins `-b` (the shape a run's temp base takes 1 run in 37)
+    still reattaches, and the helper tells the reattach from the `-b` cut by argument position, not substring."""
+    root = tmp_path / "sigma-pytest-bq"
+    d = _sdlc(root)
+    run = _runner([("rev-parse", "main"), ("worktree add -b", RuntimeError("already exists"))])
+    work.start(d, ON, "0001-x.md", run=run)
+    assert "-b" in next(c for c in run.calls if c.startswith("git worktree add ") and "0001-x" in c.split()[-2])
+    assert _reattached(run)
+
+    class Calls:
+        calls = ["git worktree add -b sdlc/1 /tmp/sigma-pytest-bq/w origin/main"]
+    assert not _reattached(Calls)
 
 
 # --- start's resume guard: a local worktree existing is not proof it's safe to reuse (F10.5/#374) -
@@ -734,7 +759,7 @@ def test_start_reattach_refuses_to_resume_when_a_live_sibling_process_holds_the_
     assert out.startswith("REFUSED")
     # the failed `-b` attempt is expected (that's what triggers the fallback) — what must NEVER
     # happen is the second, no `-b` reattach that the fallback runs once the guard clears it.
-    assert not any(c.startswith("git worktree add ") and "-b" not in c for c in run.calls)
+    assert not _reattached(run)
 
 
 def test_start_still_resumes_when_the_claim_is_my_own_current_process(tmp_path, monkeypatch):
@@ -7232,7 +7257,7 @@ def test_ledger_is_byte_identical_across_a_full_actionlog_instrumented_sequence(
     goal = str(goal_path)
 
     def reset_run_state():
-        for rel in ("state/work", "state/verify", "state/log", "state/claims", "ledger"):
+        for rel in ("state/work", "state/verify", "state/log", "state/claims", "state/review-manifests", "state/review-results", "state/review-generations", "ledger"):
             p = base / rel
             if p.exists():
                 shutil.rmtree(p)
@@ -8398,7 +8423,7 @@ def test_a_reattach_keeps_the_base_the_action_log_recorded_not_the_one_just_reso
     # The failed `-b` attempt DID name origin/main -- that attempt is how the branch's existence is
     # discovered at all, and it created nothing. What matters is that the re-attach carries no base
     # and the RECORD -- the thing `pr()` and `rebase()` read -- was corrected before it was written.
-    assert any(c.startswith("git worktree add ") and "-b" not in c for c in run.calls)
+    assert _reattached(run)
 
 
 def test_a_reattach_falls_back_to_the_branchs_own_upstream_when_no_log_exists(tmp_path):
@@ -8440,7 +8465,7 @@ def test_a_reattach_refuses_when_nothing_says_what_the_branch_was_cut_from(tmp_p
     except RuntimeError as exc:
         assert "outlived its work record" in str(exc) and "retarget" in str(exc)
     assert work._record(d, "1467") is None
-    assert not any(c.startswith("git worktree add ") and "-b" not in c for c in run.calls)
+    assert not _reattached(run)
 
 
 def test_a_reattach_still_re_resolves_when_the_answer_cannot_vary(tmp_path):
@@ -8454,7 +8479,7 @@ def test_a_reattach_still_re_resolves_when_the_answer_cannot_vary(tmp_path):
     work.start(d, ON, "0001-x.md", run=run)
     rec = work._record(d, "0001-x.md")
     assert rec["base"] == "main" and rec["base_resolved"] is True
-    assert any(c.startswith("git worktree add ") and "-b" not in c for c in run.calls)
+    assert _reattached(run)
 
 
 def test_a_reattach_that_agrees_with_the_resolution_says_nothing(tmp_path):
@@ -8706,7 +8731,7 @@ def test_an_adopted_repos_LOCAL_goal_still_reattaches_without_refusing(tmp_path)
     run = _reattach([("rev-parse", "main")])
     work.start(d, config, "0001-x.md", run=run)
     assert work._record(d, "0001-x.md")["base"] == "main"
-    assert any(c.startswith("git worktree add ") and "-b" not in c for c in run.calls)
+    assert _reattached(run)
 
 
 def test_the_adoption_gate_asks_the_registry_where_its_directory_is(tmp_path):
@@ -8786,7 +8811,7 @@ def test_a_reattach_takes_the_base_from_the_goals_own_work_record(tmp_path):
     assert work._record(d, "1467")["base"] == "feature/demo"
     assert work._record(d, "1467")["base_resolved"] is True
     assert "work record" in out and "feature/demo" in out
-    assert any(c.startswith("git worktree add ") and "-b" not in c for c in run.calls)
+    assert _reattached(run)
 
 
 def test_the_work_record_outranks_a_disagreeing_action_log(tmp_path):
@@ -8843,7 +8868,7 @@ def test_an_unadopted_repo_with_an_outlived_branch_reattaches_instead_of_refusin
     run = _reattach([("api repos/", _issue(labels=["feature: auth"]))])
     work.start(d, FEAT, "1467", run=run)
     assert work._record(d, "1467")["base"] == "main"
-    assert any(c.startswith("git worktree add ") and "-b" not in c for c in run.calls)
+    assert _reattached(run)
 
 
 def test_the_same_goal_in_an_ADOPTED_repo_with_an_outlived_branch_still_refuses(tmp_path):

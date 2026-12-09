@@ -293,3 +293,30 @@ def test_parametrize_values_that_are_not_one_literal_stay_unknown(values):
 def test_an_inline_call_as_parametrize_values_stays_unknown():
     text = "import pytest\n\n@" "pytest.mark.parametrize('v', make())\ndef test_p(v):\n    pass\n"
     assert judge(text, text)(F + "::test_p") == "unknown"
+
+
+def _param_file(call):
+    return "import pytest\n\n@" "pytest.mark.parametrize(%s)\ndef test_p(v):\n    pass\n" % call
+
+
+def test_a_literal_keyword_argvalues_is_judged_like_the_positional_form():
+    for call in ("'v', argvalues=[1, 2]", "argnames='v', argvalues=[1, 2]"):
+        text = _param_file(call)
+        assert judge(text, text)(F + "::test_p") == "old"
+        import ast
+        assert hasattr(rg, "_parametrize_values")
+        dec = ast.parse(text).body[1].decorator_list[0]
+        assert [ast.literal_eval(v) for v in rg._parametrize_values(dec)] == [[1, 2]]
+
+
+@pytest.mark.parametrize("call", [
+    "'v', argvalues=make()", "argnames='v', argvalues=load()", "'v', argvalues=CASES", "'v', ids=None, argvalues=make()"])
+def test_a_keyword_argvalues_that_is_not_one_literal_stays_unknown(call):
+    text = "import pytest\nfrom helpers import CASES, make, load\n\n@" "pytest.mark.parametrize(%s)\ndef test_p(v):\n    pass\n" % call
+    assert judge(text, text)(F + "::test_p") == "unknown"
+
+
+@pytest.mark.parametrize("call", ["*a", "'v', **opts", "*a, argvalues=[1]"])
+def test_a_starred_parametrize_call_stays_unknown(call):
+    text = "import pytest\nopts = {}\na = ('v', [1])\n\n@" "pytest.mark.parametrize(%s)\ndef test_p(v):\n    pass\n" % call
+    assert judge(text, text)(F + "::test_p") == "unknown"

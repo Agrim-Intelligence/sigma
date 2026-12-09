@@ -18,8 +18,8 @@
 REPO=$(for d in /home/*/sigma; do [ -e "$d/.git" ] && { echo "$d"; break; }; done)
 SIGMA_MIN=1.0.21   # the first Sigma that reads the environment's verify approval
 # The suite minus the six files CI's nightly tier skips (`SLOW` in .github/workflows/ci.yml), on two
-# workers. `-n auto` ran one here: this suite's conftest answers it with a quarter of available memory
-# at 2000 MB a worker. A literal is what neither that hook nor the guard's cold ring lowers, and a later
+# workers. `-n auto` ran one here: this suite's conftest answered it with a quarter of available
+# memory at 2000 MB a worker (half at 2500 MB since #2359, three here). A literal is what neither that hook nor the guard's cold ring lowers, and a later
 # verify in the same container holds, briefly, unless the first one's whole peak fits the guard's room,
 # which two workers' should and three workers' may not (tools/cloud/README.md has the numbers). `-rsEf`
 # lists failing tests last, where Sigma's five-line evidence tail keeps them. The operator's approval

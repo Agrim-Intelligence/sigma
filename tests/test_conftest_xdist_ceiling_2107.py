@@ -7,8 +7,8 @@ import pytest
 
 @pytest.fixture
 def machine(monkeypatch):
-    """16 CPUs and 64 GB: the memory answer is min(16, 64000 // 4 // 2000) = 8."""
-    monkeypatch.setattr(conftest, "_ram_mb", lambda: 64000)
+    """16 CPUs and 40 GB: the memory answer is min(16, 40000 // 2 // 2500) = 8."""
+    monkeypatch.setattr(conftest, "_ram_mb", lambda: 40000)
     monkeypatch.setattr(conftest.os, "cpu_count", lambda: 16)
     monkeypatch.delenv("SIGMA_TEST_WORKER_MB", raising=False)
     monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
@@ -35,12 +35,12 @@ def test_the_variable_never_raises_the_count(machine):
     """AC-3."""
     machine.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "99")
     assert conftest.pytest_xdist_auto_num_workers(None) == 8
-    machine.setattr(conftest, "_ram_mb", lambda: 1000)   # 1000 // 4 // 2000 = 0 -> the floor of 1 stands
+    machine.setattr(conftest, "_ram_mb", lambda: 1000)   # 1000 // 2 // 2500 = 0 -> the floor of 1 stands
     assert conftest.pytest_xdist_auto_num_workers(None) == 1
 
 
 def test_the_per_worker_figure_is_untouched(machine):
-    machine.setenv("SIGMA_TEST_WORKER_MB", "4000")
+    machine.setenv("SIGMA_TEST_WORKER_MB", "5000")
     assert conftest.pytest_xdist_auto_num_workers(None) == 4
     machine.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
     assert conftest.pytest_xdist_auto_num_workers(None) == 2
