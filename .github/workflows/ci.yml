@@ -109,6 +109,9 @@ jobs:
           - os: macos-latest
             python: "3.12"
             cell: m312
+            # #2430: macos-latest has 3 CPU / 7 GB; at the default 2,500 MB per worker `-n auto` gives 1.
+            # 1,700 gives 7168 // 2 // 1700 = 2. The macOS cell only; the other cells keep the default.
+            worker_mb: "1700"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: configure git identity for tests that create real commits
@@ -121,8 +124,12 @@ jobs:
       - run: python -m pip install --upgrade pip pytest pytest-xdist pytest-timeout
       - name: pytest (full suite, shard ${{ matrix.shard }} of 6)
         timeout-minutes: 75
+        env:
+          SIGMA_TEST_WORKER_MB: ${{ matrix.worker_mb || '2500' }}
+        # #2430: tools/ci_mem_sampler.py runs pytest as its child and prints the peak tree RSS and the lowest
+        # available memory after it, whatever pytest's exit status.
         run: |
-          python -m pytest $(python3 tools/ci_shard.py ${{ matrix.shard }} 6) -rfEsxX -q -n auto --dist worksteal \
+          python3 tools/ci_mem_sampler.py -- python -m pytest $(python3 tools/ci_shard.py ${{ matrix.shard }} 6) -rfEsxX -q -n auto --dist worksteal \
             --timeout=300 --timeout-method=thread --durations=40 --junitxml=junit.xml
       - name: failed and errored tests by name (runs even when the pytest step was cancelled)
         if: ${{ always() }}
@@ -287,8 +294,12 @@ jobs:
         # unset); each pytest worker writes deps/test_deps.json.part.<worker>, uploaded below.
         env:
           SIGMA_RECORD_TEST_DEPS: ${{ runner.temp }}/deps/test_deps.json
+          # #2430: 3 CPU / 7 GB runner: 7168 // 2 // 1700 = 2 workers (the 2,500 default gives 1, so each shard
+          # was serial: 23, 51 and 56 min on 9 Dec). tools/ci_mem_sampler.py prints the peak tree RSS and the
+          # lowest available memory after pytest, even when it fails; the next nightly is the measurement.
+          SIGMA_TEST_WORKER_MB: "1700"
         run: |
-          python -m pytest $(python3 tools/ci_shard.py ${{ matrix.shard }} 3 tests $SLOW) -rfEsxX -q -n auto --dist worksteal \
+          python3 tools/ci_mem_sampler.py -- python -m pytest $(python3 tools/ci_shard.py ${{ matrix.shard }} 3 tests $SLOW) -rfEsxX -q -n auto --dist worksteal \
             --timeout=300 --timeout-method=thread --durations=30
       - name: dependency-map parts artifact (runs even when pytest failed)
         if: ${{ always() }}
