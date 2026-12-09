@@ -146,7 +146,61 @@ def _read(path):
         return ""
 
 
-def _has_pytest_tests(root):
+#: Root-level directory names that hold fixtures, not the project's own tests (#2442). Such a tree can contain
+#: test-shaped files that are broken on purpose (a golden task, a benchmark trap), and a bare `pytest` collects them.
+#: A name list, not a guess about content: a tree is ignored only when it has one of these names AND holds a test-named
+#: file AND real tests exist elsewhere AND the repository's pytest config does not already say where tests are.
+_FIXTURE_TREES = ("bench", "benchmarks", "eval", "evals", "fixture", "fixtures", "golden", "testdata")
+
+#: A pytest config key that already states which paths are tests; detection then leaves the command alone.
+_PYTEST_SCOPE_KEYS = ("testpaths", "norecursedirs", "--ignore", "collect_ignore")
+
+
+def _holds_test_files(top):
+    """True when a test-named `.py` file sits anywhere under `top`. Bounded: at most _SCAN_CAP directory entries
+    are looked at, hidden entries and _SKIP_DIRS are skipped, symlinked directories are not followed."""
+    seen = 0
+    stack = [top]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for e in entries:
+            if e.name.startswith("."):
+                continue
+            seen += 1
+            if seen > _SCAN_CAP:
+                return False
+            try:
+                is_dir = e.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if e.name not in _SKIP_DIRS:
+                    stack.append(pathlib.Path(e.path))
+            elif e.name.endswith(".py") and (e.name.startswith("test_") or e.name[:-3].endswith("_test")):
+                return True
+    return False
+
+
+def _fixture_trees(root):
+    """-> the fixture trees `--ignore` should name, sorted: [] unless real tests exist outside every fixture tree and
+    pytest's own config does not scope collection."""
+    for name in ("pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"):
+        if any(key in _read(root / name) for key in _PYTEST_SCOPE_KEYS):
+            return []
+    trees = sorted(n for n in _FIXTURE_TREES if (root / n).is_dir() and not (root / n).is_symlink()
+                   and _holds_test_files(root / n))
+    if not trees:                       # a short-circuit only: the line below gives [] here too, after a scan
+        return []
+    real = _has_pytest_tests(root, skip=frozenset(trees))
+    return trees if real is not None else []
+
+
+def _has_pytest_tests(root, skip=frozenset()):
     """A bounded scan for test_*.py / *_test.py at the root and up to two levels down. Returns the
     first match in name order (or None). Only entries that could hold a test count toward the cap:
     a directory it will descend into, or a `.py` file. Hidden entries, _SKIP_DIRS, symlinked
@@ -170,7 +224,7 @@ def _has_pytest_tests(root):
                 except OSError:
                     continue
                 if is_dir:
-                    if e.name in _SKIP_DIRS:
+                    if e.name in _SKIP_DIRS or (d == root and e.name in skip):
                         continue
                     nxt.append(pathlib.Path(e.path))
                 elif not e.name.endswith(".py"):
@@ -274,7 +328,9 @@ def detect(repo_root=".", skipped=None):
     found = []
     why = _pytest(root)
     if why:
-        found.append((f"{python_command()} -m pytest -q", why))
+        trees = _fixture_trees(root)
+        found.append((f"{python_command()} -m pytest -q" + "".join(f" --ignore={t}" for t in trees),
+                      why + (f"; fixture tree(s) with test-named files left out: {', '.join(trees)}" if trees else "")))
     pkg = _package_json(root)
     if pkg:
         found.append(pkg)
