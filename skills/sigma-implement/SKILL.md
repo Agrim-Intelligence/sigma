@@ -40,7 +40,7 @@ it tests the right thing. Wrote code first? Delete it and re-derive from the tes
    prints the file as a legacy row without `intent: yes`: there change only what the goal needs.
    With no such row, or if it could not run, this rule holds.
 
-Before `start implement`: `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/before_run.py" record .sdlc "$goal"` (with `work.enabled` and no work record it refuses and prints the `work.py start` command: run that first).
+Before `start implement`: `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/before_run.py" record .sdlc "$goal"`.
 
 **Right after writing the failing tests** record red, and verify when green (companion TDD skills never replace this).
 With `verify.enforce`, `phase_report.py start review` is refused without red for a planned pytest selector:
