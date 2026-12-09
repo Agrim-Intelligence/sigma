@@ -183,7 +183,7 @@ def _load_map(root, name, explicit, max_age):
             raise ValueError("a malformed dirs entry")
         dirs = {}
         for test, ds in raw_dirs.items():
-            if not isinstance(ds, list) or not all(isinstance(d, str) and d.endswith("/") for d in ds):
+            if not isinstance(ds, list) or not all(isinstance(d, str) and d.endswith("/") and not d.startswith("/") and ".." not in d.split("/") for d in ds):
                 raise ValueError("a malformed directory edge")
             dirs[pathlib.PurePosixPath(test).as_posix()] = ["./" if d == "./" else pathlib.PurePosixPath(d).as_posix() + "/"
                                                            for d in ds]

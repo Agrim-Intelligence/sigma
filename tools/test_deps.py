@@ -128,6 +128,7 @@ def merge(out, root=None):
         tracked = _git_lines(["git", "ls-files"], here)
     except (OSError, subprocess.CalledProcessError):
         tracked = []        # no git: no directory edges are derived, every file edge stays as recorded
+        print(f"test_deps: WARNING cannot list tracked files in {here}; no directory edges derived", file=sys.stderr)
     files, dirs = split_universe(files, tracked)
     result = {"version": 2, "commit": sha,
               "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -163,9 +164,10 @@ def convert(src, dst, ref=None, root=None):
     files, dirs = split_universe(files, tracked)
     result = {"version": 2, "commit": data.get("commit"), "generated": data.get("generated"),
               "files": {k: sorted(v) for k, v in sorted(files.items())}, "dirs": dict(sorted(dirs.items()))}
-    with open(dst, "w", encoding="utf-8") as fh:
+    with open(dst + ".tmp", "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=1)
         fh.write("\n")
+    os.replace(dst + ".tmp", dst)
     return result
 
 

@@ -1,7 +1,7 @@
 """#2433 rule (a2): directory edges for tests that read a whole directory or the whole tree.
 
 Controls (each seen red): the 90% share clause (>= to >); the 20-file floor; outermost-only; dropping a reader's file
-edges inside D; the root `./` reading as "under everything"; selecting on a CHANGED path only (not an added one);
+edges inside D; the root `./` reading as "under everything"; selecting only paths some file edge records (not an added one); a path in `docs2/` selecting a `docs/` reader; a `/` or `..` directory edge;
 treating a directory edge as excusing an unmapped production file; accepting a version 3 map; a malformed `dirs`;
 `describe()` dropping the directory count; and each of KM1 to KM4 in the replay.
 """
@@ -152,6 +152,11 @@ def test_an_added_path_with_no_file_edges_selects_its_readers(tree):
     assert got["full"] is False and "tests/test_docs.py" in got["files"]
 
 
+def test_a_sibling_prefix_does_not_select(tree):
+    write_map(tree, dirs={"tests/test_docs.py": ["docs/"]})
+    assert "tests/test_docs.py" not in pick(tree, ["docs2/x.md"])["files"]
+
+
 def test_a_path_outside_the_directory_selects_only_the_root_reader(tree):
     write_map(tree, dirs=DIRS)
     got = pick(tree, ["README.md"])
@@ -182,7 +187,8 @@ def test_a_version_two_map_with_no_dirs_key_reads(tree):
 
 
 @pytest.mark.parametrize("version,dirs", [(3, {}), (2, []), (2, {"tests/test_all.py": "docs/"}),
-                                           (2, {"tests/test_all.py": ["docs"]}), (2, {"tests/test_all.py": [3]})])
+                                           (2, {"tests/test_all.py": ["docs"]}), (2, {"tests/test_all.py": [3]}),
+                                           (2, {"tests/test_all.py": ["/"]}), (2, {"tests/test_all.py": ["../x/"]})])
 def test_an_unusable_map_is_a_full_run(tree, version, dirs):
     write_map(tree, version=version, dirs=dirs)
     got = pick(tree, ["docs/x.md"])
