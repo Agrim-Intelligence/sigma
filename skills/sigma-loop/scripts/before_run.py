@@ -242,9 +242,32 @@ def _same_plan(sdlc_dir, root, stem, work, recorded):
     return plan is not None and _load("red_green").digest(plan) == recorded
 
 
+def start_command(sdlc_dir, goal):
+    """The one command that makes the goal's work record (and worktree), runnable as printed (#2442)."""
+    work_py = _HERE / "work.py"
+    return f'python3 {shlex.quote(str(work_py))} start {shlex.quote(str(sdlc_dir))} {shlex.quote(str(goal))}'
+
+
+def _require_work_record(sdlc_dir, goal, stem, root, rec, work):
+    """#2442: with `work.enabled` on, a goal that has no work record, and no worktree on disk that `work.root` could
+    recover, has no base. The run would then be a full suite taken from the shared checkout, and affected-only
+    selection could not apply ("the goal's base is not a feature branch"). Refuse and name the command that makes it.
+    Work off keeps the old behaviour: there the project root is the right place and the base is HEAD."""
+    if rec or not work.enabled(_load("state").load_config(sdlc_dir)):
+        return
+    if pathlib.Path(root).resolve() != pathlib.Path(work.project_root(sdlc_dir)).resolve():
+        return                                          # a goal worktree exists on disk, record lost: it is the place
+    if _git(root, "rev-parse", "--git-dir")[0]:
+        return                                          # no git: `work.py start` cannot work; the typed no-git row applies
+    raise Refused(f"goal {stem} has no work record, so it has no base and the before run would be a full suite in the "
+                  f"shared checkout. Make the record first: `{start_command(sdlc_dir, goal)}` (add `--session-pid "
+                  f'"$PPID"` as the loop does), then run this again')
+
+
 def record(sdlc_dir, goal, cannot_run=None):
     """Run (or classify) and append one row. -> the row. Raises Refused; nothing is written then."""
     stem, root, rec, work = _context(sdlc_dir, goal)
+    _require_work_record(sdlc_dir, goal, stem, root, rec, work)
     sdlc_name = pathlib.Path(sdlc_dir).name
     base_sha = _base(root, rec)
     row = {"goal": stem, "at": time.time(), "base_sha": base_sha}
