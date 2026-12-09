@@ -194,7 +194,9 @@ def test_a_directory_edge_does_not_excuse_an_unmapped_production_file(tree):
 def test_a_version_one_map_without_dirs_still_reads(tree):
     write_map(tree, version=1)
     got = pick(tree, ["skills/s/known.py"])
-    assert got["full"] is False and got["files"] == ["tests/test_a.py", "tests/test_other.py"] and got["from_dirs"] == 0
+    # test_docs and test_all have no key in a map without dirs, so they fail closed (#2454)
+    assert got["full"] is False and got["from_dirs"] == 0 and got["unmapped"] == 2
+    assert got["files"] == ["tests/test_a.py", "tests/test_all.py", "tests/test_docs.py", "tests/test_other.py"]
 
 
 def test_a_version_two_map_with_no_dirs_key_reads(tree):
