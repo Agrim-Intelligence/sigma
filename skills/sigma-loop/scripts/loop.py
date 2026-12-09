@@ -7545,7 +7545,8 @@ def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, 
     except (OSError, ValueError, TypeError) as exc:
         return mod._full("the plan or changed paths could not be read (%s)" % type(exc).__name__)
     return mod.select(config, text, root, pathlib.Path(sdlc_dir).name, (wrec or {}).get("base"), changed, trust_source,
-                      missing_ok=missing_ok)
+                      missing_ok=missing_ok,
+                      diff=lambda paths: mod.changed_hunks(root, base_ref, _git_out, paths))
 
 
 def _affected_report(selection, ms, root, sdlc_dir, goal, passed):

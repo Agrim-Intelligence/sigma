@@ -18,6 +18,14 @@ the test in flight, and two processes that share a name (a replaced xdist worker
 and so inherits the variable) append to one file, one line each, instead of replacing each other's. Each line also lists the test files that ran (``ran``), which is what lets
 ``tools/test_deps.py merge <output>`` name a test file that ran and has no entry.
 Attribution: the module being collected, then the test item's file while it runs.
+
+Function edges (#2433, rule d), opt-in on top of the above with ``SIGMA_RECORD_FUNCS=1`` (or a comma list of path
+prefixes): per test file, the qualified names of the functions of files under those prefixes that it ENTERED
+(``tests/_func_trace.py``, ``sys.monitoring``, Python 3.12+; elsewhere it says so on stderr and records none), in the
+pytest process and in Python children it spawns (``tests/_funcs_boot/sitecustomize.py`` via ``PYTHONPATH``). Each journal
+line may carry ``funcs`` ``{test: {file: [names]}}``, ``text_reads`` ``{test: [file]}`` (the test opened the file: it
+depends on its text, whatever it runs) and ``spawned`` ``{test: [file]}`` (a subprocess was given the file's path), and a
+child's line carries ``"origin": "child"``. ``merge`` decides from these which edges may be narrowed to functions.
 """
 import builtins
 import importlib.util
@@ -25,8 +33,12 @@ import io
 import json
 import os
 import subprocess
+import sys
 
 ENV = "SIGMA_RECORD_TEST_DEPS"
+FUNCS_ENV = "SIGMA_RECORD_FUNCS"     # #2433: `1`, or comma-separated repository-relative prefixes (default: the hub directory)
+DEFAULT_FUNC_PREFIXES = ("skills/sigma-loop/scripts/",)
+CHILD_PART = "children"              # the journal every Python child of a recorded test appends to
 ALL_HOOKS = ("loader", "subprocess", "open")
 _SKIP_PARTS = {".git", "__pycache__", ".pytest_cache"}
 
@@ -43,6 +55,10 @@ class _State:
         self.ran = set()
         self.dirty_edges = {}   # edges noted since the last flush
         self.dirty_ran = set()
+        self.tracer = None       # a `_func_trace.Tracer` when function recording is on
+        self.func_prefixes = ()
+        self.text_reads, self.dirty_text_reads = {}, {}
+        self.spawned, self.dirty_spawned = {}, {}
         self.hooks = hooks
         self.originals = {}
         self.wrappers = {}   # hook -> (owner, attribute name, our wrapper), for reassert()
@@ -69,7 +85,16 @@ def _rel(st, path):
         return None
 
 
-def note(path):
+def _mark(table, dirty, test, rel):
+    seen = table.setdefault(test, set())
+    if rel not in seen:
+        seen.add(rel)
+        dirty.setdefault(test, set()).add(rel)
+
+
+def note(path, kind=None):
+    """Record that the current test file reaches `path`. `kind` is `open` (read as text) or `spawn` (named in a
+    subprocess's arguments) for the function-edge bookkeeping; the file edge itself is the same for every kind."""
     st = _state
     if st is None or st.current is None:
         return
@@ -79,6 +104,11 @@ def note(path):
         if rel not in known:
             known.add(rel)
             st.dirty_edges.setdefault(st.current, set()).add(rel)
+        if st.tracer is not None and rel.startswith(st.func_prefixes):
+            if kind == "open":
+                _mark(st.text_reads, st.dirty_text_reads, st.current, rel)
+            elif kind == "spawn":
+                _mark(st.spawned, st.dirty_spawned, st.current, rel)
 
 
 def set_current(path):
@@ -88,14 +118,20 @@ def set_current(path):
         return
     if path is None:
         st.current = None
+        if st.tracer is not None:
+            st.tracer.set_current(None)
         flush()
         return
     try:
         p = os.path.realpath(os.fspath(path))
     except (TypeError, ValueError, OSError):
         st.current = None
+        if st.tracer is not None:
+            st.tracer.set_current(None)
         return
     st.current = p[len(st.prefix):].replace(os.sep, "/") if p.startswith(st.prefix) else None
+    if st.tracer is not None:
+        st.tracer.set_current(st.current)
     reassert()
     if st.current is not None and st.current not in st.ran:
         st.ran.add(st.current)
@@ -118,10 +154,36 @@ def _read_mode(mode, kw_flags=None):
     return isinstance(mode, str) and not any(c in mode for c in "wax+")
 
 
-def install(root, out, hooks=ALL_HOOKS):
+def _boot_dir():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "_funcs_boot")
+
+
+def _child_env(st, env):
+    """`env` (or the current environment) with what a Python child needs to record its function entries."""
+    env = dict(os.environ if env is None else env)
+    env["SIGMA_FUNCS_OUT"] = part_path(st.out, CHILD_PART)
+    env["SIGMA_FUNCS_TEST"] = st.current
+    env["SIGMA_FUNCS_ROOT"] = st.root
+    env["SIGMA_FUNCS_PREFIXES"] = "\n".join(st.func_prefixes)
+    boot = _boot_dir()
+    old = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = boot + (os.pathsep + old if old else "")
+    return env
+
+
+def install(root, out, hooks=ALL_HOOKS, func_prefixes=()):
     global _state
     uninstall()
     st = _state = _State(root, out, tuple(hooks))
+    if func_prefixes:
+        import _func_trace   # tests/ is on sys.path (conftest imports this module as `_dep_recorder`)
+        if not _func_trace.available():
+            print("_dep_recorder: %s needs Python 3.12 or newer (sys.monitoring); no function edges are recorded"
+                  % FUNCS_ENV, file=sys.stderr)
+        else:
+            st.tracer = _func_trace.Tracer(st.root, func_prefixes)
+            st.func_prefixes = tuple(func_prefixes)
+            st.tracer.start()
     if "loader" in hooks:
         real = st.originals["loader"] = importlib.util.spec_from_file_location
 
@@ -136,6 +198,12 @@ def install(root, out, hooks=ALL_HOOKS):
 
         def __init__(self, args, *a, **k):
             if _state is not None and _state.current is not None:
+                if _state.tracer is not None and _state.current:
+                    if len(a) > 9:      # `env` given positionally
+                        a = list(a)
+                        a[9] = _child_env(_state, a[9])
+                    else:
+                        k["env"] = _child_env(_state, k.get("env"))
                 cwd = k.get("cwd")
                 items = args if isinstance(args, (list, tuple)) else str(args).split()
                 for item in items:
@@ -144,9 +212,9 @@ def install(root, out, hooks=ALL_HOOKS):
                         if cwd is not None and not os.path.isabs(s) and not isinstance(item, bytes):
                             cand = os.path.join(os.fspath(cwd), s)
                             if _rel(_state, cand):
-                                note(cand)
+                                note(cand, "spawn")
                                 continue
-                        note(s)
+                        note(s, "spawn")
             return real_init(self, args, *a, **k)
         subprocess.Popen.__init__ = __init__
         st.wrappers["subprocess"] = (subprocess.Popen, "__init__", __init__)
@@ -155,7 +223,7 @@ def install(root, out, hooks=ALL_HOOKS):
 
         def open_(file, mode="r", *a, **k):
             if _state is not None and _state.current is not None and not isinstance(file, int) and _read_mode(mode):
-                note(file)
+                note(file, "open")
             return real_open[0](file, mode, *a, **k)
         builtins.open = open_
         io.open = open_
@@ -169,6 +237,8 @@ def uninstall():
     st = _state
     if st is None:
         return
+    if st.tracer is not None:
+        st.tracer.stop()
     if "loader" in st.originals:
         importlib.util.spec_from_file_location = st.originals["loader"]
     if "subprocess" in st.originals:
@@ -190,7 +260,12 @@ def install_from_env(root, environ=None):
         # at that moment, so the worker lost its earlier test files and, after the test, its subprocess hook.
         reassert()
         return _state
-    return install(root, out)
+    prefixes = ()
+    wanted = environ.get(FUNCS_ENV)
+    if wanted:
+        import _func_trace
+        prefixes = _func_trace.parse_prefixes(wanted, DEFAULT_FUNC_PREFIXES)
+    return install(root, out, func_prefixes=prefixes)
 
 
 def part_path(out, worker=None):
@@ -203,11 +278,19 @@ def flush():
     descriptor: it bypasses the wrapped ``open``, cannot interleave with another process, and survives a
     ``os._exit`` right after. Returns the journal path, or None when nothing was pending."""
     st = _state
-    if st is None or not (st.dirty_edges or st.dirty_ran):
+    funcs = st.tracer.drain() if st is not None and st.tracer is not None else {}
+    if st is None or not (st.dirty_edges or st.dirty_ran or funcs or st.dirty_text_reads or st.dirty_spawned):
         return None
     path = part_path(st.out)
-    line = json.dumps({"version": 1, "files": {k: sorted(v) for k, v in sorted(st.dirty_edges.items())},
-                       "ran": sorted(st.dirty_ran)}, separators=(",", ":")) + "\n"
+    doc = {"version": 1, "files": {k: sorted(v) for k, v in sorted(st.dirty_edges.items())},
+           "ran": sorted(st.dirty_ran)}
+    if funcs:
+        doc["funcs"] = funcs
+    if st.dirty_text_reads:
+        doc["text_reads"] = {k: sorted(v) for k, v in sorted(st.dirty_text_reads.items())}
+    if st.dirty_spawned:
+        doc["spawned"] = {k: sorted(v) for k, v in sorted(st.dirty_spawned.items())}
+    line = json.dumps(doc, separators=(",", ":")) + "\n"
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
@@ -215,6 +298,7 @@ def flush():
     finally:
         os.close(fd)
     st.dirty_edges, st.dirty_ran = {}, set()
+    st.dirty_text_reads, st.dirty_spawned = {}, {}
     return path
 
 

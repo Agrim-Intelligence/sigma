@@ -18,6 +18,13 @@ qualifying directory is recorded. Version 1 maps (no ``dirs``) are still read by
 ``convert IN OUT [--ref REV]`` applies the same detection to a finished map, taking the tracked files from ``git ls-tree``
 at REV (default: the map's own commit).
 
+Function edges (#2433, rule d): when the parts carry ``funcs`` (``SIGMA_RECORD_FUNCS=1``, see ``tests/_dep_recorder.py``),
+``merge`` writes ``"funcs":{"tests/test_x.py":{"skills/sigma-loop/scripts/state.py":["load","State.save"]}}`` for the hub
+files only: those at least ``HUB_FANIN`` (200) test files reach, counted from the file edges before directory edges drop
+any. An entry is written only where it is a complete account of what the test runs of that file: not when the test opened
+the file as text (``text_reads``), and not when it handed its path to a subprocess and no Python child reported entering a
+function of it (``spawned``). Whatever is missing stays a file-level edge, which ``affected_tests`` always selects.
+
 A part is a journal, one JSON line per flush: ``{"version":1,"files":{test:[paths]},"ran":[test,...]}``
 (an older single-document part, whole file one JSON object, is still read). After writing OUT, merge compares
 the test files that ran (the union of every ``ran``) with the files that have an entry, and prints each one that
@@ -66,6 +73,8 @@ def gaps(files, ran, root=None):
     return missing, sorted(on_disk - set(ran) - set(files))
 
 
+HUB_FANIN = 200
+MODULE_CODE = "<module>"
 UNIVERSE_SHARE = 0.9
 UNIVERSE_MIN_FILES = 20
 ROOT_DIR = "./"
@@ -103,6 +112,38 @@ def split_universe(files, tracked, share=UNIVERSE_SHARE, min_files=UNIVERSE_MIN_
     return kept, dirs
 
 
+def _collect_funcs(log, data):
+    child = data.get("origin") == "child"
+    for test, per_file in (data.get("funcs") or {}).items():
+        for path, names in per_file.items():
+            log["funcs"].setdefault(test, {}).setdefault(path, set()).update(names)
+            if child:
+                log["child"].setdefault(test, set()).add(path)
+    for key in ("text_reads", "spawned"):
+        for test, paths in (data.get(key) or {}).items():
+            log[key].setdefault(test, set()).update(paths)
+
+
+def build_funcs(files, log, hub_fanin=HUB_FANIN):
+    """-> {test: {hub: [names]}} for the hub files; see the module doc for which entries are withheld."""
+    fan = {}
+    for deps in files.values():
+        for path in deps:
+            fan[path] = fan.get(path, 0) + 1
+    hubs = {p for p, n in fan.items() if n >= hub_fanin}
+    out = {}
+    for test, per_file in log["funcs"].items():
+        for path, names in per_file.items():
+            if path not in hubs or path not in files.get(test, ()):
+                continue
+            if path in log["text_reads"].get(test, ()):
+                continue                       # it reads the file's text: any change to the file concerns it
+            if path in log["spawned"].get(test, ()) and path not in log["child"].get(test, ()):
+                continue                       # a subprocess got the path and reported nothing: not a full account
+            out.setdefault(test, {})[path] = sorted(n for n in names if n != MODULE_CODE)
+    return {t: dict(sorted(v.items())) for t, v in sorted(out.items())}
+
+
 def _git_lines(argv, cwd):
     return subprocess.run(argv, capture_output=True, text=True, cwd=cwd, check=True).stdout.splitlines()
 
@@ -113,11 +154,13 @@ def merge(out, root=None):
     if not parts:
         raise SystemExit(f"test_deps: no parts found for {out} (expected {out}.part.*)")
     files, ran = {}, set()
+    func_log = {"funcs": {}, "child": {}, "text_reads": {}, "spawned": {}}
     for p in parts:
         for data in _read_part(p):
             for test, deps in data["files"].items():
                 files.setdefault(test, set()).update(deps)
             ran.update(data.get("ran", ()))
+            _collect_funcs(func_log, data)
     try:
         sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
                              cwd=os.path.dirname(os.path.abspath(__file__)), check=True).stdout.strip()
@@ -129,10 +172,13 @@ def merge(out, root=None):
     except (OSError, subprocess.CalledProcessError):
         tracked = []        # no git: no directory edges are derived, every file edge stays as recorded
         print(f"test_deps: WARNING cannot list tracked files in {here}; no directory edges derived", file=sys.stderr)
+    funcs = build_funcs(files, func_log)
     files, dirs = split_universe(files, tracked)
     result = {"version": 2, "commit": sha,
               "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "files": {k: sorted(v) for k, v in sorted(files.items())}, "dirs": dict(sorted(dirs.items()))}
+    if funcs:
+        result["funcs"] = funcs
     tmp = out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=1)
@@ -164,6 +210,8 @@ def convert(src, dst, ref=None, root=None):
     files, dirs = split_universe(files, tracked)
     result = {"version": 2, "commit": data.get("commit"), "generated": data.get("generated"),
               "files": {k: sorted(v) for k, v in sorted(files.items())}, "dirs": dict(sorted(dirs.items()))}
+    if data.get("funcs"):
+        result["funcs"] = data["funcs"]
     try:
         with open(dst + ".tmp", "w", encoding="utf-8") as fh:
             json.dump(result, fh, indent=1)
