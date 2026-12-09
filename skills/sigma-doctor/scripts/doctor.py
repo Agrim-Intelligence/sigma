@@ -1379,6 +1379,11 @@ def _verify_reads_grant(command, root):
     marks = ("{workers}", "SIGMA_VERIFY_WORKERS")
     if any(m in command for m in marks):
         return True
+    try:                                         # #2445: `-n auto` through a conftest that reads the ceiling
+        if _load_loop_script("resource_verify").runner_reads_ceiling(command, root):
+            return True
+    except Exception:                            # noqa: BLE001 - a diagnostic never raises
+        pass
     for token in command.replace(";", " ").replace("&&", " ").split():
         path = os.path.join(root, token)
         if token.endswith((".sh", ".py", ".bash")) and os.path.isfile(path):
@@ -1463,7 +1468,8 @@ def _resource_rows(cfg, sdlc_dir, now=None, sampler=None, env=None):
         if isinstance(command, str) and command.strip():
             pin = live.verify_pin(command)
             workers = live.verify_workers(snap)
-            over = pin == "auto" or (pin is not None and pin > workers)
+            auto_ok = pin == "auto" and _verify_reads_grant(command, os.path.dirname(os.path.abspath(str(sdlc_dir))))
+            over = (pin == "auto" and not auto_ok) or (pin not in (None, "auto") and pin > workers)   # #2445
             rows.append(_chk("resource verify workers: %s against %d derived" % (
                 "no -n pin" if pin is None else "-n %s" % pin, workers), not over,
                 "verify.command pins -n %s but this machine derives %d workers: write `-n {workers}` so "
@@ -1510,7 +1516,19 @@ def _test_worker_figures(env=None):
     return cpus, ram, (min(n, cap) if cap >= 1 else n)
 
 
-def _test_worker_rows(sdlc_dir, env=None, figures=None):
+def _verify_grant_ceiling(cfg, env=None):
+    """#2445: the worker count `loop.py verify` is granted under the resource guard at most (`cpus - reserve`, capped),
+    or None where the guard is off or unreadable. The ceiling, not the grant of one run: memory can lower it."""
+    try:
+        live = _load_loop_script("resource_liveness")
+        if live.effective_mode(cfg, env if env is not None else os.environ) == "off":
+            return None
+        return live.verify_workers(live.snapshot(cfg, env=env))
+    except Exception:                            # noqa: BLE001 - a diagnostic never raises
+        return None
+
+
+def _test_worker_rows(sdlc_dir, env=None, figures=None, grant=None):
     """#2360: one informational row, `test workers: -n auto = N (...)`, only where the checkout's own
     `tests/conftest.py` defines `pytest_xdist_auto_num_workers` (otherwise Sigma's arithmetic says nothing about
     that project's `-n auto`). Never a failure, never raises."""
@@ -1523,8 +1541,13 @@ def _test_worker_rows(sdlc_dir, env=None, figures=None):
         cpus, ram, n = figures if figures is not None else _test_worker_figures(env)
         per = env.get("SIGMA_TEST_WORKER_MB", "2500")
         cap = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
+        extra = ", PYTEST_XDIST_AUTO_NUM_WORKERS=%s" % cap if cap else ""
+        if isinstance(grant, int) and 1 <= grant < n:     # #2445: verify runs under the guard's lower ceiling
+            return [_chk("test workers: -n auto = %d under verify's grant (memory-derived %d, grant ceiling %d; "
+                         "%d CPUs, %d MB memory, SIGMA_TEST_WORKER_MB=%s%s)" % (grant, n, grant, cpus, ram, per, extra),
+                         True, "")]
         return [_chk("test workers: -n auto = %d (%d CPUs, %d MB memory, SIGMA_TEST_WORKER_MB=%s%s)" % (
-            n, cpus, ram, per, ", PYTEST_XDIST_AUTO_NUM_WORKERS=%s" % cap if cap else ""), True, "")]
+            n, cpus, ram, per, extra), True, "")]
     except Exception:                            # noqa: BLE001 - a diagnostic never raises
         return []
 
@@ -5220,7 +5243,7 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
         out.append(_awaiting_merge_row(sdlc_dir))
 
     out.extend(_resource_rows(cfg, sdlc_dir))  # #1604: silent unless the resource guard is in play
-    out.extend(_test_worker_rows(sdlc_dir))    # #2360: only where tests/conftest.py sizes `-n auto`
+    out.extend(_test_worker_rows(sdlc_dir, grant=_verify_grant_ceiling(cfg)))    # #2360: only where tests/conftest.py sizes `-n auto`
 
     # #1410: blockers ranked below what they block. Local state read only; silent unless github + rule on.
     _br = _blocker_rank_row(cfg, sdlc_dir)
