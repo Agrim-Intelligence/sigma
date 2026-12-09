@@ -5,6 +5,10 @@ lease through the real `resource_verify.run` path and runs a child that ignores 
 that wrapper pid, then asks `admit` for a second verify while the child is alive. Library code sends only
 signal 0; the test alone sends SIGKILL, to the wrapper it just started, and cleans up only what it started.
 
+#2434: nothing here waits on a wall clock. The wrapper's `term_grace` is long, so the lifeline's own SIGKILL (which
+used to land 3 s after the wrapper died, before a loaded worker's admit) never decides the outcome; the test ends the
+command itself, through the group id the lease recorded, and waits on events (the pidfile, the lease naming the group).
+
 Controls (each alone, then restored): drop the group-liveness clause of `_stale` -> the alive-group tests go red;
 drop the ttl override -> the ttl test goes red; make `_stale` always True -> the alive-group tests go red.
 """
@@ -30,14 +34,14 @@ unix_only = pytest.mark.skipif(sys.platform == "win32", reason="process groups a
 CHILD = ("import os, signal, sys, time\n"
          "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
          "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
-         "end = time.time() + 25\n"
+         "end = time.time() + 600\n"
          "while time.time() < end:\n"
          "    time.sleep(0.1)\n")
 WRAPPER = ("import sys\n"
            "sys.path.insert(0, sys.argv[1])\n"
            "import resource_verify\n"
            "cmd = '%s -c \"%s\" %s' % (sys.executable, sys.argv[3].replace('\"', '\\\\\"'), sys.argv[4])\n"
-           "resource_verify.run('verify', cmd, sys.argv[2], 60, 'g1917', term_grace=3.0)\n")
+           "resource_verify.run('verify', cmd, sys.argv[2], 60, 'g1917', term_grace=600.0)\n")
 
 
 def _fresh(name):
@@ -102,15 +106,19 @@ def killed_wrapper(lease, tmp_path):
     wrapper = subprocess.Popen([sys.executable, "-c", WRAPPER, str(SCRIPTS), str(work), CHILD, str(pidfile)],
                                env=env, start_new_session=True, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
-    info = {"wrapper": wrapper.pid, "child": None}
+    info = {"wrapper": wrapper.pid, "child": None, "group": None}
     try:
-        deadline = time.time() + 20
-        while time.time() < deadline and not (pidfile.exists() and pidfile.read_text().strip()
-                                              and _lease_files(lease)):
+        # Wait on EVENTS, not on a wall-clock budget (#2434): the child's pid is written, then the lease record names
+        # the child's group (the amend the wrapper makes once its run started the group). Only the wrapper dying
+        # early ends the wait with a failure; a hung start is the suite's pytest-timeout backstop, not a tuned bound.
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            assert wrapper.poll() is None, "the wrapper exited before its child started"
             time.sleep(0.05)
-        assert pidfile.exists() and pidfile.read_text().strip(), "the child never started"
         info["child"] = int(pidfile.read_text())
-        time.sleep(0.3)   # one lease-record amend after the child starts
+        while not any(_group_of(f) for f in _lease_files(lease)):
+            assert wrapper.poll() is None, "the wrapper exited before the lease named the command's group"
+            time.sleep(0.05)
+        info["group"] = next(g for g in map(_group_of, _lease_files(lease)) if g)
         os.kill(wrapper.pid, signal.SIGKILL)   # the wrapper this test started, no other pid
         wrapper.wait(timeout=10)
         assert _alive(info["child"]), "the child must outlive its wrapper for this test to measure anything"
@@ -119,16 +127,30 @@ def killed_wrapper(lease, tmp_path):
         if wrapper.poll() is None:
             os.kill(wrapper.pid, signal.SIGKILL)   # still our own wrapper
             wrapper.wait(timeout=10)
-        child = info["child"]
-        end = time.time() + 20   # the lifeline sentinel (3s grace) stops the child; the child also ends by itself
-        while child and _alive(child) and time.time() < end:
-            time.sleep(0.1)
-        if child and _alive(child):
-            try:
-                if os.getsid(child) == child:     # the group the wrapper's run started for it
-                    os.killpg(child, signal.SIGKILL)
-            except OSError:
-                pass
+        _end_child(info["child"], info["group"])
+
+
+def _group_of(path):
+    try:
+        return json.loads(path.read_text()).get("group")
+    except (OSError, ValueError):
+        return None
+
+
+def _end_child(child, group):
+    """SIGKILL the command's process group (the id the lease recorded: a session the wrapper's run started for this
+    test's own child), then wait until the child is gone. The test ends the command itself: the lifeline's own
+    SIGKILL comes `term_grace` after the wrapper dies, which on a loaded machine can land before the test's admit
+    (#2434)."""
+    if not child:
+        return
+    if group:
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except OSError:
+            pass
+    while _alive(child):
+        time.sleep(0.05)
 
 
 @unix_only
@@ -146,9 +168,7 @@ def test_measurement_second_verify_while_the_killed_wrappers_child_lives(lease, 
 @unix_only
 def test_empty_group_after_the_command_ends_is_reclaimed(lease, killed_wrapper):
     """AC-3: once the command's group is gone the lease is reclaimed and a second verify is admitted."""
-    end = time.time() + 25
-    while _alive(killed_wrapper["child"]) and time.time() < end:
-        time.sleep(0.2)
+    _end_child(killed_wrapper["child"], killed_wrapper["group"])    # the command ends because the test ends it, not on a timer (#2434)
     assert not _alive(killed_wrapper["child"])
     got = lease.admit("verify", 1, "repo", "g-second", ttl=120)
     assert isinstance(got, lease.Grant), got
