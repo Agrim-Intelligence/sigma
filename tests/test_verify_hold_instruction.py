@@ -19,6 +19,8 @@ import shlex
 import subprocess
 import sys
 
+import pytest
+
 import resource_mode
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -73,6 +75,33 @@ def test_the_wait_gesture_is_given_with_the_fallback_and_it_runs():
         env = resource_mode.carry(dict(os.environ, SIGMA_RESOURCE_DIR=tmp))
         done = subprocess.run(gesture, env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, (gesture, done.stdout, done.stderr)
+
+
+BUSY = """
+import sys, runpy
+sys.path.insert(0, {scripts!r})
+import resource_guard as g
+g.sample = lambda: g.Sample(total=1000, available=100, swap_used=0, swap_total=0, swapouts=0, swapouts_at=0.0,
+                            pressure=1, cpu_count=8, load1=0.0)
+sys.argv = ["resource_lease.py"] + sys.argv[1:]
+runpy.run_path({script!r}, run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("mode,code", [("off", 0), ("enforce", 10)])
+def test_the_wait_gesture_on_a_busy_machine_follows_the_mode(mode, code):
+    """#2434: the same documented gesture with the machine read as busy through the guard's own sample seam:
+    `off` does not hold, `enforce` does."""
+    import tempfile
+    m = re.search(r"python3 \"\$\{CLAUDE_SKILL_DIR\}/scripts/(resource_lease\.py)\" (wait --kind verify --max) <s>", HOLD)
+    assert m
+    script = str(SCRIPTS / m.group(1))
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, SIGMA_RESOURCE_DIR=tmp, SIGMA_RESOURCE_MODE=mode)
+        done = subprocess.run([sys.executable, "-c", BUSY.format(scripts=str(SCRIPTS), script=script)]
+                              + shlex.split(m.group(2)) + ["0"], env=env, capture_output=True, text=True, timeout=60,
+                              cwd=tmp)
+    assert done.returncode == code, (mode, done.stdout, done.stderr)
 
 
 def test_after_the_wait_the_verify_is_run_again_by_the_loops_own_command():
