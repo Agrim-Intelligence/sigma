@@ -332,7 +332,8 @@ def test_a_spawned_file_needs_a_child_that_reported_it():
 
 
 def test_a_function_record_without_a_file_edge_is_ignored():
-    assert td.build_funcs({"tests/test_0.py": set()}, _log(funcs={"tests/test_0.py": {HUB: ["a"]}}), hub_fanin=0) == {}
+    files = {"tests/test_0.py": set(), "tests/test_1.py": {HUB}}      # the file is a hub, through another test's edge
+    assert td.build_funcs(files, _log(funcs={"tests/test_0.py": {HUB: ["a"]}}), hub_fanin=1) == {}
 
 
 def test_merge_writes_funcs_from_parts_and_a_child_line_marks_the_spawn(tmp_path):
@@ -434,6 +435,12 @@ def test_the_recorder_notes_the_functions_a_test_entered_not_the_ones_it_only_de
     got = _funcs(docs)["tests/test_probe.py"][PATH]
     assert {"<module>", "used", "helper"} <= got
     assert "never" not in got and "gen" not in got      # defined (and a generator never iterated), not entered
+
+
+@needs_monitoring
+def test_a_function_entered_under_an_earlier_test_file_is_noted_again_under_the_next(tmp_path):
+    docs, _ = _record(tmp_path, LOAD_CALL + "; r.set_current(str(root / 'tests/test_two.py')); mod.used()")
+    assert {"used", "helper"} <= _funcs(docs)["tests/test_two.py"][PATH]
 
 
 @needs_monitoring
