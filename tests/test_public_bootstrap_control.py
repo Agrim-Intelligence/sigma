@@ -77,6 +77,7 @@ import textwrap
 
 import pytest
 
+import gh_bucket
 import resource_mode
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -927,6 +928,7 @@ def _git(args, cwd, env):
 
 
 def _cli(argv, cwd, env, check=True):
+    gh_bucket.refill(env)   # #2467: a world makes 21+ GraphQL-shaped calls against BURST 20; never wait on the refill clock
     proc = subprocess.run([sys.executable, *[str(a) for a in argv]], cwd=str(cwd), env=env,
                           capture_output=True, text=True)
     if check:
@@ -970,6 +972,7 @@ def _remove_labels_line(block_text):
 
 def _run_adoption_block(block_text, cwd, env, repo=FAKE_REPO, verify_cmd=FAKE_VERIFY_CMD):
     script = _substitute_placeholders(block_text, repo, verify_cmd)
+    gh_bucket.refill(env)
     proc = subprocess.run(["bash", "-c", script], cwd=str(cwd), env=env, capture_output=True, text=True)
     assert proc.returncode == 0, "adoption block failed:\nSTDOUT:\n%s\nSTDERR:\n%s" % (proc.stdout, proc.stderr)
     return proc
