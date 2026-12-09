@@ -22,10 +22,10 @@ fixes come with it.
 ## Affected-only selection
 
 - **A recorded dependency map.** Run the suite with `SIGMA_RECORD_TEST_DEPS=<path>` to record which repository files each
-  test file reaches, then `python3 tools/test_deps.py merge <path>` to write `tools/test_deps.json`. With the map present,
+  test file reaches, then `python3 <installed-sigma>/tools/test_deps.py merge <path>` to write `tools/test_deps.json`. With the map present,
   affected-only adds every changed test and every test that depends on a changed path.
 - **Directory edges.** A test that reads most of a large directory, or the whole tree, is recorded under that directory
-  and selected for any changed or added path in it. `python3 tools/test_deps.py convert IN OUT` upgrades an older map.
+  and selected for any changed or added path in it. `python3 <installed-sigma>/tools/test_deps.py convert IN OUT` upgrades an older map.
 - **It fails closed.** A changed production file under `skills/`, `hooks/` or `tools/` with no recorded dependent, a map
   older than `verify.affected.map_max_age_days` (default 7), or an unreadable or missing configured map runs the full
   suite, and the output says why.
