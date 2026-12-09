@@ -255,6 +255,34 @@ else is running. `<N>` is the smaller of the CPU count and half of that memory d
 its own copy of this arithmetic rather than importing the conftest; a test in the Sigma repository pins the two to the same
 answer. No row appears in a repository without that conftest hook. Measured only on the container the PR ran in.
 
+## Four test workers in a 4 CPU / 16 GB container (#2431)
+
+Sigma's own `sigma-cloud` containers (4 CPUs, MemAvailable about 15,600 MB) get three workers from `-n auto` under the
+default of 2500 MB a worker. The owner approved four there on 9 Dec 2026, by one environment variable and no change to the
+default formula for any other machine:
+
+```
+SIGMA_TEST_WORKER_MB=1900
+```
+
+Set it in the cloud environment's own **Environment variables** setting (outside this repository), not in `tools/cloud/setup.sh`:
+the setup script runs as root before the session, so its exports are not expected to reach the session's processes (not measured),
+and writing a global file from it would reach every machine that script runs on. With it, `15600 // 2 // 1900` is 4 on a 4 CPU
+container, and a container with less memory still gets fewer (a 7 GB one: 1).
+
+1900 is the figure the formula divides half of memory by; it is **not a per-worker cap**, and real workers exceed it. Measured
+(whole suite, 4 workers, 16 GB, no swap):
+
+| Run | Wall time | Worst worker | Total peak |
+|---|---|---|---|
+| 8 Dec 2026 | 52.5 min | 2,456 MB | 6,337 MB |
+| 9 Dec 2026, `SIGMA_TEST_WORKER_MB=1900` | 47m56s | 4,151 MB | 7,824 MB |
+
+The 9 Dec worst worker is more than twice 1900, and its total is 24 MB over half of 15,600 MB; what stayed safe is the total, about
+50% of memory with 9,439 MB still available at the lowest sample. Three workers took about 66 min. Sampling of the 9 Dec run
+started about 90 s after the run did. The verify command in `setup.sh` keeps its literal `-n 2` (the operator's approval is the
+hash of that string), so the variable changes `-n auto` runs only. A test in the Sigma repository (#2431) pins the arithmetic and this section.
+
 ## REST-first issue reads (#895 slice 2a)
 
 `gh_api.read_issue(run, number, fields, ...)` returns one issue in `gh issue view --json <fields>` shape.
