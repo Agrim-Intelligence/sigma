@@ -106,7 +106,7 @@ def test_merge_unions_parts_and_writes_the_documented_shape(tmp_path):
     p = subprocess.run([sys.executable, str(ROOT / "tools/test_deps.py"), "merge", str(out)], capture_output=True, text=True)
     assert p.returncode == 0, p.stderr
     d = json.loads(out.read_text())
-    assert set(d) == {"version", "commit", "generated", "files"} and d["version"] == 1
+    assert set(d) == {"version", "commit", "generated", "files", "dirs"} and d["version"] == 2 and d["dirs"] == {}
     assert d["files"] == {"tests/a.py": ["x.py", "y.py"], "tests/b.py": ["z.md"]}
     assert not list(tmp_path.glob("deps.json.part.*"))
 

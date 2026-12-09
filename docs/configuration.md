@@ -215,7 +215,7 @@ A recorded dependency map (#2399) adds to the selection. When `tools/test_deps.j
 
 - a changed production file (under `skills/`, `hooks/` or `tools/`) has no recorded dependent: `no recorded dependents for <path>`;
 - the map is older than `verify.affected.map_max_age_days` (default `7`, a positive number; anything else is a full run) by its `generated` stamp, or is dated more than a day in the future;
-- the map is unreadable, not a version 1 map, or a `verify.affected.map` that is configured but missing or outside the repository.
+- the map is unreadable, not a version 1 or 2 map (version 2, written by `tools/test_deps.py merge` or `convert`, adds `dirs`: a test that reads nearly a whole directory is selected by any changed or added path under it, and verify's line says how many files that gave), or a `verify.affected.map` that is configured but missing or outside the repository.
 
 With no map file at the default path and none configured, the selection is as before. Verify's line adds `N from the recorded dependency map` when a map was used. A change to the map file itself is not refused for lacking dependents. A dependent the map lists that no longer exists on disk does not count as a dependent. Gaps, stated: freshness is judged only by the `generated` stamp, so a new dependency edge in an existing test is invisible until the map is regenerated (up to `map_max_age_days`); a changed file outside `skills/`, `hooks/` and `tools/` that no test is recorded as reaching, including a helper under `tests/`, selects nothing and is not refused. Not measured: how much of a real suite the map selects, and any speedup.
 

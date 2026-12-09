@@ -118,7 +118,7 @@ def test_a_bad_age_setting_is_a_full_run(tree, bad):
     assert got["full"] is True and "map_max_age_days" in got["reason"]
 
 
-@pytest.mark.parametrize("text", ["not json", "[]", '{"version": 2, "files": {}, "generated": "2026-01-01T00:00:00Z"}',
+@pytest.mark.parametrize("text", ["not json", "[]", '{"version": 3, "files": {}, "generated": "2026-01-01T00:00:00Z"}',
                                   '{"version": 1, "files": {"t": "x"}, "generated": "2026-01-01T00:00:00Z"}',
                                   '{"version": 1, "files": {}}'])
 def test_an_unreadable_map_is_a_full_run(tree, text):

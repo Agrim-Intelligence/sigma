@@ -4818,6 +4818,14 @@
     },
     {
       "path": "tools/test_deps.py",
+      "function": "convert",
+      "rule": "fs-remove",
+      "count": 2,
+      "gate": "operator-run convert of a finished test dependency map (#2433): writes only the output path it is told, via <out>.tmp then replace; it overwrites an existing output (the default map path is inside the checkout) and removes <out>.tmp if the write fails",
+      "risk": "high"
+    },
+    {
+      "path": "tools/test_deps.py",
       "function": "merge",
       "rule": "fs-remove",
       "count": 2,
