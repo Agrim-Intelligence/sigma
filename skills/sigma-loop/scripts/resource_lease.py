@@ -717,6 +717,10 @@ def main(argv=None):
         parser.print_help()
         return 0
     config = load_config() if args.cmd != "release" else None
+    if args.cmd != "release":
+        # #2434: the mode is the one rule every surface uses (env, then config, then enforce); `derive` reads only the
+        # config block, so an env `off` was ignored and `wait` held on a busy machine.
+        config = dict(config or {}, mode=guard.resolve_mode(config))
     try:
         if args.cmd == "admit":
             got = admit(args.kind, args.want, args.repo, args.goal, pid=args.pid, ttl=args.ttl, config=config)
