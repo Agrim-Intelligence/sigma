@@ -9,7 +9,7 @@ launched as subprocesses, and files are read), so three seams record them at run
 * ``subprocess`` -- ``subprocess.Popen.__init__`` (``subprocess.run``, ``check_output`` and ``Popen`` all
                     pass through it, and the conftest ``gh`` guards subclass it, so they stay in line);
 * ``open``       -- ``builtins.open`` and ``io.open`` (``Path.read_text``/``read_bytes``/``open`` go
-                    through ``io.open``); only read modes are noted.
+                    through ``io.open``, except on 3.10, where ``pathlib._NormalAccessor.open`` is replaced too); only read modes are noted.
 
 Paths outside the repository, temp paths, ``.git`` and bytecode are ignored. Each pytest process appends to the
 journal of its worker name, ``<output>.part.<worker>``, one JSON line per flush (when a test or collection ends, and at
@@ -24,6 +24,7 @@ import importlib.util
 import io
 import json
 import os
+import pathlib
 import subprocess
 
 ENV = "SIGMA_RECORD_TEST_DEPS"
@@ -111,7 +112,8 @@ def reassert():
         return
     for owner, attr, wrapper in st.wrappers.values():
         if getattr(owner, attr) is not wrapper:
-            setattr(owner, attr, wrapper)
+            # `_NormalAccessor.open` is a plain function in a class body: keep it a staticmethod.
+            setattr(owner, attr, staticmethod(wrapper) if owner is getattr(pathlib, "_NormalAccessor", None) else wrapper)
 
 
 def _read_mode(mode, kw_flags=None):
@@ -161,6 +163,14 @@ def install(root, out, hooks=ALL_HOOKS):
         io.open = open_
         st.wrappers["open"] = (builtins, "open", open_)
         st.wrappers["io.open"] = (io, "open", open_)
+        accessor = getattr(pathlib, "_NormalAccessor", None)
+        if accessor is not None and "open" in vars(accessor):
+            # Python 3.10 only: pathlib binds `io.open` into `_NormalAccessor` at import, so `Path.read_text`,
+            # `read_bytes` and `Path.open` bypass the patched `io.open`. 3.11+ has no accessor and calls
+            # `io.open` by name, so this branch never runs there and nothing is counted twice.
+            st.originals["accessor_open"] = vars(accessor)["open"]
+            accessor.open = staticmethod(open_)
+            st.wrappers["pathlib.accessor.open"] = (accessor, "open", open_)
     return st
 
 
@@ -175,6 +185,8 @@ def uninstall():
         subprocess.Popen.__init__ = st.originals["subprocess"]
     if "open" in st.originals:
         builtins.open, io.open = st.originals["open"]
+    if "accessor_open" in st.originals:
+        pathlib._NormalAccessor.open = st.originals["accessor_open"]
     _state = None
 
 
