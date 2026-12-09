@@ -941,6 +941,13 @@ def _red_pairs(node):
     return {(PROVENANCE, 'assertion')}
 
 
+#: #2444: said where a refusal meets a red recorded on other bytes of the same file.
+STALE_RED_HINT = (". A red binds to the test file's bytes (the whole file, not the test node), and the red on record "
+                  "is for different bytes of the file than the one that now passes. For example, when the fix lives "
+                  "in the same file as the new test, the file passes by construction once the fix is in. Put the "
+                  "new test in its own file, record its red there, then make it pass")
+
+
 def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, judge=None):
     """Fail closed; stream one goal's journal, retaining at most one eligible red per node.
 
@@ -975,6 +982,7 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
         if not _timestamp(started) or not _timestamp(completed) or completed < started:
             return 'invalid observed green ordering'
         missing, rebound = set(required_red(nodes, new_files, judge, pins(plan))[0]), set()    # #2313/#2333: only added tests owe a red
+        stale = set()                                  # #2444: a red row exists for the node, but on other file bytes
         try:
             with _witness().path(sdlc_dir, goal).open() as journal:
                 for line in journal:
@@ -987,8 +995,10 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
                     node, at = row.get('test'), row.get('observed_at')
                     if (isinstance(node, str) and node in missing
                             and (row.get('provenance'), row.get('kind')) in _red_pairs(node)
-                            and row.get('file_hash') == nodes[node] and _timestamp(at) and at < started):
-                        if node in bound and row.get('detail') != 'bound:%s:%s' % bound[node]:
+                            and _timestamp(at) and at < started):
+                        if row.get('file_hash') != nodes[node]:
+                            stale.add(node)             # #2444: an eligible red, but for other bytes of the file
+                        elif node in bound and row.get('detail') != 'bound:%s:%s' % bound[node]:
                             rebound.add(node)           # a red for an older command or pattern
                         else:
                             missing.remove(node)
@@ -1003,7 +1013,8 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
             return 'runner command changed since observed: ' + ', '.join(sorted(missing & rebound))
         if missing:
             return ('no matching assertion red before green: ' + ', '.join(shorten(sorted(missing), scope)) + ' ('
-                    + classification_line(nodes, new_files, judge, pins(plan), scope) + ')')
+                    + classification_line(nodes, new_files, judge, pins(plan), scope) + ')'
+                    + (STALE_RED_HINT if missing & stale else ''))
         return ''
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         return 'cannot validate planned test proof: ' + str(exc)

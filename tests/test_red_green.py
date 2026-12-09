@@ -783,3 +783,69 @@ def test_config_template_documents_tests_runners():
     cfg = json.loads(path.read_text())
     assert cfg.get('tests', {}).get('runners') == {} and '_tests' in cfg, cfg.get('tests')
     assert outcome(lambda: mod('state').test_runners(cfg)) == ('ok', {})
+
+
+def test_refusal_for_stale_red_says_red_binds_to_file_bytes_and_names_the_fix_2444(b):
+    """#2444: a red recorded on older bytes of the SAME file (the fix landed in the new test's file) is refused
+    with the reason and the way out, not only the bare 'no matching' text."""
+    ob(b)
+    (b.root / FILE).write_text('// the fix landed in the same file as the new test\n')
+    (b.root / 'pass').write_text('yes')
+    green = ob(b)
+    message = refusal(b, green)
+    assert 'binds to the test file\'s bytes' in message
+    assert 'own file' in message
+
+
+def test_refusal_for_a_red_on_the_same_bytes_but_too_late_has_no_stale_file_hint_2444(b):
+    """Control for the `missing & stale` clause: the red row has the final bytes (not stale) but was observed after
+    the green started, so it still does not count, and the file-bytes hint would be wrong."""
+    (b.root / 'pass').write_text('yes')
+    green = ob(b)
+    w = mod('witness')
+    w.record(b.sdlc, '84', NODE, 'assertion', w.source_hash(w.test_source(NODE, root=b.root)),
+             detail='bound:%s:%s' % (sha(CMD), sha(PATTERN)), provenance='planned-runner-v1',
+             file_hash=hashlib.sha256((b.root / FILE).read_bytes()).hexdigest(), observed_at=time.time() + 100)
+    message = refusal(b, green)
+    assert 'no matching assertion red before green' in message
+    assert "binds to the test file's bytes" not in message
+
+
+def test_refusal_for_a_differing_hash_red_observed_too_late_has_no_stale_hint_2444(b):
+    """Only the `at < started` clause excludes this row: it is for other bytes but was observed after the green."""
+    (b.root / 'pass').write_text('yes')
+    green = ob(b)
+    w = mod('witness')
+    w.record(b.sdlc, '84', NODE, 'assertion', 'h', detail='bound:%s:%s' % (sha(CMD), sha(PATTERN)),
+             provenance='planned-runner-v1', file_hash='0' * 64, observed_at=time.time() + 100)
+    assert "binds to the test file's bytes" not in refusal(b, green)
+
+
+def test_refusal_for_a_differing_hash_row_of_the_wrong_provenance_has_no_stale_hint_2444(b):
+    """Only the `(provenance, kind)` clause excludes this row: other bytes, in time, but not a red pair for the node."""
+    (b.root / 'pass').write_text('yes')
+    green = ob(b)
+    w = mod('witness')
+    w.record(b.sdlc, '84', NODE, 'assertion', 'h', detail='bound:%s:%s' % (sha(CMD), sha(PATTERN)),
+             provenance='planned-pytest-v1', file_hash='0' * 64, observed_at=time.time() - 5)
+    message = refusal(b, green)
+    assert 'no matching assertion red before green' in message
+    assert "binds to the test file's bytes" not in message
+
+
+def test_stale_hint_is_not_shown_for_a_node_that_a_later_matching_red_satisfied_2444(b):
+    """Control for `missing & stale` against plain `stale`: node A has a stale-bytes red and then a matching red, node B
+    has no red. The refusal names only B and the file-bytes hint (which would be about A) is absent."""
+    set_plan(b, NODE, NODE2)
+    (b.root / 'pass').write_text('yes')
+    green = ob(b)
+    assert green.get('passed') is True, green
+    w = mod('witness')
+    fresh = hashlib.sha256((b.root / FILE).read_bytes()).hexdigest()
+    bound = 'bound:%s:%s' % (sha(CMD), sha(PATTERN))
+    for file_hash in ('0' * 64, fresh):                          # the stale row first, then the matching one
+        w.record(b.sdlc, '84', NODE, 'assertion', 'h', detail=bound, provenance='planned-runner-v1',
+                 file_hash=file_hash, observed_at=time.time() - 5)
+    message = refusal(b, green)
+    assert 'no matching assertion red before green' in message and 'other' in message
+    assert "binds to the test file's bytes" not in message

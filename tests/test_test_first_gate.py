@@ -791,3 +791,20 @@ def _load_red_green_1970():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_red_nothing_red_names_the_same_file_cause_and_fix_2444(case, monkeypatch, capsys):
+    lp = red_env(case, monkeypatch, failing=False)
+    assert lp.red_goal(case[1], '42') == 1
+    text = out(capsys)
+    assert "binds to the test file's bytes" in text and 'own file' in text
+
+
+def test_red_broken_pin_names_the_worktree_cause_2444(case, monkeypatch, capsys):
+    case[2].write_text(f'# Plan\n\n## Tests\n- `{NODE}` pin: already green on the base\n- `tests/test_y.py::test_a`\n')
+    (case[0] / 'tests/test_y.py').write_text('def test_a():\n    assert False\n')
+    lp = red_env(case, monkeypatch)
+    (case[0] / 'tests/test_x.py').write_text(FAILING)     # the pinned test fails here, as in a goal worktree
+    assert lp.red_goal(case[1], '42') == 1
+    text = out(capsys)
+    assert 'a pinned test did not pass' in text and 'worktree' in text
