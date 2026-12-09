@@ -198,3 +198,37 @@ def test_review_start_prints_the_restore_it_did(world, capsys):
     mod("phase_gate")._red_before_review(fresh, "7")
     err = capsys.readouterr().err
     assert "restored from the goal branch" in err and "witness.jsonl" in err, err
+
+
+# ---------------------------------------------------------------- #2377: the other two restores say so too
+
+def _restorable(world):
+    es = mod("evidence_store")
+    es.persist(world.sdlc, "7", world.wt)
+    push_goal(world)
+    return relaunch(world)
+
+
+def test_red_green_refusal_prints_the_restore_it_did(world, capsys):
+    """Control (seen red): call plain `restore` in `red_green.refusal`."""
+    fresh = _restorable(world)
+    plan = world.tmp / "plan.md"
+    plan.write_text("# plan\n\n## Tests\n- `tests/test_new.py::test_a`\n")
+    capsys.readouterr()
+    mod("red_green").refusal(fresh, "7", world.wt, plan, None)
+    err = capsys.readouterr().err
+    assert err.count("restored from the goal branch") == 1 and "witness.jsonl" in err, err
+    assert str(fresh) not in err
+
+
+def test_before_run_compare_prints_the_restore_it_did(world, capsys, monkeypatch):
+    """Control (seen red): call plain `restore` in `before_run.compare`."""
+    fresh = _restorable(world)
+    br = mod("before_run")
+    monkeypatch.setattr(br, "_context", lambda sdlc, goal: ("7", world.wt, {}, None))
+    capsys.readouterr()
+    with pytest.raises(br.Refused):
+        br.compare(fresh, "7")                      # no before run is recorded: refused AFTER the restore
+    err = capsys.readouterr().err
+    assert err.count("restored from the goal branch") == 1 and "phase-log.jsonl" in err, err
+    assert str(fresh) not in err

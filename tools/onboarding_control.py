@@ -1552,6 +1552,22 @@ def host_install(qs, sigma, root, which):
 
 # ------------------------------------------------------------------------------ main
 
+def planned_stages(mode, variant):
+    """The stages `--mode`/`--variant` select, in run order: [(name, runner, variant)] (#2375). The plain
+    gesture (`both`, `all`) is exactly the union of the single-stage gestures, so a test can run one stage
+    at a time and the union stays a fact the code states, not a convention."""
+    out = []
+    for v in VARIANTS if variant == "all" else (variant,):
+        tag = "" if v == "confirm" else "/" + v
+        if v != "process" and mode in ("local", "both"):
+            out.append(("local" + tag, "local", v))
+        if v == "process" and mode in ("github", "both"):
+            out.append(("github" + tag, "process", v))
+        elif v != "process" and mode in ("github", "both"):
+            out.append(("github" + tag, "github", v))
+    return out
+
+
 def main(argv):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -1624,14 +1640,12 @@ def main(argv):
         result["scripts_from"] = str(run_from)
         result["modes"]["readme-usage"] = check_readme_usage(usage_corpus(text, sigma), run_from, root)
         if qs:
-            for variant in VARIANTS if args.variant == "all" else (args.variant,):
-                tag = "" if variant == "confirm" else "/" + variant
-                if variant != "process" and args.mode in ("local", "both"):
-                    result["modes"]["local" + tag] = run_local(run_from, text, root, qs, variant)
-                if variant == "process" and args.mode in ("github", "both"):
-                    result["modes"]["github" + tag] = run_github_process(run_from, text, root, qs)
-                elif variant != "process" and args.mode in ("github", "both"):
-                    result["modes"]["github" + tag] = run_github(run_from, text, root, qs, variant)
+            for name, runner, variant in planned_stages(args.mode, args.variant):
+                if runner == "process":
+                    result["modes"][name] = run_github_process(run_from, text, root, qs)
+                else:
+                    result["modes"][name] = (run_local if runner == "local" else run_github)(
+                        run_from, text, root, qs, variant)
     finally:
         result["seconds"] = round(time.monotonic() - t0, 3)
         if not args.keep:

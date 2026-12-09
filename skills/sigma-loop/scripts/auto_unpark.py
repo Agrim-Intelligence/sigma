@@ -923,7 +923,7 @@ _UNPARK_COMMENT = ("Auto-unparked by Sigma — blocker(s) {refs} closed; re-adde
                    "for re-examination.")
 
 
-def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_pid=None):
+def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_pid=None, unpark_only=False):
     """`session_pid` (loop.py's `--session-pid`) joins SIGMA_RUN_ID as the interval gate's session
     identity, so a new session sweeps on its first pick; omitted (chain.py) -> interval only.
 
@@ -975,7 +975,12 @@ def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_p
     `discovery.auto_unpark.interval_minutes` (default 10, provisional; 0 = every pick); a skipped call
     returns `{"skipped": "interval", ...}` with nothing unparked. The gate is here, not in loop.py, so
     chain.py's direct call is covered. A dry run and `force=True` (the CLI) are never gated. Each
-    issue's comments are read once per sweep, and not again while its `updated_at` is unchanged."""
+    issue's comments are read once per sweep, and not again while its `updated_at` is unchanged.
+
+    #2140: `unpark_only=True` (the watch tick, `watch_tick`) does the unpark and nothing else: the same swap, audit
+    comment and applier/decision-record close as a pick's unpark, but no `sdlc:blocking` reconciliation, no
+    filing-cap re-arm, no rank raise, and no interval stamp (so it never
+    delays the pick's own full sweep). Idempotent: a lifted goal no longer carries the label."""
     if not mirror.is_github_mode(config):
         return {"apply": bool(apply), "checked": 0, "eligible": 0, "actions": [], "unparked": []}
     now = _now()
@@ -989,7 +994,7 @@ def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_p
     unpark_actions, resolved = compute_unpark_actions(sdlc_dir, config, source, issues, run=run,
                                                        open_cache=open_cache, reads=reads)
     blocking_actions, edges = [], []
-    if complete:
+    if complete and not unpark_only:
         try:
             currently_blocking = _fetch_blocking_issues(source)
             blocking_actions = compute_blocking_actions(sdlc_dir, config, source, issues,
@@ -997,13 +1002,15 @@ def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_p
                                                          open_cache=open_cache, edges_out=edges, reads=reads)
         except Exception:
             blocking_actions = []
+    rearms = []
     try:                                                # #2040: a failure here costs this one re-arm pass only
-        rearms = [r for r in compute_filing_cap_rearms(sdlc_dir, config, source, issues, run=run, reads=reads)
-                  if r["issue"] not in resolved]
+        if not unpark_only:
+            rearms = [r for r in compute_filing_cap_rearms(sdlc_dir, config, source, issues, run=run, reads=reads)
+                      if r["issue"] not in resolved]
     except Exception:                                   # noqa: BLE001
         rearms = []
     reads.save(issues)
-    if apply:
+    if apply and not unpark_only:
         _stamp_sweep(sdlc_dir, now, session_pid)
     n_unpark = len(unpark_actions)
     actions = unpark_actions + blocking_actions
@@ -1016,7 +1023,7 @@ def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_p
     if apply and (actions or rearms):
         source._ensure_labels()
     actions = triage.apply_actions(source, actions, apply)
-    _raise_blocker_ranks(source, edges, apply)          # #1407: blocker >= blocked, same sweep
+    _raise_blocker_ranks(source, edges, apply)          # #1407 (no edges are computed when unpark_only): blocker >= blocked, same sweep
     unpark_results = actions[:n_unpark]
     unparked = []
     if apply:
@@ -1101,7 +1108,7 @@ def render_sweep(result):
     return "\n".join(lines)
 
 
-_SWEEP_USAGE = "usage: auto_unpark.py sweep <sdlc_dir> [--apply]"
+_SWEEP_USAGE = "usage: auto_unpark.py sweep <sdlc_dir> [--apply] | tick <sdlc_dir>"
 
 
 def sweep_cmd(sdlc_dir, config, argv_tail, run=None):
@@ -1110,12 +1117,35 @@ def sweep_cmd(sdlc_dir, config, argv_tail, run=None):
     return 1 if any(a["result"] == "failed" for a in result["actions"]) else 0
 
 
+def watch_tick(sdlc_dir, config, run=None):
+    """#2140: the watch tick's sweep (LIVENESS: a layer beside the pick and the chain cycle). Same gates as the
+    pick's (`discovery.auto_unpark.mode`, the REST reserve), then one `unpark_only` pass. Bounded: one
+    paginated list read per label plus one state read per distinct blocker, under the daemon's per-call
+    timeout. Never raises; any failure leaves labels as they were. -> the summary line or ""."""
+    try:
+        if sources._auto_unpark(config) == "off" or not mirror.is_github_mode(config):
+            return ""
+        if sources.gh_quota.rest_deferral(config):
+            return ""
+        result = sweep_unpark(sdlc_dir, config, apply=True, run=run, force=True, unpark_only=True)
+    except Exception:                                   # noqa: BLE001 - a background layer never aborts the tick
+        return ""
+    if not result["unparked"]:
+        return ""
+    return "auto-unpark: lifted sdlc:blocked on %s" % ", ".join("#%s" % n for n in result["unparked"])
+
+
 def main(argv):
     if argv[1:] in (["-h"], ["--help"]):
         print(_SWEEP_USAGE)
         return 0
     if len(argv) >= 3 and argv[1] == "sweep":
         return sweep_cmd(argv[2], triage._config(argv[2]), argv[3:])
+    if len(argv) == 3 and argv[1] == "tick":
+        line = watch_tick(argv[2], triage._config(argv[2]))
+        if line:
+            print(line)
+        return 0
     print(_SWEEP_USAGE, file=sys.stderr)
     return 2
 

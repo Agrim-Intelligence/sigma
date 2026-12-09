@@ -433,7 +433,7 @@ sys.exit(rl.main(sys.argv[1:]))
 
 
 def cli(tmp_path, avail, *args):
-    env = {k: v for k, v in os.environ.items() if k not in ("SIGMA_RESOURCE_DIR",)}
+    env = {k: v for k, v in os.environ.items() if k not in ("SIGMA_RESOURCE_DIR", "SIGMA_RESOURCE_MODE")}  # #2434: unset
     env["SIGMA_RESOURCE_DIR"] = str(tmp_path / "cli-state")
     code = HARNESS.format(scripts=str(SCRIPTS), avail=avail)
     started = time.monotonic()
@@ -581,7 +581,7 @@ def _cfg(tmp_path, text):
 
 
 def cli_in(tmp_path, avail, *args, cwd=None):
-    env = {k: v for k, v in os.environ.items() if k != "SIGMA_RESOURCE_DIR"}
+    env = {k: v for k, v in os.environ.items() if k not in ("SIGMA_RESOURCE_DIR", "SIGMA_RESOURCE_MODE")}  # #2434
     env["SIGMA_RESOURCE_DIR"] = str(tmp_path / "cli-state")
     code = HARNESS.format(scripts=str(SCRIPTS), avail=avail)
     return subprocess.run([sys.executable, "-c", code] + list(args), capture_output=True, text=True, env=env,
@@ -633,6 +633,7 @@ def test_cli_without_config_file_is_byte_identical(tmp_path):
 
 def test_cli_scenario_through_main_with_config(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("SIGMA_RESOURCE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("SIGMA_RESOURCE_MODE", raising=False)   # #2434: nothing names a mode, so `enforce`
     work = tmp_path / "work"
     work.mkdir()
     _cfg(work, json.dumps({"resource": {"max_goals": 1}}))
@@ -769,3 +770,32 @@ def test_without_verify_run_or_for_other_kinds_admission_is_unchanged(lease):
     path = pathlib.Path(lease.state_dir()) / "observed.json"
     path.write_text(json.dumps({"goal": [100], "verify_run": [10]}))
     assert lease.admit("goal", 1, "r", "g2", pid=os.getpid(), now=1000.0).n == 1
+
+
+# #2434: the CLI resolves the mode with `resource_guard.resolve_mode` (env, then config, then enforce), so a busy
+# machine does not hold `wait` when the session mode is `off`. Driven through `main`, with a busy fake sample.
+def _busy(lease, monkeypatch):
+    monkeypatch.setattr(lease, "take_sample", lambda: fake_sample(lease.guard, 100))
+
+
+def test_wait_cli_off_mode_does_not_hold_on_a_busy_sample(lease, monkeypatch):
+    _busy(lease, monkeypatch)
+    monkeypatch.setenv("SIGMA_RESOURCE_MODE", "off")
+    assert lease.main(["wait", "--kind", "verify", "--max", "0"]) == 0
+
+
+def test_wait_cli_enforce_mode_holds_on_the_same_busy_sample(lease, monkeypatch):
+    _busy(lease, monkeypatch)
+    monkeypatch.setenv("SIGMA_RESOURCE_MODE", "enforce")
+    assert lease.main(["wait", "--kind", "verify", "--max", "0"]) == lease.EXIT_HELD
+
+
+def test_wait_cli_unset_mode_is_enforce_and_config_off_is_off(lease, monkeypatch, tmp_path):
+    _busy(lease, monkeypatch)
+    monkeypatch.delenv("SIGMA_RESOURCE_MODE")
+    monkeypatch.chdir(tmp_path)
+    assert lease.main(["wait", "--kind", "verify", "--max", "0"]) == lease.EXIT_HELD   # #1759 default
+    _cfg(tmp_path, json.dumps({"resource": {"mode": "off"}}))
+    assert lease.main(["wait", "--kind", "verify", "--max", "0"]) == 0
+    monkeypatch.setenv("SIGMA_RESOURCE_MODE", "enforce")   # the environment wins over the config key
+    assert lease.main(["wait", "--kind", "verify", "--max", "0"]) == lease.EXIT_HELD

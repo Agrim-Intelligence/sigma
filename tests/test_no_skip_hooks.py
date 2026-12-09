@@ -1,7 +1,7 @@
 """A static pin on the vectors that could quietly disarm the guards behind the public export's
 self-consistency (#1203). It is NOT a lock.
 
-Pinned: (1) no conftest defines a collection/run/report hook (the list is HOOKS; the one allowed exception, `pytest_itemcollected` in tests/conftest.py, only counts items and neither deselects nor marks them), uses `add_marker`, or
+Pinned: (1) no conftest defines a collection/run/report hook (the list is HOOKS; allowed exceptions in tests/conftest.py: `pytest_itemcollected`, which only counts items, and a `pytest_collection_modifyitems` whose whole body is one reorder statement, #2372), uses `add_marker`, or
 assigns `collect_ignore` / `collect_ignore_glob`; (2) the eight guard tests carry no skip/xfail decorator
 or `pytestmark`, call no `pytest.skip` / `importorskip` / `xfail`, and `return` nowhere before their first
 `assert`; (3) the only exemption is the explicit skip that the export-time transform of #1203 (the
@@ -57,6 +57,18 @@ def _only_registers_markers(func):
                     and c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value == "markers" for c in calls))
 
 
+REORDER_ONLY_BODY = "items[:] = order_heaviest_first(items, load_durations())"
+
+
+def _only_reorders(func):
+    """The second reviewed hook (#2372): `pytest_collection_modifyitems` of tests/conftest.py, whose whole
+    body (after its docstring) is the one statement REORDER_ONLY_BODY. `order_heaviest_first` returns a
+    permutation of its input (pinned in tests/test_heaviest_first_2372.py), so nothing is deselected or marked."""
+    body = func.body[1:] if (func.body and isinstance(func.body[0], ast.Expr)
+                             and isinstance(func.body[0].value, ast.Constant)) else func.body
+    return len(body) == 1 and ast.unparse(body[0]) == REORDER_ONLY_BODY
+
+
 def test_no_conftest_defines_a_hook_that_can_skip_by_rule():
     bad = []
     for path in _conftests():
@@ -64,6 +76,9 @@ def test_no_conftest_defines_a_hook_that_can_skip_by_rule():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if (isinstance(node, ast.FunctionDef) and node.name == "pytest_configure" and str(rel) == "tests/conftest.py"
                     and _only_registers_markers(node)):
+                continue
+            if (isinstance(node, ast.FunctionDef) and node.name == "pytest_collection_modifyitems"
+                    and str(rel) == "tests/conftest.py" and _only_reorders(node)):
                 continue
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in HOOKS:
                 bad.append("%s:%s" % (rel, node.name))

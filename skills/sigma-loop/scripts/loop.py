@@ -594,8 +594,8 @@ def _context_handoff_reason(handoff_config, context):
     value below a fresh start or the Codex cap on a big repo would HANDOFF at the first pick with
     zero claims and the supervisor would relaunch every 60 s forever.
     ponytail: a session that STARTS at or above its threshold still gets one first pick (one goal
-    or one batch) and then HANDOFF, every session -- bounded, but expensive; a doctor warning is
-    the follow-up."""
+    or one batch) and then HANDOFF, every session -- bounded, but expensive; `/sigma-doctor` warns when a measured
+    first pick is at or above the threshold (#2044)."""
     if not isinstance(context, dict) or context.get("source") != "host":
         return None
     tokens, first = _positive_int(context.get("tokens")), _positive_int(context.get("first_pick"))
@@ -3665,6 +3665,34 @@ def _record_context(sdlc_dir, session_pid):
             return _block()
         except Exception:                                # noqa: BLE001 - a meter never stops a pick
             return None
+
+
+def session_context_block(sdlc_dir, session):
+    """The heartbeat `context` block whose host `session` id is `session` (#2045), or None.
+
+    READ-ONLY and PID-free: `loop.py meter` and the doctor do not know the managing session's PID,
+    but the block carries the transcript id the meter itself reads, so the match is on that id. The
+    newest `at` wins when two heartbeats name one id. Never raises; an unreadable file is skipped."""
+    if not session:
+        return None
+    best = None
+    try:
+        names = sorted(os.listdir(_session_heartbeat_dir(sdlc_dir)))
+    except OSError:
+        return None
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        try:
+            block = json.loads((_session_heartbeat_dir(sdlc_dir) / name).read_text()).get("context")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(block, dict) and block.get("session") == session and _positive_int(block.get("first_pick")):
+            at = block.get("at")
+            at = at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
+            if best is None or at >= best[0]:
+                best = (at, block)
+    return best[1] if best else None
 
 
 def refresh_registered_session_heartbeat(sdlc_dir, session_pid):
@@ -7075,7 +7103,7 @@ def red_goal(sdlc_dir, goal):
         print("loop.py red: " + str(exc), file=sys.stderr)
         return 2
     seen = rg.observe(sdlc_dir, stem, root, plan, runners=granted, timeout=_verify_timeout_seconds(config),
-                      python=python)
+                      python=python, skip_added=work.goal_skip_added(work._record(sdlc_dir, stem)))
     if "provenance" not in seen:
         print("loop.py red: " + str(seen.get("error") or "planned tests could not be observed"),
               file=sys.stderr)
@@ -7270,7 +7298,8 @@ def _verify_goal_body(sdlc_dir, goal, guard):
             raise ValueError(_python_error)
         test_first = _load("red_green").observe(
             sdlc_dir, goal, root, work.verification_plan(sdlc_dir, goal, root), runners=granted,
-            timeout=_verify_timeout_seconds(config), python=_python)
+            timeout=_verify_timeout_seconds(config), python=_python,
+            skip_added=work.goal_skip_added(_wrec or None))
     except (OSError, ValueError) as exc:     # #2079: an unusable interpreter lands here: no provenance, no green
         test_first = {"passed": False, "error": str(exc)}
         print("loop.py verify: planned tests not observed: " + str(exc), file=sys.stderr)
@@ -7357,7 +7386,7 @@ def _verify_goal_body(sdlc_dir, goal, guard):
                                "content": content_after,
                                "flake": flake,
                                "test_first": test_first,
-                               "scope": "affected" if affected_run else "full",
+                               "scope": ("affected" if affected_run else "goal" if state.verify_narrowed(goal, config, sdlc_dir) else "full"),
                                "affected": affected_note,
                                "witness": {"verdict": seen_red["verdict"],
                                            "unverified": seen_red["unverified"],
@@ -7904,7 +7933,30 @@ def _cli_land(argv_tail, source, config, verb):
     return sources.scope_to_land(source, flags["land"])
 
 
-def _cli_scopes(argv_tail, source, config=None, verb="next"):
+def _record_run_scope(sdlc_dir, scope, run_id=None):
+    """#2042: persist this supervised run's `--feature`/`--label` so `supervise_daemon.py` can carry
+    them into its relaunch (a bare `claude -p /sigma-loop` would otherwise continue unscoped). Written
+    only under a supervisor (`SIGMA_RUN_ID` set), one bounded file keyed by that run id, replaced
+    atomically; the run-id key keeps another run's file from being inherited, and an unscoped call (the
+    documented per-slot refill `next`) leaves it alone. Never fails a pick."""
+    run_id = run_id if run_id is not None else os.environ.get("SIGMA_RUN_ID")
+    if not run_id:
+        return
+    try:
+        scope = {k: v for k, v in (scope or {}).items()
+                 if k in ("feature", "label") and isinstance(v, str) and v and v != "true"}
+        target = pathlib.Path(sdlc_dir) / "state" / "run-scope.json"
+        tmp = target.with_name(f"run-scope.json.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"run_id": run_id, "scope": scope}))
+        os.replace(tmp, target)
+    except Exception:                                    # noqa: BLE001 - bookkeeping never costs a pick
+        try:
+            tmp.unlink()
+        except Exception:                                # noqa: BLE001
+            pass
+
+
+def _cli_scopes(argv_tail, source, config=None, verb="next", sdlc_dir=None):
     """Apply `--land`, `--feature` and `--label` -> exit code 2 (after printing one line) on a
     refusal, else None. `--land` is validated first, so a combined call is refused as such, and so is
     `--label` before `--feature`."""
@@ -7916,6 +7968,10 @@ def _cli_scopes(argv_tail, source, config=None, verb="next"):
     except (sources.FeatureScopeError, sources.LabelScopeError, sources.LandScopeError) as exc:
         print(f"loop.py: {exc}", file=sys.stderr)
         return 2
+    flags = _flags(argv_tail)
+    scope = {k: flags.get(k) for k in ("feature", "label") if flags.get(k)}
+    if sdlc_dir and scope and "land" not in flags:       # a bare refill `next` never clears it (#2042 review)
+        _record_run_scope(sdlc_dir, scope)
     return None
 
 
@@ -8019,7 +8075,7 @@ def _successor_brief(sdlc_dir, argv_tail, config):
         "SUCCESSOR BRIEF: this session stops claiming, finishes its live goals, then retires.",
         "resume: start a NEW session (not this conversation) and run: "
         f"/sigma-loop{scope} (Codex/Cursor: {fallback})",
-        "who starts it: supervise_daemon.py relaunches by itself (without --feature/--label); an "
+        "who starts it: supervise_daemon.py relaunches by itself (carrying this run's --feature/--label); an "
         "attended desktop supervisor session proposes it as a one-click card; otherwise a person "
         "or a scheduler starts it.",
         "live slots (finishing in this session; the successor will not pick them):",
@@ -8030,10 +8086,11 @@ def _successor_brief(sdlc_dir, argv_tail, config):
 
 def _meter_line(sdlc_dir, argv_tail):
     """#2029 (M7): `(exit, line)` for `loop.py meter` -- this host session's context now, its
-    hand-off threshold and where that came from. READ-ONLY: a fresh reading, never the heartbeat,
-    no claim, no watcher. Only a top-level session's reading is its own: a subagent's shell
+    hand-off threshold and where that came from. READ-ONLY: a fresh reading (the heartbeat is only
+    READ, for its `first_pick`, #2045), no claim, no watcher. Only a top-level session's reading is its own: a subagent's shell
     inherits the parent's CLAUDE_CODE_SESSION_ID (M6). `--baseline` is the caller's own first
-    reading (a supervisor session never picks, so it has no heartbeat `first_pick`); it rides in a
+    reading (a supervisor session never picks, so it has no heartbeat `first_pick`; with no flag the session's own
+    heartbeat `first_pick` is used when one exists); it rides in a
     context-shaped block because `_context_threshold` reads `first_pick` and `window` from one."""
     raw = _flags(argv_tail).get("baseline")
     baseline = None
@@ -8052,13 +8109,21 @@ def _meter_line(sdlc_dir, argv_tail):
     except Exception:                                    # noqa: BLE001 - a meter never raises
         reading = {"source": "unavailable", "reason": "error"}
     tokens = _positive_int(reading.get("tokens")) if reading.get("source") == "host" else None
+    base_from = "--baseline"
+    if baseline is None:                      # #2045: the running session's own first pick
+        try:
+            beat = session_context_block(sdlc_dir, reading.get("session"))
+        except Exception:                                # noqa: BLE001 - a meter never raises
+            beat = None
+        if beat is not None:
+            baseline, base_from = _positive_int(beat.get("first_pick")), "heartbeat first_pick"
     found = _context_threshold(handoff, {**reading, "first_pick": baseline})
     if handoff.get("enabled") is False:
         origin = "handoff disabled"
     elif _explicit_context_tokens(handoff) is not None:
         origin = "handoff.after_context_tokens"
     elif found is not None:
-        origin = f"derived from --baseline: {found[1]}"
+        origin = f"derived from {base_from}: {found[1]}"
     elif "after_context_tokens" in handoff and baseline is not None:
         origin = "handoff.after_context_tokens 0: context hand-off off"
     else:
@@ -8885,7 +8950,7 @@ def _dispatch(argv):
         # made, no side effect to undo. `get_source` is a pure constructor; moving it up changes no
         # call and no order.
         source = sources.get_source(argv[2], config)
-        if _cli_scopes(argv[3:], source, config, "next") == 2:
+        if _cli_scopes(argv[3:], source, config, "next", argv[2]) == 2:
             return 2
         _ensure_watcher(argv[2], config)            # every loop trigger keeps the watcher (and the ledger) alive
         _ensure_ledger_delivery(argv[2], config)    # ...and notices when that flow has stalled (#2393)
@@ -8909,7 +8974,7 @@ def _dispatch(argv):
     if len(argv) >= 3 and argv[1] == "next-batch":  # F10.5-3/#375: up to parallel.goals.max_concurrent
         config = state.load_config(argv[2])         # goals to dispatch as concurrent worktree subagents
         source = sources.get_source(argv[2], config)
-        if _cli_scopes(argv[3:], source, config, "next-batch") == 2:   # #1661/#1575/#2065: as `next`
+        if _cli_scopes(argv[3:], source, config, "next-batch", argv[2]) == 2:   # #1661/#1575/#2065: as `next`
             return 2
         _ensure_watcher(argv[2], config)
         _ensure_ledger_delivery(argv[2], config)    # ...and notices when that flow has stalled (#2393)

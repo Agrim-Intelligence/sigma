@@ -4753,6 +4753,22 @@
       "risk": "low"
     },
     {
+      "path": "skills/sigma-loop/scripts/loop.py",
+      "function": "_record_run_scope",
+      "rule": "fs-remove",
+      "count": 2,
+      "gate": "runs only when the supervisor set SIGMA_RUN_ID; writes the one fixed .sdlc/state/run-scope.json (run id and --feature/--label values) via a temp file and atomic replace, failures swallowed",
+      "risk": "low"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/loop.py",
+      "function": "_record_run_scope",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "runs only when the supervisor set SIGMA_RUN_ID; writes the one fixed .sdlc/state/run-scope.json (run id and --feature/--label values) via a temp file and atomic replace, failures swallowed",
+      "risk": "low"
+    },
+    {
       "path": "skills/sigma-loop/scripts/sync.py",
       "function": "_exclude_from_status",
       "rule": "fs-write",
@@ -4790,6 +4806,30 @@
       "rule": "git-push",
       "count": 1,
       "gate": "work.enabled; run by the goal's own `--land` run after an implement commit and before a full verify (skill prose, not a hook); refuses on a rebase-would-drop marker, an uncommitted worktree, a path-shaped or content-shaped secret in anything the branch adds (an unreadable scan refuses too), or a hard-stop classifier hit; one plain `git push <remote> HEAD:refs/heads/<ref>`, never forced, so a remote branch that moved is rejected and reported, not overwritten; <ref> is the goal branch or `work.checkpoint_prefix` + its name; a failed push only warns (#2161)",
+      "risk": "high"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/work.py",
+      "function": "_set_review_status",
+      "rule": "gh-api-write",
+      "count": 1,
+      "gate": "work.review_status is exactly true (default off; reached only from the work.py pr, post-review and merge paths); one REST POST statuses/<sha> via gh_api.set_commit_status, context sigma/review, on the vetted head only; no retry, no fallback; a failure is reported and never counted as set; a retry of the recorded state is a no-op (#2122)",
+      "risk": "medium"
+    },
+    {
+      "path": "tools/test_deps.py",
+      "function": "convert",
+      "rule": "fs-remove",
+      "count": 2,
+      "gate": "operator-run convert of a finished test dependency map (#2433): writes only the output path it is told, via <out>.tmp then replace; it overwrites an existing output (the default map path is inside the checkout) and removes <out>.tmp if the write fails",
+      "risk": "high"
+    },
+    {
+      "path": "tools/test_deps.py",
+      "function": "merge",
+      "rule": "fs-remove",
+      "count": 2,
+      "gate": "operator-run merge of the opt-in test dependency recorder (#2373): writes only the one output path it is told (atomic temp then replace) and removes only the per-process part files it just merged, which sit beside that output and carry its name; never touches the checkout",
       "risk": "high"
     },
     {

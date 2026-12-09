@@ -706,6 +706,31 @@ def resource_step(p, sdlc_dir, call_timeout, config=None):
         return ""
 
 
+def auto_unpark_step(p, sdlc_dir, call_timeout, config=None):
+    """#2140: the blocked-goal sweep as a layer of the tick, so a goal whose blockers all closed is freed
+    where nothing picks. One more timed call AFTER the resource step, in its own guard, through `run_call`
+    (so `run_with_timeout.py`, `SIGMA_WATCH_CALL_TIMEOUT`). Nothing is spawned unless the source is GitHub and
+    `discovery.auto_unpark.mode` is not off. -> the summary line or ""."""
+    try:
+        config = read_config(sdlc_dir) if config is None else config
+        if (config.get("discovery") or {}).get("source") != "github":
+            return ""
+        mode = ((config.get("discovery") or {}).get("auto_unpark") or {}).get("mode")
+        if mode == "off":
+            return ""
+    except Exception:                                # noqa: BLE001 - any shape but the open one is closed
+        return ""
+    try:
+        touch_heartbeat(p)
+        summary = run_call(p, sdlc_dir, call_timeout, "auto_unpark.py", ("tick",), "summary")
+        if summary:
+            tee(p, f"watch: {summary}")
+        return summary
+    except Exception as exc:                         # noqa: BLE001 - never abort the tick
+        log_line(p, f"watch: auto-unpark step failed (non-fatal): {type(exc).__name__}")
+        return ""
+
+
 _SHUTDOWN_PUBLISHED = False     # once per process: the signal handler and atexit both call cleanup
 
 
@@ -926,6 +951,7 @@ def tick(p, sdlc_dir, call_timeout, n, config=None, interval=None):
         scheduler_step(p, sdlc_dir, call_timeout)
         applier_step(p, sdlc_dir, call_timeout)
         resource_step(p, sdlc_dir, call_timeout, config)
+        auto_unpark_step(p, sdlc_dir, call_timeout, config)
     except Exception as exc:                         # noqa: BLE001 - B-1/B-36: absorb, never abort
         log_line(p, f"watch: tick failed (non-fatal): {type(exc).__name__}")
         print(traceback.format_exc(), file=sys.stderr, flush=True)

@@ -209,6 +209,29 @@ def test_a_verify_that_rewrites_a_tracked_file_is_recorded_with_what_it_touched(
     assert start(root).returncode == 0
 
 
+def test_the_touched_advice_never_says_restore_unconditionally_and_names_both_sets(tmp_path):
+    """#2332: a file someone else edited during the run lands in `touched`; the advice must not discard it blindly."""
+    root = rewriting(tmp_path, "echo new > package-lock.json\n")
+    (root / "NOTES.md").write_text("mine\n")  # modified before the run, allowed as documentation
+    r = record(root)
+    assert r.returncode == 0, r.stderr
+    out = " ".join(r.stdout.split())
+    assert "the run changed: package-lock.json" in out
+    assert "git diff -- <file>" in out
+    assert "only if you did not edit it" in out
+    assert "already modified before the run" in out and "NOTES.md" in out
+    assert "They are not your change" not in out
+    assert "NOTES.md" not in out.split("already modified before the run")[0]
+
+
+def test_the_refusal_advice_to_restore_is_conditional_too(tmp_path):
+    root = rewriting(tmp_path, "echo new > package-lock.json\n")
+    assert record(root).returncode == 0
+    again = record(root)
+    err = " ".join(again.stderr.split())
+    assert "only if you did not edit it" in err and "git diff -- <file>" in err
+
+
 def test_a_tree_changed_before_the_run_still_refuses_and_says_how_to_restore(tmp_path):
     root = rewriting(tmp_path, "echo new > package-lock.json\n")
     assert record(root).returncode == 0
@@ -241,6 +264,80 @@ def test_a_command_killed_by_a_signal_is_not_a_baseline(tmp_path):
     approve_plan(root)
     r = record(root)
     assert r.returncode == 2 and "143" in r.stderr and rows(root) == [], r.stderr
+
+
+def test_a_child_that_exits_137_normally_is_refused_saying_it_cannot_be_told_from_a_signal(tmp_path):
+    root = project(tmp_path)
+    script(root, "exit 137\n")
+    approve_plan(root)
+    r = record(root)
+    assert r.returncode == 2 and rows(root) == [], r.stderr
+    for clause in ("exited 137", "above 128", "128+9", "cannot tell", "exit 1"):
+        assert clause in r.stderr, (clause, r.stderr)
+    r = record(root, "--cannot-run", "runner exits with its failure count")
+    assert r.returncode == 0, r.stderr
+    row = rows(root)[-1]
+    assert row["kind"] == "run-failed" and row["exit"] == 137 and row["exit_reading"] == "signal-or-exit"
+    assert "exited 137" in row["error"]
+
+
+def test_a_shell_wrapper_whose_child_was_killed_is_reported_as_the_same_ambiguous_case(tmp_path):
+    root = project(tmp_path)
+    script(root, "bash -c 'kill -KILL $$'\ncode=$?\nexit $code\n")
+    approve_plan(root)
+    r = record(root)
+    assert r.returncode == 2 and rows(root) == [], r.stderr
+    assert "exited 137" in r.stderr and "128+9" in r.stderr and "cannot tell" in r.stderr, r.stderr
+
+
+def test_a_command_killed_directly_by_a_signal_is_reported_as_a_signal(tmp_path, monkeypatch):
+    # Through `sh -c` a killed child surfaces as 128+N here, so a negative code is only reachable by faking the
+    # runner's result: the seam is `_prove`, which returns what `loop.before_run_proving` returns.
+    root = ready(tmp_path)
+    br = mod("before_run")
+    real = br._prove
+    def killed(*a, **k):
+        done = real(*a, **k)
+        done["proc"] = subprocess.CompletedProcess(done["commands"], -9, "", "")
+        return done
+    monkeypatch.setattr(br, "_prove", killed)
+    monkeypatch.chdir(root)
+    with pytest.raises(br.Refused) as e:
+        br.record(root / ".sdlc", GOAL)
+    assert "killed by signal 9" in str(e.value) and "cannot tell" not in str(e.value)
+    assert rows(root) == []
+    row = br.record(root / ".sdlc", GOAL, cannot_run="killed by the OOM killer")
+    assert row["exit"] == -9 and row["exit_reading"] == "signal" and "killed by signal 9" in row["error"]
+
+
+def test_a_timeout_with_a_signal_shaped_code_records_no_exit_reading(tmp_path, monkeypatch):
+    root = ready(tmp_path)
+    br = mod("before_run")
+    real = br._prove
+    def timed_out(*a, **k):
+        done = real(*a, **k)
+        done["proc"] = subprocess.CompletedProcess(done["commands"], -9, "", "")
+        done["guarded"] = _Done("timeout", None)
+        return done
+    monkeypatch.setattr(br, "_prove", timed_out)
+    row = br.record(root / ".sdlc", GOAL, cannot_run="timed out")
+    assert "did not finish (timeout)" in row["error"] and "exit_reading" not in row
+
+
+@pytest.mark.parametrize("code,reading", [(-9, "signal"), (-15, "signal"), (129, "signal-or-exit"), (137, "signal-or-exit"),
+                                          (128 + __import__("signal").NSIG - 1, "signal-or-exit"),
+                                          (126, "not-run"), (127, "not-run"),
+                                          (0, ""), (1, ""), (128, ""), (255, "")])
+def test_the_reading_of_an_unfinished_exit_code(code, reading):
+    assert mod("before_run").exit_reading(code) == reading
+    why = mod("before_run").unfinished(code, None)
+    assert (why == "") is (reading == "")
+    if reading == "signal":
+        assert "killed by signal %d" % -code in why and "cannot tell" not in why
+    if reading == "signal-or-exit":
+        assert "128+%d" % (code - 128) in why and "cannot tell" in why and "exit 1" in why and str(code) in why
+    if reading == "not-run":
+        assert "signal" not in why
 
 
 def test_a_change_is_rejected_even_without_a_verify_command(tmp_path):

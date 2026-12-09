@@ -1339,6 +1339,39 @@ def _landing_rows(base, cfg, run, which):
         return []
 
 
+def _review_status_rows(base, cfg, run, which):
+    """#2122: one MISSING row when a ruleset on the base requires the `sigma/review` status while
+    `work.review_status` is not `true`: Sigma would never post it, so every PR would sit unmergeable. Silent when the
+    setting is on, when nothing requires it, and when gh is absent; one advisory row (ok True) when the base or its
+    rules could not be read. REST only (`rules/branches/<base>`), the same read `work.protection` makes. Never raises."""
+    try:
+        work_cfg = _block(cfg, "work")
+        if work_cfg.get("review_status") is True or not which("gh"):
+            return []
+        api = _raising_gh(run)
+        branch = work_cfg.get("base") if isinstance(work_cfg.get("base"), str) else ""
+        try:
+            branch = branch.strip() or str(api(["api", "repos/{owner}/{repo}", "--jq", ".default_branch"]) or "").strip()
+            if not branch:
+                raise ValueError("no default branch")
+            rules = _load_loop_script("work")._read_rules(api, branch)
+        except Exception:                    # noqa: BLE001 - reported as unchecked below
+            rules = (set(), 0, False, "")
+        checks, _reviews, ok, _why = rules
+        if not ok:
+            return [{"name": "review_status against rulesets: not verified", "ok": True,
+                     "fix": "the base branch or its rulesets could not be read over REST; if a ruleset requires "
+                            "`sigma/review`, set work.review_status to true"}]
+        if "sigma/review" in checks:
+            return [_chk("work.review_status is on where a ruleset requires `sigma/review`", False,
+                         "a ruleset on %s requires the `sigma/review` status and work.review_status is off, so "
+                         "Sigma never posts it and every PR is unmergeable. Set `\"review_status\": true` under "
+                         "`work` in .sdlc/config.json (see docs/configuration.md), or drop the requirement." % branch)]
+        return []
+    except Exception:                        # noqa: BLE001 - a detector that cannot run says nothing
+        return []
+
+
 def _verify_reads_grant(command, root):
     """#2297: True when the verify command carries `{workers}` or names SIGMA_VERIFY_WORKERS, directly or in a script
     file it names (`bash .sdlc/verify.sh`, `./verify.sh`). A script that does neither runs however many workers it likes,
@@ -1447,6 +1480,51 @@ def _resource_rows(cfg, sdlc_dir, now=None, sampler=None, env=None):
                     "$SIGMA_VERIFY_WORKERS in the script. Drop a poisoned ring with "
                     "`python3 skills/sigma-loop/scripts/resource_lease.py reset --kind verify`."))
         return rows
+    except Exception:                            # noqa: BLE001 - a diagnostic never raises
+        return []
+
+
+def _test_worker_figures(env=None):
+    """#2360: (cpus, memory MB, `-n auto` workers) as `tests/conftest.py` computes them. A copy, not an import: the
+    conftest is test code and the doctor must not load it. `tests/test_doctor_test_workers_2360.py` pins the two to
+    one answer. Memory is `MemAvailable` from /proc/meminfo, else physical memory."""
+    env = os.environ if env is None else env
+    ram = None
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    ram = int(line.split()[1]) // 1024
+                    break
+    except OSError:
+        pass
+    if ram is None:
+        ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // (1024 * 1024)
+    cpus = os.cpu_count() or 1
+    per = int(env.get("SIGMA_TEST_WORKER_MB", "2500"))
+    n = max(1, min(cpus, ram // 2 // per))
+    try:
+        cap = int(env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", ""))
+    except ValueError:
+        return cpus, ram, n
+    return cpus, ram, (min(n, cap) if cap >= 1 else n)
+
+
+def _test_worker_rows(sdlc_dir, env=None, figures=None):
+    """#2360: one informational row, `test workers: -n auto = N (...)`, only where the checkout's own
+    `tests/conftest.py` defines `pytest_xdist_auto_num_workers` (otherwise Sigma's arithmetic says nothing about
+    that project's `-n auto`). Never a failure, never raises."""
+    env = os.environ if env is None else env
+    try:
+        conftest = os.path.join(os.path.dirname(os.path.abspath(str(sdlc_dir))), "tests", "conftest.py")
+        with open(conftest, encoding="utf-8") as f:
+            if "def pytest_xdist_auto_num_workers" not in f.read():
+                return []
+        cpus, ram, n = figures if figures is not None else _test_worker_figures(env)
+        per = env.get("SIGMA_TEST_WORKER_MB", "2500")
+        cap = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
+        return [_chk("test workers: -n auto = %d (%d CPUs, %d MB memory, SIGMA_TEST_WORKER_MB=%s%s)" % (
+            n, cpus, ram, per, ", PYTEST_XDIST_AUTO_NUM_WORKERS=%s" % cap if cap else ""), True, "")]
     except Exception:                            # noqa: BLE001 - a diagnostic never raises
         return []
 
@@ -4433,6 +4511,9 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
     # pass nor a fail either). Unconditional (unlike the github-gated checks below it) since a
     # managing session can drive a local-goals `.sdlc` just as much as a github-backed one.
     out.append(_chk(f"managing session: {_managing_session_state(base, cfg)}", True, ""))
+    _hrow = _handoff_threshold_row(base, cfg)         # #2044: silent unless a measured first pick says so
+    if _hrow is not None:
+        out.append(_hrow)
 
     # #2571: managed settings (org policy file). A core feature, and since #2575 every row in
     # this file is one -- anything installed alongside the core reports its own health itself.
@@ -4528,6 +4609,7 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
         if _block(cfg, "work").get("enabled") and not cheap_only:
             _progress("landing rules")
             out.extend(_landing_rows(base, cfg, run, which))        # #974: branch-creation rulesets
+            out.extend(_review_status_rows(base, cfg, run, which))  # #2122: a required `sigma/review`, setting off
     out.extend(_origin_mismatch_rows(base, disc, run))      # #1314
     out.extend(_watcher_build_rows(base, cfg))                # #1315
     out.extend(_stale_watch_stop_rows(base, cfg))             # #1510
@@ -5138,6 +5220,7 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
         out.append(_awaiting_merge_row(sdlc_dir))
 
     out.extend(_resource_rows(cfg, sdlc_dir))  # #1604: silent unless the resource guard is in play
+    out.extend(_test_worker_rows(sdlc_dir))    # #2360: only where tests/conftest.py sizes `-n auto`
 
     # #1410: blockers ranked below what they block. Local state read only; silent unless github + rule on.
     _br = _blocker_rank_row(cfg, sdlc_dir)
@@ -6646,6 +6729,38 @@ def _budget_enforcement_state(base, cfg, now=None):
     return ("READY — %d/%d current-run phase-end(s) have matching priced `spend` events and "
             "durable budget credits"
             % (priced, len(ends))) + journal_note
+
+
+def _handoff_threshold_row(base, cfg):
+    """#2044: a warning row when the context hand-off threshold is at or below this session's measured
+    `first_pick`, else None. Such a session gets one first pick and then HANDOFF, every session:
+    bounded, but expensive, and invisible to the operator.
+
+    The threshold is loop.py's own `_context_threshold` (the explicit `handoff.after_context_tokens`,
+    or else the derived `min(3 x first_pick, 0.45 x window)`, whose cap is what binds on a Codex
+    session over a large repository), loaded rather than copied so the two cannot drift. The
+    `first_pick` is the heartbeat context block of THIS host session, matched on its transcript id.
+    Silent (None) when either number is unknown: no session id, no heartbeat, no first pick, hand-off
+    disabled, or no threshold. Read-only; never raises."""
+    try:
+        loop = _load_loop_script("loop")
+        session = _load_loop_script("loop_session_model").context_reading().get("session")
+        beat = loop.session_context_block(str(base), session)
+        if beat is None:
+            return None
+        first = loop._positive_int(beat.get("first_pick"))
+        found = loop._context_threshold(_block(cfg, "handoff"), beat)
+        if first is None or found is None or found[0] > first:
+            return None
+        threshold, basis = found
+    except Exception:                             # noqa: BLE001 - fail-open: a diagnostic row never breaks the doctor
+        return None
+    return _chk(
+        "context hand-off threshold %s is at or below this session's first pick %s (%s)"
+        % (format(threshold, ","), format(first, ","), basis), False,
+        "every session picks once and then hands off. Set `handoff.after_context_tokens` in "
+        ".sdlc/config.json above %s (an explicit value wins, uncapped), or 0 to turn the context "
+        "trigger off." % format(first, ","))
 
 
 def _managing_session_state(base, cfg):

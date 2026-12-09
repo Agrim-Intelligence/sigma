@@ -11,14 +11,20 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 
 import pytest
+
+from sleep_support import own_sleeps
 
 S = pathlib.Path(__file__).resolve().parents[1] / "skills/sigma-loop/scripts"
 sys.path.insert(0, str(S))
 spec = importlib.util.spec_from_file_location("sources", S / "sources.py")
 src = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(src)
+
+
+LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE")
 
 
 def repo_with_origin(path, url):
@@ -53,6 +59,8 @@ def runner(labels=("sdlc:goal", "sdlc:in-progress", "sdlc:parked")):
 
 
 def source(run, tmp_path, url, monkeypatch):
+    for name in LOCATION_VARS:       # a checkout exported by the host must not stand in for the one built here
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(repo_with_origin(tmp_path / "r", url))
     gh = src.GitHubSource({"discovery": {"source": "github"}}, run=run)
     gh._CLAIM_LABEL_RETRY_BASE = 0
@@ -94,9 +102,19 @@ def test_no_usable_origin_is_still_unidentified(tmp_path, monkeypatch, url):
     assert source(runner(), tmp_path, url, monkeypatch)._owner_name() == (None, None)
 
 
+def test_another_threads_sleep_is_not_a_retry(monkeypatch):
+    """#2391 control: a `time.sleep` from code that is not `sources.py` must not reach the recorder."""
+    slept = []
+    own_sleeps(monkeypatch, src, slept)
+    time.sleep(0.001)
+    assert slept == []
+    src.time.sleep(0.5)
+    assert slept == [0.5]
+
+
 def test_a_config_error_is_not_retried_and_does_not_claim_it_was(tmp_path, monkeypatch, capsys):
     slept = []
-    monkeypatch.setattr(src.time, "sleep", lambda s: slept.append(s))
+    own_sleeps(monkeypatch, src, slept)
     run = runner()
     gh = source(run, tmp_path, None, monkeypatch)
     gh._CLAIM_LABEL_RETRY_BASE = 1.0                      # the real base: any retry would sleep
@@ -105,3 +123,11 @@ def test_a_config_error_is_not_retried_and_does_not_claim_it_was(tmp_path, monke
     assert run.calls["mutations"] == 0 and slept == []
     assert "CLAIM-LABEL-WRITE-FAILED" in err                # still loud: the claim did not land
     assert "attempts over" not in err and "not retried" in err and "discovery.github.repo" in err
+
+
+def test_a_host_exported_checkout_does_not_leak_its_origin(tmp_path, monkeypatch):
+    """#2391: with `GIT_DIR` exported at a checkout whose `origin` is a GitHub repository, a repository built
+    here with NO origin must still read as unidentified."""
+    host = repo_with_origin(tmp_path / "host", "https://github.com/acme/widget.git")
+    monkeypatch.setenv("GIT_DIR", str(host / ".git"))
+    assert source(runner(), tmp_path, None, monkeypatch)._owner_name() == (None, None)
