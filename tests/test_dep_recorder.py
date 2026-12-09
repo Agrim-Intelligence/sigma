@@ -66,6 +66,34 @@ def test_open_hook_records_path_reads_and_drops_without_it(tmp_path):
     assert "CHANGELOG.md" not in _probe(READ, ("loader", "subprocess"), tmp_path)
 
 
+CLOBBER = ("import io, builtins\n"
+           "        real = r._state.originals['open'][0]\n"
+           "        io.open = builtins.open = real\n"
+           "        acc = getattr(pathlib, '_NormalAccessor', None)\n"
+           "        if acc is not None:\n            acc.open = staticmethod(real)\n"
+           "        r.reassert()\n"
+           "        (root / 'CHANGELOG.md').read_text()")
+
+
+def test_reassert_restores_path_reads_after_a_replacement(tmp_path):
+    # Control for the 3.10 accessor wrapper: reassert() must put it back (as a staticmethod), so read_text works.
+    assert "CHANGELOG.md" in _probe(CLOBBER, ALL, tmp_path)
+
+
+def test_uninstall_puts_pathlib_back(tmp_path):
+    code = ("import sys, io, pathlib\n"
+            f"sys.path.insert(0, {str(TESTS)!r})\n"
+            "import _dep_recorder as r\n"
+            "acc = getattr(pathlib, '_NormalAccessor', None)\n"
+            "before = vars(acc)['open'] if acc is not None else None\n"
+            f"r.install({str(ROOT)!r}, {str(tmp_path / 'o.json')!r})\n"
+            "r.uninstall()\n"
+            "assert acc is None or vars(acc)['open'] is before\n"
+            f"assert pathlib.Path({str(ROOT / 'CHANGELOG.md')!r}).read_text()\n")
+    p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+
+
 def test_writes_outside_paths_temp_and_git_are_ignored(tmp_path):
     # A real file that exists on every platform and lies outside both the repository and pytest's temp
     # base (a Linux-only path such as /etc/hostname does not exist on macOS and made this fail there).
