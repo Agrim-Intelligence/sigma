@@ -93,7 +93,7 @@ def _metadata(path, function, rule):
         ("skills/sigma-loop/scripts/work.py", "merge", "gh-api-write"):
             ('work.enabled; work.auto_merge != off; merge rights; fresh verify evidence and CLEAN PR; the direct merge is the REST PUT pulls/N/merge with the vetted head sha via gh_api.merge_pr_gh (non-idempotent; an unknown outcome is READ, never re-merged), counted since #895 slice 4b-2', "high"),
         ("skills/sigma-loop/scripts/work.py", "_set_review_status", "gh-api-write"):
-            ("work.enabled; work.review_status is exactly true (default off); one non-idempotent REST POST statuses/<sha> via gh_api.set_commit_status, context sigma/review, on the vetted head only; no retry, no fallback; a failure is reported and never counted as set; a retry of the recorded state is a no-op (#2122)", "medium"),
+            ("work.review_status is exactly true (default off; reached only from the work.py pr, post-review and merge paths); one REST POST statuses/<sha> via gh_api.set_commit_status, context sigma/review, on the vetted head only; no retry, no fallback; a failure is reported and never counted as set; a retry of the recorded state is a no-op (#2122)", "medium"),
         ("skills/sigma-loop/scripts/work.py", "finish", "gh-pr"):
             ("work.enabled; confirmed merged PR", "high"),
         ("skills/sigma-loop/scripts/work.py", "_delete_remote_branch", "gh-api-write"):
