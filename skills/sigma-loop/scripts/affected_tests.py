@@ -137,7 +137,7 @@ def not_applicable_reason(config, base):
 
 def _full(reason):
     return {"full": True, "files": [], "omitted": 0, "command": None, "reason": reason, "group": 0,
-            "always": 0, "from_map": None}
+            "always": 0, "from_map": None, "from_dirs": None}
 
 
 DEFAULT_MAP = "tools/test_deps.json"
@@ -166,17 +166,27 @@ def _map_settings(config):
 
 def _load_map(root, name, explicit, max_age):
     """-> (None, None) when there is no map to consult (nothing configured, no file at the default path),
-    (files {test: set(paths)}, None) for a fresh readable map, or (None, reason) when the selection must be full."""
+    (files {test: set(paths)}, dirs {test: [dir/]}, None) for a fresh readable map, or (None, None, reason) when the
+    selection must be full. Version 1 maps have no `dirs`; version 2 maps (#2433) add directory edges."""
     path = pathlib.Path(root) / name
     if not explicit and not path.exists():
-        return None, None
+        return None, None, None
     why = listed_problem(root, name)
     if why:
-        return None, "the recorded dependency map is unusable: %s (%s)" % (why, name)
+        return None, None, "the recorded dependency map is unusable: %s (%s)" % (why, name)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("files"), dict):
-            raise ValueError("not a version 1 map")
+        if not isinstance(data, dict) or data.get("version") not in (1, 2) or not isinstance(data.get("files"), dict):
+            raise ValueError("not a version 1 or 2 map")
+        raw_dirs = data.get("dirs", {}) if data["version"] == 2 else {}
+        if not isinstance(raw_dirs, dict):
+            raise ValueError("a malformed dirs entry")
+        dirs = {}
+        for test, ds in raw_dirs.items():
+            if not isinstance(ds, list) or not all(isinstance(d, str) and d.endswith("/") for d in ds):
+                raise ValueError("a malformed directory edge")
+            dirs[pathlib.PurePosixPath(test).as_posix()] = ["./" if d == "./" else pathlib.PurePosixPath(d).as_posix() + "/"
+                                                           for d in ds]
         files = {}
         for test, deps in data["files"].items():
             if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
@@ -184,22 +194,30 @@ def _load_map(root, name, explicit, max_age):
             files[pathlib.PurePosixPath(test).as_posix()] = {pathlib.PurePosixPath(d).as_posix() for d in deps}
         made = datetime.datetime.strptime(data.get("generated"), _STAMP).replace(tzinfo=datetime.timezone.utc)
     except (OSError, ValueError, TypeError) as exc:
-        return None, "the recorded dependency map is unreadable (%s: %s)" % (type(exc).__name__, name)
+        return None, None, "the recorded dependency map is unreadable (%s: %s)" % (type(exc).__name__, name)
     age = (_now() - made).total_seconds() / 86400.0
     if age < -1:
-        return None, "the recorded dependency map is dated in the future (%s)" % data["generated"]
+        return None, None, "the recorded dependency map is dated in the future (%s)" % data["generated"]
     if age > max_age:
-        return None, "the recorded dependency map is %.1f days old, older than verify.affected.map_max_age_days (%g)" % (
+        return None, None, "the recorded dependency map is %.1f days old, older than verify.affected.map_max_age_days (%g)" % (
             age, max_age)
-    return files, None
+    return files, dirs, None
 
 
-def _from_map(files, changed, name, root):
-    """-> (set of selected paths, None) or (None, reason). A changed test file selects itself; a changed path selects
-    every test whose recorded dependencies include it; a production path nothing depends on is never ignored."""
-    picked = set()
+def _under(path, directory):
+    return directory == "./" or path.startswith(directory)
+
+
+def _from_map(files, changed, name, root, dirs=None):
+    """-> (set of selected paths, None, set of those only a directory edge selected) or (None, reason, None).
+    A changed (or added) test file selects itself; a changed path selects every test whose recorded dependencies
+    include it and, with a directory edge (#2433), every test with an edge to a directory holding it, a path no run has
+    recorded yet included. A production path no FILE edge reaches is never ignored: a directory edge selects but does
+    not excuse it."""
+    picked, by_dir = set(), set()
     for path in changed:
         path = pathlib.PurePosixPath(path).as_posix()
+        by_dir |= {test for test, ds in (dirs or {}).items() if any(_under(path, d) for d in ds)}
         is_test = path in files or (path.startswith("tests/") and pathlib.PurePosixPath(path).name.startswith("test_")
                                     and path.endswith(".py"))
         if is_test:
@@ -210,8 +228,8 @@ def _from_map(files, changed, name, root):
         if is_test or live or path == name:
             continue
         if path.startswith(_PRODUCTION_ROOTS):     # a known dependency target always has a dependent, so is selected above
-            return None, "no recorded dependents for %s" % path
-    return picked, None
+            return None, "no recorded dependents for %s" % path, None
+    return picked | by_dir, None, by_dir - picked
 
 
 def unit_of(base):
@@ -326,15 +344,15 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
         if mapped is None:
             return _full(why)
         gone = {}
-        extra, from_map, mapped_all = set(), None, mapped
+        extra, from_map, from_dirs, mapped_all = set(), None, None, mapped
         mapname, explicit, max_age, bad = _map_settings(config)
         if bad:
             return _full(bad)
-        recorded, why = _load_map(root, mapname, explicit, max_age)
+        recorded, dir_edges, why = _load_map(root, mapname, explicit, max_age)
         if why:
             return _full(why)
         if recorded is not None:
-            picked, why = _from_map(recorded, changed, pathlib.PurePosixPath(mapname).as_posix(), root)
+            picked, why, by_dir = _from_map(recorded, changed, pathlib.PurePosixPath(mapname).as_posix(), root, dir_edges)
             if why:
                 return _full(why)
             for name in sorted(picked - mapped):
@@ -346,6 +364,7 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
                 else:
                     extra.add(name)
             from_map = len(extra)
+            from_dirs = len(extra & by_dir)
             mapped_all = mapped | extra
         group = set()
         directory = _group_dir(root, sdlc_name, unit)
@@ -365,7 +384,7 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
             return _full("nothing in the selection exists yet")
         return {"full": False, "files": files, "omitted": len(gone), "omitted_why": gone, "reason": "affected-only",
                 "command": conf["command"].replace("{files}", shlex.join(files)), "group": len(group),
-                "always": len(always), "mapped": sorted(mapped), "from_map": from_map}
+                "always": len(always), "mapped": sorted(mapped), "from_map": from_map, "from_dirs": from_dirs}
     except Exception as exc:                         # noqa: BLE001 - every doubt is the full suite
         return _full("the selection failed (%s)" % type(exc).__name__)
 
@@ -390,5 +409,7 @@ def describe(selection, seconds):
     return ("affected-tests: affected-only, selected %d file(s) (%d from the feature group, %d from "
             "always.txt%s), left out %d listed file(s) (missing, outside the repository, or not a regular file); %.1fs. Not a full green." % (
                 len(selection["files"]), selection["group"], selection.get("always", 0),
-                "" if mapped is None else ", %d from the recorded dependency map" % mapped, selection["omitted"],
+                "" if mapped is None else ", %d from the recorded dependency map%s" % (
+                    mapped, "" if selection.get("from_dirs") is None else " (%d of them by a directory edge)" % selection["from_dirs"]),
+                selection["omitted"],
                 seconds))

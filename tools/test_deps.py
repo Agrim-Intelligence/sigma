@@ -5,8 +5,18 @@
     python3 tools/test_deps.py merge out/deps.json
 
 ``merge OUT`` reads every ``OUT.part.*`` file, unions the paths per test file and writes OUT as
-``{"version":1,"commit":<sha>,"generated":<utc>,"files":{"tests/test_x.py":["skills/...", ...]}}``.
+``{"version":2,"commit":<sha>,"generated":<utc>,"files":{"tests/test_x.py":["skills/...", ...]},
+"dirs":{"tests/test_y.py":["skills/", ...]}}``.
 Parts are deleted only after OUT is written. No parts is an error (exit 2), never an empty map.
+
+Universe readers (#2433, rule a2): a test that read at least ``UNIVERSE_SHARE`` (90%) of the tracked files under a
+directory D that holds at least ``UNIVERSE_MIN_FILES`` (20) tracked files, measured from its own recorded edges and
+``git ls-files``, is recorded under ``dirs`` with D (``"./"`` is the whole repository), and its file edges inside D are
+dropped: any changed or added path under D selects it, including a path no run has recorded yet. Only the outermost
+qualifying directory is recorded. Version 1 maps (no ``dirs``) are still read by ``affected_tests``.
+
+``convert IN OUT [--ref REV]`` applies the same detection to a finished map, taking the tracked files from ``git ls-tree``
+at REV (default: the map's own commit).
 
 A part is a journal, one JSON line per flush: ``{"version":1,"files":{test:[paths]},"ran":[test,...]}``
 (an older single-document part, whole file one JSON object, is still read). After writing OUT, merge compares
@@ -56,7 +66,48 @@ def gaps(files, ran, root=None):
     return missing, sorted(on_disk - set(ran) - set(files))
 
 
-def merge(out):
+UNIVERSE_SHARE = 0.9
+UNIVERSE_MIN_FILES = 20
+ROOT_DIR = "./"
+
+
+def _ancestors(path):
+    """Every directory holding `path`, outermost first, as `a/`, `a/b/` and the root `./`."""
+    parts = path.split("/")[:-1]
+    return [ROOT_DIR] + ["/".join(parts[:i]) + "/" for i in range(1, len(parts) + 1)]
+
+
+def split_universe(files, tracked, share=UNIVERSE_SHARE, min_files=UNIVERSE_MIN_FILES):
+    """-> (files with the universe edges removed, {test: [dir, ...]}). `files` is {test: iterable of paths}."""
+    tracked = set(tracked)
+    totals = {}
+    for path in tracked:
+        for d in _ancestors(path):
+            totals[d] = totals.get(d, 0) + 1
+    big = {d for d, n in totals.items() if n >= min_files}
+    kept, dirs = {}, {}
+    for test, deps in files.items():
+        deps = set(deps)
+        seen = {}
+        for path in deps & tracked:
+            for d in _ancestors(path):
+                if d in big:
+                    seen[d] = seen.get(d, 0) + 1
+        chosen = []
+        for d in sorted((d for d in seen if seen[d] >= share * totals[d]), key=lambda d: (d.count("/") if d != ROOT_DIR else -1, d)):
+            if not any(c == ROOT_DIR or d.startswith(c) for c in chosen):   # an outer directory already covers it
+                chosen.append(d)
+        if chosen:
+            dirs[test] = sorted(chosen)
+        kept[test] = {p for p in deps if not any(c == ROOT_DIR or p.startswith(c) for c in chosen)}
+    return kept, dirs
+
+
+def _git_lines(argv, cwd):
+    return subprocess.run(argv, capture_output=True, text=True, cwd=cwd, check=True).stdout.splitlines()
+
+
+def merge(out, root=None):
     parts = sorted(glob.glob(glob.escape(out) + ".part.*"))
     parts = [p for p in parts if not p.endswith(".tmp")]
     if not parts:
@@ -72,9 +123,15 @@ def merge(out):
                              cwd=os.path.dirname(os.path.abspath(__file__)), check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         sha = "unknown"
-    result = {"version": 1, "commit": sha,
+    here = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        tracked = _git_lines(["git", "ls-files"], here)
+    except (OSError, subprocess.CalledProcessError):
+        tracked = []        # no git: no directory edges are derived, every file edge stays as recorded
+    files, dirs = split_universe(files, tracked)
+    result = {"version": 2, "commit": sha,
               "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "files": {k: sorted(v) for k, v in sorted(files.items())}}
+              "files": {k: sorted(v) for k, v in sorted(files.items())}, "dirs": dict(sorted(dirs.items()))}
     tmp = out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=1)
@@ -88,9 +145,48 @@ def merge(out):
     return result
 
 
+def convert(src, dst, ref=None, root=None):
+    """Rewrite the finished map `src` as a version 2 map at `dst` (see the module doc). -> the result."""
+    with open(src, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict) or data.get("version") not in (1, 2) or not isinstance(data.get("files"), dict):
+        raise SystemExit(f"test_deps: {src} is not a version 1 or 2 map")
+    ref = ref or data.get("commit")
+    here = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        tracked = _git_lines(["git", "ls-tree", "-r", "--name-only", ref], here)
+    except (OSError, subprocess.CalledProcessError, TypeError):
+        raise SystemExit(f"test_deps: cannot list the tracked files at {ref!r}")
+    files = {t: set(d) for t, d in data["files"].items()}
+    if data.get("dirs"):       # the dropped inner edges cannot be recovered, so a converted map is not converted again
+        raise SystemExit(f"test_deps: {src} already has directory edges; convert a map recorded before them")
+    files, dirs = split_universe(files, tracked)
+    result = {"version": 2, "commit": data.get("commit"), "generated": data.get("generated"),
+              "files": {k: sorted(v) for k, v in sorted(files.items())}, "dirs": dict(sorted(dirs.items()))}
+    with open(dst, "w", encoding="utf-8") as fh:
+        json.dump(result, fh, indent=1)
+        fh.write("\n")
+    return result
+
+
 def main(argv):
     if len(argv) == 2 and argv[1] in ("--help", "-h"):
-        print("usage: test_deps.py merge [--require-complete] <path>\n\n" + __doc__)
+        print("usage: test_deps.py merge [--require-complete] <path>\n"
+              "       test_deps.py convert <in> <out> [--ref <rev>]\n\n" + __doc__)
+        return 0
+    if len(argv) >= 2 and argv[1] == "convert":
+        ref = None
+        if "--ref" in argv:
+            i = argv.index("--ref")
+            ref, argv = (argv[i + 1] if i + 1 < len(argv) else None), argv[:i] + argv[i + 2:]
+            if ref is None:
+                print(__doc__, file=sys.stderr)
+                return 2
+        if len(argv) != 4:
+            print(__doc__, file=sys.stderr)
+            return 2
+        r = convert(argv[2], argv[3], ref)
+        print(f"test_deps: {len(r['dirs'])} directory readers, {sum(map(len, r['files'].values()))} file edges left -> {argv[3]}")
         return 0
     strict = "--require-complete" in argv
     argv = [a for a in argv if a != "--require-complete"]
