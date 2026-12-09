@@ -11,7 +11,7 @@ Two field-tested traps this refuses to walk into:
   * silently narrowing or rewriting an ignore rule a human set — so a broader pattern that already
     covers a target (a blanket `.sdlc/`) is left untouched, in either .gitignore or .git/info/exclude.
 """
-import sys, os, json, pathlib, subprocess, importlib.util
+import fnmatch, sys, os, json, pathlib, subprocess, importlib.util
 
 _HERE = pathlib.Path(__file__).resolve().parent
 #: #236: the one entry point `/sigma-init` runs; `setup.py init ...` hands its arguments to it.
@@ -352,17 +352,44 @@ def ensure_core_labels(sdlc_dir, config=None, run=None, repo=None):
 # --------------------------------------------------------------------------- ignore
 
 
+def _rule_matches(pattern, parts):
+    """True if one gitignore pattern (already stripped of `!`, a trailing `/`) matches the path `parts`
+    (a tuple of segments, treated as a directory). Understands `*`, `?`, `[..]` within a segment, a
+    leading `/` or any inner `/` (anchored: same segment count), and an unanchored basename rule
+    (matches the last segment at any depth). `**` is read as ONE wildcard segment, never
+    as "any depth", so it can only under-match and the caller errs toward writing the line rather than
+    skipping it (#2448)."""
+    anchored = pattern.startswith("/") or "/" in pattern
+    segs = pattern.strip("/").split("/")
+    if not anchored:
+        return fnmatch.fnmatchcase(parts[-1], segs[0])
+    return len(segs) == len(parts) and all(fnmatch.fnmatchcase(p, g) for p, g in zip(parts, segs))
+
+
 def _ignore_covers(text, target):
-    """True if a non-comment line in `text` already ignores `target` — exactly, or by a broader parent
-    (a blanket `.sdlc/` covers `.sdlc/ledger/`). A NARROWER line never counts as covering a broader
-    target, so we never treat `.sdlc/state/` as covering `.sdlc/`."""
-    tgt = target.strip("/")
+    """True if `text` (a .gitignore or exclude file) already ignores directory `target`, as git reads
+    it: an exact line, a broader parent (a blanket `.sdlc/` covers `.sdlc/ledger/`), or a glob such as
+    `.sdlc/*` or `/*-out/` (#2448: the textual check missed globs and appended lines for dirs git was
+    already ignoring). Rules apply in order, last match wins, so a later `!` line re-includes; a
+    parent that is ignored stays ignored whatever a child rule says (git cannot re-include under an
+    excluded parent). A NARROWER line never covers a broader target (`.sdlc/state/` does not cover
+    `.sdlc/`)."""
+    segs = tuple(s for s in target.strip("/").split("/") if s)
+    rules = []
     for raw in text.splitlines():
-        line = raw.strip()
+        line = raw.rstrip("\r\n").strip()
         if not line or line.startswith("#"):
             continue
-        pat = line.strip("/")
-        if pat and (tgt == pat or tgt.startswith(pat + "/")):
+        neg = line.startswith("!")
+        pat = line[1:] if neg else line
+        pat = pat.rstrip("/") if pat.rstrip("/") else pat
+        rules.append((neg, pat))
+    for i in range(1, len(segs) + 1):                      # shallowest ignored ancestor wins
+        ignored = False
+        for neg, pat in rules:
+            if _rule_matches(pat, segs[:i]):
+                ignored = not neg
+        if ignored:
             return True
     return False
 
