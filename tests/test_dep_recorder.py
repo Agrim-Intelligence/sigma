@@ -100,10 +100,13 @@ def test_writes_outside_paths_temp_and_git_are_ignored(tmp_path):
     import tempfile
     outside = pathlib.Path(tempfile.mkdtemp(prefix="dep-outside-")) / "outside.txt"
     outside.write_text("x")
+    # #2429: in a linked worktree `<root>/.git` is a file, so ask git for the real git directory.
+    git_head = pathlib.Path(subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--absolute-git-dir"],
+                                           capture_output=True, text=True, check=True).stdout.strip()) / "HEAD"
     try:
         action = ("(pathlib.Path({t!r}) / 'a.txt').write_text('x'); open(pathlib.Path({t!r}) / 'a.txt').read()\n"
-                  "        open({o!r}).read(); open(root / '.git/HEAD').read()\n"
-                  "        open(root / 'CHANGELOG.md', 'rb').close()").format(t=str(tmp_path), o=str(outside))
+                  "        open({o!r}).read(); open({g!r}).read()\n"
+                  "        open(root / 'CHANGELOG.md', 'rb').close()").format(t=str(tmp_path), o=str(outside), g=str(git_head))
         assert _probe(action, ALL, tmp_path) == ["CHANGELOG.md"]
     finally:
         shutil.rmtree(outside.parent, ignore_errors=True)
