@@ -70,7 +70,7 @@ def _plugin(tmp_path, stub):
 def _run(root, project):
     env = {k: v for k, v in os.environ.items() if k != "SIGMA_RUN_ID"}
     env.update(CLAUDE_PROJECT_DIR=str(project), SIGMA_ALLOW_COEXIST="1")
-    p = subprocess.run(["bash", str(root / "hooks" / "session_start.sh")], cwd=project, capture_output=True, text=True, env=env, timeout=120)
+    p = subprocess.run(["bash", str(root / "hooks" / "session_start.sh")], cwd=project, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=120)
     assert p.returncode == 0, p.stderr
     return p.stdout
 

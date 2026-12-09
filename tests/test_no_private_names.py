@@ -880,6 +880,8 @@ RAW_RESIDUAL_TESTS = {
         "test_collector_failed_ids_file_level_match_does_not_credit_an_unrelated_file": 1,
         "test_collector_failed_ids_matches_the_file_level_short_summary_line": 1,
     },
+    # core role noun: pytest's own node collection (the argument name of its collection-start hook)
+    "tests/conftest.py": {"collector": 3},
     # core role noun: the read-only evidence scripts
     "tests/test_discovery_scan.py": {"collector": 1},
     "tests/test_json_string_escaping.py": {"collector": 2},

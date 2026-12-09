@@ -229,6 +229,7 @@ def selectors(plan, runners=None):
     if plan is None:
         raise ValueError('plan has no ## Tests section')
     active, found, result, pinned = False, False, [], []
+    plain = []
     for line in pathlib.Path(plan).read_text().splitlines():
         if line.strip() == '## Tests':
             if found:
@@ -245,6 +246,8 @@ def selectors(plan, runners=None):
         selector = match[1]
         if match[2]:
             pinned.append(selector)
+        else:
+            plain.append(selector)
         runner = parse_runner(selector)
         if runner:
             spec = (runners or {}).get(runner.runner)
@@ -270,6 +273,9 @@ def selectors(plan, runners=None):
     if not result or len(result) > MAX_SELECTORS:
         message = '## Tests requires 1–25 pytest selectors; use --no-tests, or the line `none: <reason>` for a docs-only change'
         raise _rejected(message, 'no-selectors' if not result else None)
+    for twice in pinned:                                 # #2376: the pin used to win silently
+        if twice in plain:
+            raise _rejected('`%s` is listed plain and as a pin: keep one (a pin owes no red, a plain bullet does)' % twice, 'plain-and-pin')
     for pin in pinned:                                   # a pin must not exempt a bullet that is not itself a pin
         if any(s != pin and s not in pinned and _selected(s, [pin]) for s in result):
             raise _rejected('a pin covers another ## Tests bullet that is not a pin (`%s`): pin the exact test, so '
@@ -410,6 +416,15 @@ def _harmless_additions(base, cur):
     return out
 
 
+def _parametrize_values(dec):
+    """The `argvalues` expressions of a `pytest.mark.parametrize(...)` call: the second positional argument and the
+    `argvalues=` keyword. None when a starred argument or a `**` mapping hides them (#2346)."""
+    import ast
+    if any(isinstance(a, ast.Starred) for a in dec.args) or any(k.arg is None for k in dec.keywords):
+        return None
+    return dec.args[1:2] + [k.value for k in dec.keywords if k.arg == 'argvalues']
+
+
 def _unchanged_old(tree, rest):
     """For a file whose text did not change: True when `rest` (`test`, `test[id]`, `Class`, `Class::method`) is
     defined in it and nothing cheap to see lets another file decide what it collects: no base class, no decorator but
@@ -443,7 +458,8 @@ def _unchanged_old(tree, rest):
             return False
         for dec in node.decorator_list:
             if isinstance(dec, ast.Call) and ast.unparse(dec.func) == 'pytest.mark.parametrize':
-                if not all(literal(v) for v in dec.args[1:2]):
+                values = _parametrize_values(dec)
+                if values is None or not all(literal(v) for v in values):
                     return False
     return True
 
@@ -716,13 +732,106 @@ def _run_runners(root, nodes, runners, timeout, exec_runner):
     return results
 
 
-def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, exec_runner=None, python='python3'):
+#: #1764: a skip reason that names the machine, not the test: a platform, or a tool/module the host lacks.
+PLATFORM_SKIP = re.compile(
+    r'(platform|linux|darwin|macos|mac os|windows|win32|posix|\bwsl\b|not supported on|only (?:on|runs on|for)|'
+    r'not installed|not found|no module named|could not import|importorskip|missing (?:cli|binary|tool|command|executable)|'
+    r'requires? (?:the )?[\w.+-]+ (?:cli|binary|tool|command|executable)|\bcli\b.*(?:unavailable|missing))', re.I)
+
+
+def _skip_signature(text, node):
+    """What could make `node` skip, as comparable text: the whole module's AST (comments and layout drop out) with
+    only the bodies of OTHER `test*` functions that never mention `skip` emptied -- except (#2413) one the node calls by
+    name and one that declares `global`, whose bodies stay. So the node's own source, every
+    fixture, `setup_*`/`teardown_*`, decorator, class, import and module-level statement stays in the comparison, and
+    so does the body of any test that mentions `skip`. Raises on text that does not parse."""
+    import ast
+    tree = ast.parse(text)
+    lines = text.splitlines()
+    name = node.partition('::')[2].partition('[')[0].rpartition('::')[2]
+    funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    called = set()                                              # names the judged node calls (#2413): kept, not emptied
+    for f in funcs:
+        if f.name == name:
+            for c in ast.walk(f):
+                if isinstance(c, ast.Call):
+                    called.add(c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, 'attr', None))
+    for n in funcs:
+        if (n.name.startswith('test') and n.name != name and n.name not in called
+                and not any(isinstance(g, ast.Global) for g in ast.walk(n))      # #2413: it writes a module global
+                and 'skip' not in '\n'.join(lines[n.lineno - 1:n.end_lineno]).lower()):
+            n.body = []
+    return ast.dump(tree)
+
+
+def skip_added_judge(read_base, read_cur):
+    """#1764: a judge `node -> bool`: True when the goal may have ADDED or changed a skip for the node. FAIL CLOSED:
+    False only when the node's skip signature (`_skip_signature`: the whole module but for the bodies of other tests
+    that never mention `skip`) is identical on the base and now, and so is every `conftest.py` on the way up
+    from the file (both absent counts as identical). A moved, reworded or newly applied skip, a rewritten test body,
+    a runner node or other non-`.py` id, an unreadable or unparsable file, or any error is True. Never raises.
+
+    NOT SEEN (documented, #2413; same family as an imported helper, a base class in another file and `pytest.ini`):
+    a `test*` function that never mentions `skip`, is not called by the node by name, and declares no `global` but
+    still changes state a skip gate reads (e.g. `sys.modules[__name__].FLAG = ...`, or a call made through an alias,
+    a callback or a fixture), and an obfuscated skip (`getattr(pytest, 'sk'+'ip')`) in such a function."""
+    def text(reader, path):
+        try:
+            got = reader(path)
+        except Exception:                                      # noqa: BLE001 - a missing file reads as absent
+            return None
+        return got if isinstance(got, str) else None
+
+    def judge(node):
+        try:
+            node = str(node)
+            file = node.partition('::')[0]
+            if not file.endswith('.py'):                        # a runner node or any non-pytest id
+                return True
+            base, cur = text(read_base, file), text(read_cur, file)
+            if base is None or cur is None:
+                return True
+            if _skip_signature(base, node) != _skip_signature(cur, node):
+                return True
+            here = pathlib.PurePosixPath(file).parent
+            for folder in [here, *here.parents]:
+                conftest = str(folder / 'conftest.py')
+                if text(read_base, conftest) != text(read_cur, conftest):
+                    return True
+            return False
+        except Exception:                                      # noqa: BLE001 - never a pass by accident
+            return True
+    return judge
+
+
+def _platform_skips(stdout, hashes):
+    """{node: reason} for the planned nodes pytest's `-v` result lines report SKIPPED with a platform/tool reason."""
+    out = {}
+    for line in stdout.splitlines():
+        if re.match(r'^=+ (?!test session starts).* =+$', line):       # captured test output only appears in sections after the progress lines
+            break
+        node, sep, rest = line.partition(' SKIPPED')
+        node = node.strip()
+        if sep and node in hashes:
+            reason = rest.strip()
+            if reason.startswith('(') and ')' in reason:
+                out[node] = reason[1:reason.rindex(')')]
+    return {n: r for n, r in out.items() if PLATFORM_SKIP.search(r)}
+
+
+def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, exec_runner=None, python='python3',
+            skip_added=None):
     """Return green proof or an explicit absence; write only attributed, stable assertion reds.
 
     #2084: `runners` ({name: {command, red_pattern}}) lets the plan name runner bullets. Pytest nodes run exactly as
     before through `run`; runner commands go through the separate `exec_runner(command, cwd, seconds) -> (status,
     exit, output)` seam under ONE deadline (`timeout` seconds in all), inside the SAME started/completed pair and
-    file-hash snapshot bracket. Callers grant `runners` only under the git-local trust."""
+    file-hash snapshot bracket. Callers grant `runners` only under the git-local trust.
+
+    #1764: the result names the `interpreter` that ran the tests. A pytest node SKIPPED for a platform or missing-tool
+    reason is NEUTRAL (listed in `neutral_nodes`, neither pass nor fail) when `skip_added(node)` is False -- the goal
+    did not add the skip. No judge, or a True one, keeps the old rule: a skip is not passing. If no planned test
+    passed, nothing ran, so nothing is neutral."""
     run = run or _run
     try:
         plan_hash = digest(plan) if plan else None
@@ -736,14 +845,14 @@ def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, ex
         runner_nodes = [n for n in nodes if parse_runner(n)]
         pytest_nodes = [n for n in nodes if n not in runner_nodes]
         started = time.time()
-        proc = run(root, [python, '-m', 'pytest', '-q', '-rA', '--tb=short', '--color=no',
+        proc = run(root, [python, '-m', 'pytest', '-v', '-rA', '--tb=short', '--color=no',
                           '--rootdir=' + str(root), *pytest_nodes]) if pytest_nodes else None
         ran = _run_runners(root, runner_nodes, runners, timeout, exec_runner) if runner_nodes else {}
         completed = time.time()
         if hashes != _hashes(root, nodes) or plan_hash != digest(plan):
             raise ValueError('test or plan changed during observation')
         passed, assertion = set(), set()
-        missing = []
+        missing, neutral = [], {}
         if proc is not None:
             # Captured test output can itself contain FAILED/PASSED diagnostics. Only pytest's
             # final summary is authoritative; absent summaries earn no proof.
@@ -774,7 +883,10 @@ def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, ex
                              w.source_hash(w.test_source(node, root=root)),
                              detail='planned pytest assertion', provenance=PROVENANCE,
                              file_hash=hashes[node], observed_at=completed)
-            missing = sorted(set(pytest_nodes) - passed - accounted)
+            if skip_added is not None and (passed or accounted):
+                neutral = {n: r for n, r in _platform_skips(proc.stdout, hashes).items()
+                           if n in pytest_nodes and not skip_added(n)}
+            missing = sorted(set(pytest_nodes) - passed - accounted - set(neutral))
         exits = [proc.returncode] if proc is not None and proc.returncode else []
         errors = []
         if missing:
@@ -806,6 +918,10 @@ def observe(sdlc_dir, goal, root, plan, run=None, runners=None, timeout=None, ex
                   'passed': (proc is None or (proc.returncode == 0 and not missing)) and not bad,
                   'exit': exits[0] if exits else 0,
                   'error': '; '.join(errors)}
+        result['interpreter'] = python
+        if neutral:
+            result['neutral_nodes'] = sorted(neutral)
+            result['neutral_reasons'] = {n: neutral[n] for n in sorted(neutral)}
         if runner_nodes:
             result['runners'] = ran
         return result
@@ -833,7 +949,7 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
     or pattern after a red voids both."""
     restore_reason = ''
     try:
-        restore_reason = _sibling('evidence_store').restore(sdlc_dir, goal)[1]   # #2294: journal from the goal branch
+        restore_reason = _sibling('evidence_store').restore_noted(sdlc_dir, goal)[1]   # #2294: journal from the goal branch
     except Exception as exc:                                   # noqa: BLE001 - nothing restored -> judged as before
         restore_reason = str(exc)
     try:

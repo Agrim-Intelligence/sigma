@@ -57,7 +57,7 @@ def _rest_verb(token):                # `-X DELETE`, `--method=DELETE`, `-XDELET
 
 _GH_API_WRITES = {"comment_issue", "add_labels", "remove_label", "create_issue", "close_issue", "edit_issue", "add_assignees",
                   "remove_assignees", "create_pr", "merge_pr", "merge_pr_pinned", "create_pr_nondraft", "comment_pr", "merge_pr_gh", "close_pr_gh",
-                  "create_label", "arm_auto_merge_ccr", "disarm_auto_merge_ccr", "add_sub_issue"}
+                  "create_label", "arm_auto_merge_ccr", "disarm_auto_merge_ccr", "add_sub_issue", "set_commit_status"}
 
 
 def _is_gh_api_write_call(func):
@@ -92,6 +92,8 @@ def _metadata(path, function, rule):
             ("evidence-bound to this goal's review generation and head; one non-idempotent REST comment POST via gh_api.comment_pr (ONE `gh pr comment` fallback only on a primary rate limit while GraphQL is available); an ambiguous outcome parks and reconciles by the immutable marker, never re-posts (#895 slice 4b-2)", "medium"),
         ("skills/sigma-loop/scripts/work.py", "merge", "gh-api-write"):
             ('work.enabled; work.auto_merge != off; merge rights; fresh verify evidence and CLEAN PR; the direct merge is the REST PUT pulls/N/merge with the vetted head sha via gh_api.merge_pr_gh (non-idempotent; an unknown outcome is READ, never re-merged), counted since #895 slice 4b-2', "high"),
+        ("skills/sigma-loop/scripts/work.py", "_set_review_status", "gh-api-write"):
+            ("work.review_status is exactly true (default off; reached only from the work.py pr, post-review and merge paths); one REST POST statuses/<sha> via gh_api.set_commit_status, context sigma/review, on the vetted head only; no retry, no fallback; a failure is reported and never counted as set; a retry of the recorded state is a no-op (#2122)", "medium"),
         ("skills/sigma-loop/scripts/work.py", "finish", "gh-pr"):
             ("work.enabled; confirmed merged PR", "high"),
         ("skills/sigma-loop/scripts/work.py", "_delete_remote_branch", "gh-api-write"):

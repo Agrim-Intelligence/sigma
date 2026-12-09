@@ -51,3 +51,28 @@ def test_ignored_files_are_dropped_before_the_deal(capsys):
         assert ci_shard.main(["ci_shard.py", str(i), "3", str(ROOT / "tests"), *skip]) == 0
         got += [Path(l).name for l in capsys.readouterr().out.split()]
     assert sorted(got) == [n for n in real if n not in ("test_readiness_drills.py", "test_b6_463.py")]
+
+
+def test_stale_weights_print_a_warning_and_fresh_ones_do_not():
+    """#2400: older than 14 days (or no readable date) warns; the stamp's own day and day 14 do not."""
+    import datetime
+    d = datetime.date(2026, 12, 8)
+    day = lambda n: (d - datetime.timedelta(days=n)).isoformat()
+    assert ci_shard.staleness_warning(d, {"_generated": day(14)}) is None
+    assert ci_shard.staleness_warning(d, {"_generated": day(0)}) is None
+    assert "15 days ago" in ci_shard.staleness_warning(d, {"_generated": day(15)})
+    assert "no readable" in ci_shard.staleness_warning(d, {})
+    assert "no readable" in ci_shard.staleness_warning(d, {"_generated": "soon"})
+
+
+def test_the_warning_reaches_stderr_and_never_the_file_list(capsys, monkeypatch):
+    monkeypatch.setattr(ci_shard, "staleness_warning", lambda *a, **k: "ci_shard: WARNING test")
+    assert ci_shard.main(["ci_shard.py", "1", "3", str(ROOT / "tests")]) == 0
+    out = capsys.readouterr()
+    assert "WARNING" in out.err and "WARNING" not in out.out
+    assert all(l.endswith(".py") for l in out.out.split())
+
+
+def test_reserved_keys_are_metadata_not_weights():
+    assert "_generated" in ci_shard._read() and "_generated" not in ci_shard.load_weights()
+    assert all(isinstance(v, (int, float)) for v in ci_shard.load_weights().values())

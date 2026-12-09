@@ -178,6 +178,34 @@ def _read_session_cfg(sdlc_dir):
         return {}
 
 
+def _read_run_scope(sdlc_dir, run_id):
+    """#2042: the `--feature`/`--label` scope the running session recorded in `state/run-scope.json`
+    (written by `loop.py`'s `_record_run_scope` when `next`/`next-batch` accepts a scope), or {}.
+    Honoured only when the file names THIS supervisor's run id, so a leftover from another run is
+    never inherited; unreadable or malformed means unscoped, the pre-#2042 behaviour."""
+    try:
+        data = json.loads((pathlib.Path(sdlc_dir) / "state" / "run-scope.json").read_text())
+        if data.get("run_id") != run_id or not isinstance(data.get("scope"), dict):
+            return {}
+        return {k: v for k, v in data["scope"].items()
+                if k in ("feature", "label") and isinstance(v, str) and v}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _scoped_argv(argv, scope):
+    """#2042: carry the run's scope into the relaunch. Only the prompt token (the last argv element,
+    when it is a `/sigma-loop` invocation without a scope already) is extended; an operator's own
+    command is never rewritten. Each value is `shlex.quote`d INTO that one token and no shell ever
+    sees it, so a value with spaces or quotes cannot become a second argument or a command."""
+    if not scope or not argv or not argv[-1].startswith("/sigma-loop"):
+        return argv
+    if "--feature" in argv[-1] or "--label" in argv[-1]:
+        return argv
+    extra = "".join(f" --{k} {shlex.quote(scope[k])}" for k in ("feature", "label") if scope.get(k))
+    return argv[:-1] + [argv[-1] + extra] if extra else argv
+
+
 def _split_claude_cmd(cmd):
     """Word-split `SIGMA_CLAUDE_CMD` for `subprocess.run`. POSIX: `shlex.split(cmd)`,
     unchanged. win32 (#2494): `shlex.split(cmd, posix=False)` so backslashes in a Windows path
@@ -675,7 +703,7 @@ def main(argv):
         # `_split_claude_cmd` is the documented Python analogue of shell word-splitting for a
         # command-line string (see divergence (b) in the module docstring, and #2494's fix for
         # POSIX-mode shlex silently eating backslashes in a Windows path).
-        argv_cmd = _split_claude_cmd(cmd)
+        argv_cmd = _scoped_argv(_split_claude_cmd(cmd), _read_run_scope(sdlc_dir, run_id))   # #2042
         try:
             if not argv_cmd:
                 # An empty/whitespace-only SIGMA_CLAUDE_CMD splits to `[]`, and

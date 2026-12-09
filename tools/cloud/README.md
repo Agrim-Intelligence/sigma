@@ -41,9 +41,9 @@ The choices in section 4:
   workers. A goal's own planned tests still run in full, but no per-goal verify runs those six files: CI's weekly
   full tier is their only regular check. `tests/test_cloud_setup_script.py` fails when CI's list and this one
   differ.
-  - **`-n 2`, not `-n auto`.** This suite's `tests/conftest.py` answers `-n auto` itself, with a quarter of
-    available memory at 2000 MB per worker. In this container that is one worker, and the resource guard's grant
-    never reaches it. On a container's first verify, a literal count is the only thing neither the conftest nor
+  - **`-n 2`, not `-n auto`.** This suite's `tests/conftest.py` answers `-n auto` itself, with half of
+    available memory at 2500 MB per worker (#2359; it was a quarter at 2000 MB, one worker here, before). In this
+    container that is three workers, and the resource guard's grant never reaches it. On a container's first verify, a literal count is the only thing neither the conftest nor
     the guard lowers.
   - **Two, not three.** A later verify in the same container (after any fix, or a second goal) is admitted at
     that many workers only if they fit the room the guard leaves; otherwise it holds (see
