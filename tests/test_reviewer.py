@@ -324,7 +324,8 @@ def test_review_skills_document_the_executable_run_gesture():
     for skill in ("sigma-review", "sigma-plan-review", "sigma-goal-review"):
         text = (root / "skills" / skill / "SKILL.md").read_text()
         assert 'reviewer.py" run .sdlc ' in text, skill
-        assert '--scratch "$(pwd)/.sdlc/work/' in text, skill
+        # #2443: plan-review's scratch moved off `.sdlc/work/`; sigma-review and sigma-goal-review still name it
+        assert '--scratch "$(pwd)/.sdlc/%s/' % ("state/scratch" if skill == "sigma-plan-review" else "work") in text, skill
 
 
 # --- the adopter-facing contract ----------------------------------------------------------------

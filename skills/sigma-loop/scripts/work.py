@@ -298,12 +298,12 @@ ENFORCEMENT_GATES = (
                   "`credential-assignment` by exact line hash (printed by `work.py line-hash`) or "
                   "exact path, and an agent removes the literal or parks, never adds an entry; a "
                   "small explicit synthetic-fixture list exempts known test values"},
-    {"control": "Plan must be on the goal branch before PR", "function": "_plan_missing_from_branch",
+    {"control": "Plan must be on the goal branch before PR", "function": "_missing_branch_files",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",), "settings": (),
      "mechanism": "refuses `work.py pr` while the goal's plan exists on disk but is not committed "
                   "on the goal branch"},
     {"control": "Research dossier must be on the branch before PR",
-     "function": "_research_missing_from_branch", "kind": "python-gate", "hosts": "all",
+     "function": "_missing_branch_files", "kind": "python-gate", "hosts": "all",
      "enabled_by": ("work.enabled",), "settings": (),
      "mechanism": "refuses `work.py pr` while the goal's research dossier exists on disk but is not "
                   "committed on the goal branch"},
@@ -2169,6 +2169,49 @@ def _first_line(exc):
     return text.splitlines()[0] if text else type(exc).__name__
 
 
+def _git_out(path, *args):
+    """(exit code, stdout) of `git -C path ...`; a git that cannot run reads as a failure, never raises."""
+    try:
+        proc = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+    return proc.returncode, proc.stdout.strip()
+
+
+def not_a_worktree_reason(sdlc_dir, path):
+    """#2443: "" when `path` is a real git worktree of THIS repository, else why it is not.
+
+    Two clauses, each needed. (1) `git rev-parse --show-toplevel` must be the path itself: a plain directory inside
+    the repository answers with the repository's own root. (2) Its common git dir must be this repository's: a
+    separate repository initialised or cloned there is its own top level, so only the common dir tells it apart.
+    A git that cannot answer reads as "not a worktree" (refuse), the safe direction for something that picks where
+    tests run."""
+    path = pathlib.Path(path)
+    code, top = _git_out(path, "rev-parse", "--show-toplevel")
+    if code or not top or pathlib.Path(top).resolve() != path.resolve():
+        return f"{path} is not a git worktree (a plain directory, or git cannot read it)"
+    def common(p):          # no `--path-format` (git 2.31+): a relative answer is relative to `p`
+        code, out = _git_out(p, "rev-parse", "--git-common-dir")
+        return None if code or not out else (pathlib.Path(p) / out).resolve()
+    mine, theirs = common(project_root(sdlc_dir)), common(path)
+    if mine is None or theirs is None or mine != theirs:
+        return f"{path} is a worktree of another repository, not of {project_root(sdlc_dir)}"
+    return ""
+
+
+def conventional_path_problem(sdlc_dir, goal, config=None):
+    """#2443: "" unless a directory sits at `<worktree_dir>/<stem>` that is NOT a worktree of this repository; then the
+    reason. Never raises."""
+    try:
+        if state.unsafe_goal_reason(stem(goal)):
+            return ""
+        s = settings(config if config is not None else state.load_config(sdlc_dir))
+        path = (project_root(sdlc_dir) / s["worktree_dir"] / stem(goal)).resolve()
+        return not_a_worktree_reason(sdlc_dir, path) if path.is_dir() else ""
+    except Exception:      # noqa: BLE001 - same never-raises contract as `root`
+        return ""
+
+
 def root(sdlc_dir, goal, config=None):
     """Where this goal's proving command must run: its worktree when there is one, else the project
     root — so a repo with the feature off behaves exactly as it did before. NEVER raises; `loop.py
@@ -2210,7 +2253,14 @@ def root(sdlc_dir, goal, config=None):
             recovered = (project_root(sdlc_dir) / s["worktree_dir"] / stem(goal)).resolve()
         except Exception:      # noqa: BLE001 - an unreadable config must never stop a run, per above
             recovered = None
-        if recovered is not None and recovered.is_dir():
+        bad = not_a_worktree_reason(sdlc_dir, recovered) if recovered is not None and recovered.is_dir() else ""
+        if bad:
+            # #2443: a plain directory (the plan-review scratch path once was one) is not a worktree. Tests must
+            # not run there; the project-root answer below is the same one a goal with no worktree gets, and
+            # `before_run` refuses on it, naming this reason.
+            print(f"work.root: REFUSED to use {recovered} as goal {goal!r}'s worktree: {bad}. Move or remove "
+                  f"it, then `work.py start`.", file=sys.stderr)
+        elif recovered is not None and recovered.is_dir():
             # Deliberately does NOT claim "no state record": this branch is also reached when a
             # record exists but the path it names is gone, and a message that guessed wrong about
             # which of the two happened would send the next reader looking in the wrong place.
@@ -4357,7 +4407,7 @@ def commit(sdlc_dir, config, goal, run=None, message=""):
 _NO_IGNORE_MATCH = "::\t"
 
 
-def _phase_doc_missing_from_branch(sdlc_dir, rec, goal, run, subdir, label):
+def _phase_doc_gap(sdlc_dir, rec, goal, run, subdir):
     """The refusal line when this goal's `<subdir>` artifact is on disk but not on its branch —
     "" otherwise. Shared by `_plan_missing_from_branch` (`plans`, #1548 — the original) and
     `_research_missing_from_branch` (`research`, #1801); `label` is only the noun the refusal names.
@@ -4426,9 +4476,18 @@ def _phase_doc_missing_from_branch(sdlc_dir, rec, goal, run, subdir, label):
     except Exception as exc:            # noqa: BLE001 - two unlike failures, told apart by git's own words
         if _NO_IGNORE_MATCH not in str(exc):
             return ""                   # the rules could not be READ -> fail open; see the docstring
+    return rel
+
+
+def _phase_doc_missing_from_branch(sdlc_dir, rec, goal, run, subdir, label):
+    """The one-line refusal for a single missing artifact — "" when it is on the branch. The gap itself, and all the
+    reasoning, are in `_phase_doc_gap`; `_missing_branch_files` is the all-at-once form `pr` uses (#2447)."""
+    rel = _phase_doc_gap(sdlc_dir, rec, goal, run, subdir)
+    if not rel:
+        return ""
     return ("this goal's %s is not on the branch: %s exists but %s does not carry it — copy it to "
             "%s, `work.py commit`, then re-run (nothing pushed)"
-            % (label, rel, rec["branch"], pathlib.Path(path, rel).as_posix()))
+            % (label, rel, rec["branch"], pathlib.Path(rec["worktree"], rel).as_posix()))
 
 
 def plan_copies(sdlc_dir, goal, rec, run):
@@ -4764,6 +4823,38 @@ def _land_no_tests_reason(sdlc_dir, config, rec, goal, run):
             "The post-PR review must accept or reject it.")
 
 
+def _missing_branch_files(sdlc_dir, rec, goal, run):
+    """#2447: ONE refusal naming every artifact (plan, research dossier, acceptance record) that is on disk but not on
+    the branch, "" when none. A single gap keeps its exact one-line text. Several are listed together, so one run tells
+    the whole story instead of one file per run. `work.py commit` copies the plan to `.sdlc/evidence/goals/<stem>/plan.md`;
+    that is a scrubbed record copy, NOT `.sdlc/plans/`, and it does not satisfy this check, so when it is on the branch the
+    refusal says where it is and that the plan itself still has to be copied."""
+    gaps = [(rel, label, subdir) for subdir, label in (("plans", "plan"), ("research", "research dossier"),
+                                                      ("acceptance", "acceptance record"))
+            for rel in [_phase_doc_gap(sdlc_dir, rec, goal, run, subdir)] if rel]
+    if not gaps:
+        return ""
+    path = rec["worktree"]
+    evidence = ""
+    if any(subdir == "plans" for _r, _l, subdir in gaps):
+        ev = f"{_load('evidence_store').EVIDENCE_DIR}/{stem(goal)}/plan.md"
+        try:
+            if run(path, ["git", "ls-files", "--", ev]):
+                evidence = (f" The evidence copy of the plan IS on the branch at {ev} (`work.py commit` made it); it is a "
+                            "scrubbed record copy and does not stand in for the plan file itself.")
+        except Exception:                                  # noqa: BLE001 - the extra sentence is advice, never a gate
+            evidence = ""
+    if len(gaps) == 1:
+        rel, label, _s = gaps[0]
+        one = ("this goal's %s is not on the branch: %s exists but %s does not carry it — copy it to "
+               "%s, `work.py commit`, then re-run (nothing pushed)"
+               % (label, rel, rec["branch"], pathlib.Path(path, rel).as_posix()))
+        return one + evidence
+    listed = "; ".join(f"{label}: {rel} (copy it to {pathlib.Path(path, rel).as_posix()})" for rel, label, _s in gaps)
+    return (f"this goal's {len(gaps)} files are not on the branch {rec['branch']}: {listed}. Copy each, run `work.py "
+            f"commit`, then re-run (nothing pushed)." + evidence)
+
+
 def _plan_missing_from_branch(sdlc_dir, rec, goal, run):
     """The refusal line when this goal's plan is on disk but not on its branch — "" otherwise.
     #1548. See `_phase_doc_missing_from_branch` for the shared reasoning; this is the `plans`/`plan`
@@ -4817,7 +4908,7 @@ def _readiness_refusal(sdlc_dir, config, goal):
     except Exception as exc:                # noqa: BLE001 - fail open: the next start retries
         print(f"readiness: check skipped, goal body unreadable ({exc})", file=sys.stderr)
         return None
-    missing = ib.check(body, required)
+    missing = ib.drop_recorded(ib.check(body, required), sdlc_dir, goal)      # #2449: a drafted record counts
     if not missing:
         return None
     detail = "goal is not agent-ready: missing " + ", ".join(f"`## {m}`" for m in missing)
@@ -5450,9 +5541,9 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
         return (f"REFUSED: the local {', '.join(stale)} holds rows the committed evidence copy lacks, so a fresh "
                 f"clone would refuse review; run `work.py commit {sdlc_dir} {goal}`, then `work.py pr` again "
                 "(nothing pushed)")
-    missing_plan = _plan_missing_from_branch(sdlc_dir, rec, goal, run)
-    if missing_plan:
-        return missing_plan
+    missing_files = _missing_branch_files(sdlc_dir, rec, goal, run)       # #2447: every gap at once
+    if missing_files:
+        return missing_files
     # #2116: the org-lockable `gates.hard_plan_gate`, enforced host-agnostically. The guard above
     # fires when a plan EXISTS but is not on the branch; this one fires when none exists at all --
     # the case `_plan_missing_from_branch` returns "" for by construction. Deliberately not given a
@@ -5467,12 +5558,6 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
     review_refusal = _plan_review_refusal(sdlc_dir, config, rec, goal, run)
     if review_refusal:
         return review_refusal
-    missing_research = _research_missing_from_branch(sdlc_dir, rec, goal, run)
-    if missing_research:
-        return missing_research
-    missing_acceptance = _acceptance_missing_from_branch(sdlc_dir, rec, goal, run)     # #1474
-    if missing_acceptance:
-        return missing_acceptance
 
     test_first_refusal = _test_first_refusal(sdlc_dir, config, rec, goal, run, no_tests, remote, base)
     if test_first_refusal and land and no_tests is None:

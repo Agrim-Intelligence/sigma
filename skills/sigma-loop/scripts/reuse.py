@@ -790,6 +790,21 @@ def _coverage(plan, runners):
     return covered, None
 
 
+def map_part(text):
+    """One `## Test map` test name as written: stripped, and a single wrapping pair of backticks removed (#2446).
+    `## Tests` requires backticks, so a plan author copies them into the map; both forms name the same test.
+    The one reader: `_value_errors` (check-tests) and `affected_tests._map_files` (affected-only) both call it."""
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] == "`" and "`" not in text[1:-1]:
+        return text[1:-1].strip()
+    return text
+
+
+def map_parts(value):
+    """The test names of one `## Test map` value: split on commas, each through `map_part`."""
+    return [map_part(part) for part in value.split(",")]
+
+
 def _value_errors(cid, value, covered, tests):
     """The errors of one `## Test map` value, in `review_tests.check`'s order: NONE, then UNTESTABLE, else tests.
     `tests` is the `review_tests` module, loaded once by the caller (loading it per bullet cost 7.4 s on 1 MiB)."""
@@ -800,10 +815,10 @@ def _value_errors(cid, value, covered, tests):
     untestable = tests._UNTESTABLE.match(value)
     if untestable:
         return [] if untestable.group(1).strip() else ["%s: UNTESTABLE needs a reason" % cid]
-    if covered is None or covered(value, exact_only=True):   # whole value, exact: a runner name may hold a comma
+    if covered is None or covered(map_part(value), exact_only=True):   # whole value, exact: a runner name may hold a comma
         return []
     errors = []
-    for part in (part.strip() for part in value.split(",")):
+    for part in map_parts(value):
         if not part:
             errors.append("%s: an empty test name in the list" % cid)
         elif not covered(part):
