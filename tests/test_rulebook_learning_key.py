@@ -5,6 +5,7 @@ import pathlib
 import subprocess
 import sys
 
+import gh_bucket
 import test_unpark as tu
 import test_decision_record as tdr
 
@@ -309,8 +310,12 @@ def test_cli_scenario_fourteen_resolves_then_draft_and_show(tmp_path):
     env = {**os.environ, "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", ""),
            "FAKE_GH_STATE": str(state), "FAKE_GH_TESTS": str(pathlib.Path(__file__).resolve().parent), "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("SIGMA_LEAK_PATTERNS", None)
+    # #2467: its own resource folder, and a full GraphQL bucket before every call, so 14 resolves (about two
+    # GraphQL-shaped gh calls each, 32 in all against BURST 20) never wait on the refill clock.
+    gh_bucket.own_resource_dir(env, tmp_path / "resource")
 
     def cli(script, *a):
+        gh_bucket.refill(env)
         return subprocess.run([sys.executable, str(SCRIPTS / script), *a], capture_output=True, text=True,
                               cwd=str(repo), env=env)
 
