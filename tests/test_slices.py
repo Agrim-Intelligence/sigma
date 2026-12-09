@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import pathlib
+import subprocess
 
 import pytest
 from journal_events import journal_events
@@ -557,11 +558,20 @@ def test_codex_plan_refuses_slices_without_a_goal_worktree(tmp_path, capsys):
     assert "work.enabled" in capsys.readouterr().err
 
 
+def _real_worktree(tmp_path, goal_root):
+    """#2443: `work.root` recovers a goal worktree from disk only when it is a real one of this repository."""
+    g = lambda *a: subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@e.x",
+                                   "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)
+    g("init", "-q")
+    g("commit", "-q", "--allow-empty", "-m", "base")
+    g("worktree", "add", "-q", "-b", "sdlc/" + goal_root.name, str(goal_root))
+
+
 def test_codex_plan_prints_safe_interactive_command_for_real_goal_root(tmp_path, capsys):
     cfg = {**ON, "work": {"enabled": True}}
     d = _sdlc(tmp_path, [_slice("s1", size="large")], config=cfg)
     goal_root = tmp_path / ".sdlc" / "work" / STEM
-    goal_root.mkdir(parents=True)
+    _real_worktree(tmp_path, goal_root)
     assert slices.main(["slices.py", "plan", str(d), GOAL, "--host", "codex",
                         "--goal-worktree", str(goal_root), "--tier", "sonnet"]) == 0
     out = capsys.readouterr().out
@@ -588,7 +598,7 @@ def test_codex_plan_uses_one_validated_result_before_events_and_rendering(tmp_pa
     """A changed or malformed second response cannot follow already-recorded slice events."""
     d = _sdlc(tmp_path, [_slice("s1", size="large")], config={**ON, "work": {"enabled": True}})
     goal_root = tmp_path / ".sdlc" / "work" / STEM
-    goal_root.mkdir(parents=True)
+    _real_worktree(tmp_path, goal_root)
     events, calls = [], []
 
     def resolve(*_args):
