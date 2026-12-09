@@ -117,3 +117,19 @@ def readiness_required(config):
 def readiness_missing(body, config):
     """Required sections ``body`` lacks under ``config``. Raises ValueError for an invalid `goal_readiness` block."""
     return check(body, readiness_required(config))
+
+
+def drop_recorded(missing, sdlc_dir, goal):
+    """``missing`` without `Done when` when the goal already has a readable acceptance record (#2449).
+
+    `acceptance.py record --draft` writes the criteria to `<sdlc>/acceptance/<goal>.md` (and posts them as a
+    `sigma:acceptance` comment) for an issue whose body has none; the body still lacks the section, but the goal
+    is not missing criteria. Only a record that parses is believed: an unreadable one leaves the warning."""
+    if not any(m.strip().lower() == 'done when' for m in missing) or sdlc_dir is None or goal is None:
+        return list(missing)
+    try:
+        acc = _load('acceptance')
+        acc.read(sdlc_dir, goal)
+    except Exception:       # noqa: BLE001 - no record, an unsafe name or a bad record: the section is still missing
+        return list(missing)
+    return [m for m in missing if m.strip().lower() != 'done when']
