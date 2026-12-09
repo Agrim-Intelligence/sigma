@@ -257,6 +257,8 @@ def _require_work_record(sdlc_dir, goal, stem, root, rec, work):
         return
     if pathlib.Path(root).resolve() != pathlib.Path(work.project_root(sdlc_dir)).resolve():
         return                                          # a goal worktree exists on disk, record lost: it is the place
+    if _git(root, "rev-parse", "--git-dir")[0]:
+        return                                          # no git: `work.py start` cannot work; the typed no-git row applies
     raise Refused(f"goal {stem} has no work record, so it has no base and the before run would be a full suite in the "
                   f"shared checkout. Make the record first: `{start_command(sdlc_dir, goal)}` (add `--session-pid "
                   f'"$PPID"` as the loop does), then run this again')

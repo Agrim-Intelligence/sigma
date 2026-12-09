@@ -29,26 +29,33 @@ def test_a_deep_broken_fixture_tree_is_ignored_when_real_tests_exist(tmp_path):
     write(tmp_path, "tests/test_real.py")
     write(tmp_path, "evals/golden/T1/repo/test_intervals.py", "import missing_module\n")
     c = first(tmp_path)
-    assert c["command"] == f"{PY} -m pytest -q --ignore=evals"
-    assert "evals" in c["source"]
+    assert c["command"] == f"{PY} -m pytest -q --ignore=evals/golden"
+    assert "evals/golden" in c["source"]
 
 
 def test_every_named_fixture_tree_that_holds_test_files_is_ignored_in_name_order(tmp_path):
     write(tmp_path, "tests/test_real.py")
     write(tmp_path, "fixtures/a/test_f.py")
-    write(tmp_path, "evals/test_e.py")
+    write(tmp_path, "evals/golden/test_e.py")
     write(tmp_path, "golden/test_g.py")
-    assert first(tmp_path)["command"] == f"{PY} -m pytest -q --ignore=evals --ignore=fixtures --ignore=golden"
+    assert first(tmp_path)["command"] == f"{PY} -m pytest -q --ignore=evals/golden --ignore=fixtures --ignore=golden"
+
+
+def test_real_tests_in_benchmarks_eval_or_bench_trees_stay_collected(tmp_path):
+    write(tmp_path, "tests/test_real.py")
+    for d in ("benchmarks", "bench", "eval", "evals", "fixture"):
+        write(tmp_path, f"{d}/test_perf.py")
+    assert first(tmp_path)["command"] == f"{PY} -m pytest -q"
 
 
 def test_a_fixture_tree_without_test_named_files_adds_nothing(tmp_path):
     write(tmp_path, "tests/test_real.py")
-    write(tmp_path, "evals/run.py", "x = 1\n")
+    write(tmp_path, "evals/golden/run.py", "x = 1\n")
     assert first(tmp_path)["command"] == f"{PY} -m pytest -q"
 
 
 def test_a_repository_whose_only_tests_are_in_a_fixture_named_tree_is_unchanged(tmp_path):
-    write(tmp_path, "evals/test_only.py")
+    write(tmp_path, "golden/test_only.py")
     assert first(tmp_path)["command"] == f"{PY} -m pytest -q"
 
 
@@ -68,7 +75,7 @@ def test_other_repository_shapes_keep_their_results(tmp_path):
 
 def test_the_ignoring_command_is_still_derivable_for_affected_only(tmp_path):
     write(tmp_path, "tests/test_real.py")
-    write(tmp_path, "evals/test_e.py")
+    write(tmp_path, "evals/golden/test_e.py")
     cmd = first(tmp_path)["command"]
     at = importlib.util.spec_from_file_location("affected_tests", ROOT / "skills/sigma-loop/scripts/affected_tests.py")
     mod = importlib.util.module_from_spec(at)
@@ -86,3 +93,10 @@ def test_a_real_collection_of_the_proposed_command_has_no_errors(tmp_path):
     bare = subprocess.run([sys.executable, "-m", "pytest", "-q", "--collect-only", "-p", "no:cacheprovider"],
                           cwd=tmp_path, capture_output=True, text=True)
     assert bare.returncode == 2                              # the control: without the flag the fixture errors
+
+
+def test_a_directory_name_with_shell_or_space_characters_never_reaches_the_command(tmp_path):
+    write(tmp_path, "tests/test_real.py")
+    write(tmp_path, "a b/golden/test_x.py")
+    write(tmp_path, "x-y/golden/test_x.py")
+    assert first(tmp_path)["command"] == f"{PY} -m pytest -q --ignore=x-y/golden"

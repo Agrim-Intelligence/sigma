@@ -52,6 +52,14 @@ def test_a_goal_worktree_on_disk_without_a_record_is_not_a_missing_record(tmp_pa
 
 def test_refusal_text_command_is_runnable_as_printed(tmp_path):
     root = work_on(tmp_path)
-    cmd = mod("before_run").command  # noqa: F841 - the module exposes its own command(); start is the sibling
     err = record(root).stderr
     assert str(mod("work").__file__) in err                     # absolute path, not ${CLAUDE_SKILL_DIR}
+
+
+def test_a_non_git_project_keeps_the_typed_no_git_row_instead_of_the_refusal(tmp_path):
+    root = work_on(tmp_path)
+    import shutil
+    shutil.rmtree(root / ".git")
+    r = record(root)
+    assert r.returncode == 0, r.stderr
+    assert rows(root)[-1]["kind"] == "no-git"
