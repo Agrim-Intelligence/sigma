@@ -534,6 +534,8 @@ VERSION_ALLOW = {
     ("docs/whats-new-1.0.31.md", "1.0.30"): "the previous release, named as the baseline this page describes changes from",
     ("docs/whats-new-1.0.36.md", "1.0.36"): "the release this page documents, named in its own title",
     ("docs/whats-new-1.0.36.md", "1.0.35"): "the previous release, named as the baseline this page describes changes from",
+    ("docs/whats-new-1.0.41.md", "1.0.41"): "the release this page documents, named in its own title",
+    ("docs/whats-new-1.0.42.md", "1.0.41"): "the previous release, named as the baseline this page describes changes from",
     ("docs/whats-new-1.0.41.md", "1.0.40"): "the previous release, named as the baseline this page describes changes from",
     ("docs/whats-new-1.0.40.md", "1.0.40"): "the release this page documents, named in its own title",
     ("docs/whats-new-1.0.40.md", "1.0.39"): "the previous release, named as the baseline this page describes changes from",
