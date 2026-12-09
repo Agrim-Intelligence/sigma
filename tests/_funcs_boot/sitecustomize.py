@@ -50,7 +50,7 @@ def _start():
 
     def _write():
         tracer.stop()
-        _append({"funcs": tracer.drain(), "import_time": tracer.drain_import(), "child_done": {test: 1}})
+        _append({"funcs": tracer.drain(), "child_done": {test: 1}})   # no import_time: a script runs its main at top level, in a process of its own, so it is attributed to its test
     atexit.register(_write)
 
 
