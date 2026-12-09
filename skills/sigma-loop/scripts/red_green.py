@@ -943,8 +943,8 @@ def _red_pairs(node):
 
 #: #2444: said where a refusal meets a red recorded on other bytes of the same file.
 STALE_RED_HINT = (". A red binds to the test file's bytes (the whole file, not the test node), and the red on record "
-                  "is for different bytes of the file than the one that now passes. This happens when the fix lives "
-                  "in the same file as the new test: the file passes by construction once the fix is in. Put the "
+                  "is for different bytes of the file than the one that now passes. For example, when the fix lives "
+                  "in the same file as the new test, the file passes by construction once the fix is in. Put the "
                   "new test in its own file, record its red there, then make it pass")
 
 
@@ -995,12 +995,10 @@ def refusal(sdlc_dir, goal, root, plan, proof, runners=None, new_files=None, jud
                     node, at = row.get('test'), row.get('observed_at')
                     if (isinstance(node, str) and node in missing
                             and (row.get('provenance'), row.get('kind')) in _red_pairs(node)
-                            and row.get('file_hash') != nodes[node] and _timestamp(at) and at < started):
-                        stale.add(node)
-                    if (isinstance(node, str) and node in missing
-                            and (row.get('provenance'), row.get('kind')) in _red_pairs(node)
-                            and row.get('file_hash') == nodes[node] and _timestamp(at) and at < started):
-                        if node in bound and row.get('detail') != 'bound:%s:%s' % bound[node]:
+                            and _timestamp(at) and at < started):
+                        if row.get('file_hash') != nodes[node]:
+                            stale.add(node)             # #2444: an eligible red, but for other bytes of the file
+                        elif node in bound and row.get('detail') != 'bound:%s:%s' % bound[node]:
                             rebound.add(node)           # a red for an older command or pattern
                         else:
                             missing.remove(node)

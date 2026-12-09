@@ -809,3 +809,25 @@ def test_refusal_for_a_red_on_the_same_bytes_but_too_late_has_no_stale_file_hint
     message = refusal(b, green)
     assert 'no matching assertion red before green' in message
     assert "binds to the test file's bytes" not in message
+
+
+def test_refusal_for_a_differing_hash_red_observed_too_late_has_no_stale_hint_2444(b):
+    """Only the `at < started` clause excludes this row: it is for other bytes but was observed after the green."""
+    (b.root / 'pass').write_text('yes')
+    green = ob(b)
+    w = mod('witness')
+    w.record(b.sdlc, '84', NODE, 'assertion', 'h', detail='bound:%s:%s' % (sha(CMD), sha(PATTERN)),
+             provenance='planned-runner-v1', file_hash='0' * 64, observed_at=time.time() + 100)
+    assert "binds to the test file's bytes" not in refusal(b, green)
+
+
+def test_refusal_for_a_differing_hash_row_of_the_wrong_provenance_has_no_stale_hint_2444(b):
+    """Only the `(provenance, kind)` clause excludes this row: other bytes, in time, but not a red pair for the node."""
+    (b.root / 'pass').write_text('yes')
+    green = ob(b)
+    w = mod('witness')
+    w.record(b.sdlc, '84', NODE, 'assertion', 'h', detail='bound:%s:%s' % (sha(CMD), sha(PATTERN)),
+             provenance='planned-pytest-v1', file_hash='0' * 64, observed_at=time.time() - 5)
+    message = refusal(b, green)
+    assert 'no matching assertion red before green' in message
+    assert "binds to the test file's bytes" not in message
