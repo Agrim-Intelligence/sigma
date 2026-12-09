@@ -123,8 +123,7 @@ def test_a_vanished_group_file_is_left_out_not_run(tree):
 
 
 @pytest.mark.parametrize("kwargs, why", [
-    ({"base": "main"}, "not a feature branch"),
-    ({"base": None}, "not a feature branch"),
+    ({"base": None}, "no base branch"),                       # #2456: a named trunk base is selected, see test_affected_trunk_2456
     ({"base": "feature/a b"}, "unit name"),
     ({"plan": None}, "no plan"),
     ({"plan": "## Other\n"}, "Test map"),
@@ -167,8 +166,8 @@ def test_the_line_names_selected_left_out_and_reason(tree):
     at.record_group(str(tree), ".sdlc", "auth", "99", ["tests/test_c.py"])
     line = at.describe(pick(tree), 12.3)
     assert "selected 3" in line and "12.3s" in line and "affected-only" in line
-    full = at.describe(pick(tree, base="main"), 4.0)
-    assert "full suite" in full and "not a feature branch" in full
+    full = at.describe(pick(tree, base=None), 4.0)
+    assert "full suite" in full and "no base branch" in full
 
 
 def test_record_group_is_one_file_per_goal(tree):
@@ -274,13 +273,13 @@ def test_verify_is_exactly_as_before_when_the_setting_is_off(monkeypatch, tmp_pa
     assert not (tmp_path / ".sdlc" / "affected").exists()
 
 
-def test_verify_runs_the_full_command_off_a_feature_base_and_says_why(monkeypatch, tmp_path, capsys):
+def test_verify_stays_a_full_run_off_a_feature_base_and_says_why(monkeypatch, tmp_path, capsys):
     lp = _loop()
     sdlc, plan = _repo(tmp_path, base="main")
     _arm(monkeypatch, lp, tmp_path, plan, base="main")
     assert lp.verify_goal(sdlc, "42") == 0
     assert (tmp_path / "ran.txt").read_text().strip() == "full-ran"
-    assert "full suite (the goal's base is not a feature branch)" in capsys.readouterr().err
+    assert "full suite (verify evidence off a feature base must be a full green" in capsys.readouterr().err
     assert json.loads(lp.state.evidence_path(sdlc, "42").read_text())["scope"] == "full"
 
 

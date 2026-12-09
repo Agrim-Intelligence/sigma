@@ -39,6 +39,7 @@ import pathlib
 import re
 import shlex
 import subprocess
+import urllib.parse
 
 FEATURE_PREFIX = "feature/"
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -134,7 +135,8 @@ def not_applicable_reason(config, base):
     """Why `applies` said nothing (#2337): the line a before run prints when it did not select."""
     if settings(config) is None:
         return "verify.affected is off (enabled: false, or no verify block)"
-    return "the goal's base is not a feature branch (base: %s)" % (base or "none")
+    return ("the goal's base is not a feature branch (base: %s); write verify.affected.enabled: true to select there"
+            % (base or "none"))
 
 
 def _full(reason):
@@ -266,13 +268,32 @@ def unit_of(base):
     return unit if _SAFE.fullmatch(unit) else ""
 
 
+#: A trunk base's group directory is `TRUNK_PREFIX + quote(base)`. A unit name must match `_SAFE`, which starts with a
+#: letter or digit, so no `feature/<unit>` can equal a name starting `_`; percent-encoding is injective, so two
+#: different bases never share a directory and the key holds no `/`. Chosen over the bare base name (`main`), which
+#: would equal the group of a unit called `main`.
+TRUNK_PREFIX = "_base-"
+_TRUNK_KEY = re.compile(re.escape(TRUNK_PREFIX) + r"[A-Za-z0-9._~%-]+")
+
+
+def group_key(base):
+    """The group directory name for `base`: the unit for `feature/<unit>`, `""` for an unsafe unit, a reserved
+    `_base-<encoded base>` for any other named base (#2456), None when there is no base."""
+    unit = unit_of(base)
+    if unit is not None:
+        return unit
+    if not isinstance(base, str) or not base:
+        return None
+    return TRUNK_PREFIX + urllib.parse.quote(base, safe="")
+
+
 def _group_dir(root, sdlc_name, unit):
     return pathlib.Path(root) / sdlc_name / "affected" / unit
 
 
 def record_group(root, sdlc_name, unit, goal, files):
     """Write this goal's tests into the unit's group (one file per goal, sorted, deduplicated). -> the path."""
-    if not _SAFE.fullmatch(str(unit)) or not _SAFE.fullmatch(str(goal)):
+    if not (_SAFE.fullmatch(str(unit)) or _TRUNK_KEY.fullmatch(str(unit))) or not _SAFE.fullmatch(str(goal)):
         raise ValueError("unsafe unit or goal name for the affected group")
     directory = _group_dir(root, sdlc_name, unit)
     directory.mkdir(parents=True, exist_ok=True)
@@ -353,9 +374,9 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
             return None
         if "error" in conf:
             return _full(conf["error"])
-        unit = unit_of(base)
+        unit = group_key(base)
         if unit is None:
-            return _full("the goal's base is not a feature branch")
+            return _full("the goal has no base branch")
         if unit == "":
             return _full("the feature unit name is not a plain name")
         if trust != "git-local":

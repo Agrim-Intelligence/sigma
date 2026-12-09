@@ -80,7 +80,7 @@ def test_describe_says_how_many_came_from_it(tree):
 
 
 def test_a_full_suite_result_carries_the_key(tree):
-    got = at.select(CONFIG, PLAN, str(tree), ".sdlc", "main", [], "git-local")
+    got = at.select(CONFIG, PLAN, str(tree), ".sdlc", "feature/auth", None, "git-local")
     assert got["full"] is True and got["always"] == 0
 
 

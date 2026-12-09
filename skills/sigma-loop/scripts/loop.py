@@ -7279,7 +7279,7 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     _base_ref = (f"{_wrec['remote']}/{_wrec['base']}"
                  if _wrec.get("remote") and _wrec.get("base") else None)
     content_before = state.content_fingerprint(root, _base_ref, pathlib.Path(sdlc_dir).name)
-    selection = _affected_selection(config, commands, plan, root, sdlc_dir, _wrec, _base_ref, trust.source)
+    selection = _affected_selection(config, commands, plan, root, sdlc_dir, _wrec, _base_ref, trust.source, final=True)
     affected_run = bool(selection and not selection["full"])
     run_commands = [selection["command"]] if affected_run else list(commands)
     start = time.perf_counter()
@@ -7531,12 +7531,18 @@ def _git_out(argv, cwd):
     return proc.returncode, proc.stdout
 
 
-def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, trust_source, missing_ok=False):
+def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, trust_source, missing_ok=False,
+                        final=False):
     """#2321: -> None when `verify.affected` does not apply (verify is exactly as before), else `affected_tests.select`'s dict.
-    Only the repository's single `verify.command` can be narrowed; a goal that declares its own command runs it all."""
+    Only the repository's single `verify.command` can be narrowed; a goal that declares its own command runs it all.
+    `final` is the verify run whose evidence the done gate reads (#2456): off a feature base `state.done_refusal` refuses
+    an affected-only green, so there it stays a full run and says why; the before run is narrowed on any base."""
     mod = _load("affected_tests")
     if mod.applies(config, (wrec or {}).get("base")) is None:
         return None
+    if final and mod.unit_of((wrec or {}).get("base")) is None:
+        return mod._full("verify evidence off a feature base must be a full green (the done gate refuses an "
+                         "affected-only one); the before run is narrowed")
     try:
         if list(commands) != state.repository_verify_commands(config):
             return mod._full("the goal declares its own verify command, or no repository verify.command exists")
@@ -7559,7 +7565,7 @@ def _affected_report(selection, ms, root, sdlc_dir, goal, passed):
     note.update(selected=selection["files"], ms=ms)
     if passed and not selection["full"]:
         try:
-            unit = mod.unit_of(((work._record(sdlc_dir, goal) or {}).get("base")))
+            unit = mod.group_key(((work._record(sdlc_dir, goal) or {}).get("base")))
             stem = pathlib.Path(str(goal)).stem if str(goal).endswith(".md") else str(goal)
             mod.record_group(root, pathlib.Path(sdlc_dir).name, unit, stem, selection["mapped"])
         except (OSError, ValueError) as exc:
