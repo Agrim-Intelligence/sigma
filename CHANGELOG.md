@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **The first recorded test dependency map is committed as `tools/test_deps.json` (#2404)**: recorded from a whole-suite run (no `--ignore`, four workers) and merged with `--require-complete`, so affected-only now uses a map in practice; `docs/configuration.md` says how to refresh it (the nightly `test-deps` artifact or the recording command) and that a map older than `verify.affected.map_max_age_days` (default 7, unchanged) runs the full suite. `tests/test_committed_test_deps_2404.py` checks it parses, is version 2 and lists only existing paths.
+
 ## 1.0.41 — 2026-12-09 — faster and narrower test runs: workers sized from measured memory, heaviest first, a recorded test-to-file map, plus fixes
 
 Test runs start more workers where memory allows, run the heaviest tests first with work stealing, and stage the onboarding control. A recorded test-to-file map, with directory edges, narrows affected-only selection and fails closed, and the nightly run refreshes it. Also opt-in `verify.scope: goal` and `work.review_status`, and fixes.
