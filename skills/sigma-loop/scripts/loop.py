@@ -7123,12 +7123,15 @@ def red_goal(sdlc_dir, goal):
     broken = [n for n in nodes if rg._selected(n, list(pinned)) and n not in (seen.get("passed_nodes") or [])]
     if broken:                                            # a pin claims green on the base; one that is not is not a pin
         print("loop.py red: a pinned test did not pass, so it is not a regression pin (drop `pin:` and let it go "
-              "red first, or fix the test): " + ", ".join(rg.shorten(broken, scope)), file=sys.stderr)
+              "red first, or fix the test). `loop.py red` runs in the goal's worktree, so a test that is red "
+              "only in a worktree cannot be pinned: " + ", ".join(rg.shorten(broken, scope)), file=sys.stderr)
         return 1
     recorded = [n for n in required if n in done]
     if seen.get("passed"):
         print("loop.py red: nothing is red -- every planned test passes, and a test that already "
-              "passes proves nothing", file=sys.stderr)
+              "passes proves nothing. If the fix and the new test share a test file, the file passes by "
+              "construction: red binds to the test file's bytes, not the test node. Put the new test in "
+              "its own file and record its red there", file=sys.stderr)
         return 1
     if not recorded:
         print(f"loop.py red: no assertion red recorded (pytest exit {seen.get('exit')}: "
