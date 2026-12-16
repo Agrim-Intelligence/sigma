@@ -3,7 +3,10 @@
 ## Each wake
 
 Schedule a check-in about every 20 minutes while anything is in flight, with whatever wake tool the host
-offers (a scheduled check-in or a self-paced loop). Never `sleep` in a shell. Some hosts also wake you when a
+offers (cloud `send_later`, a scheduled task or a self-paced loop). Never `sleep` in a shell. **At the `unattended` level
+this is mandatory, every cycle**: re-arm the next check with the host's own tool before the cycle ends, write
+`next_wake` (`{"tool": ..., "at": epoch}`) into `state.json`, and run `launchers.py wake-check "$T/state.json"`; never depend on a
+child session's note to wake you. Some hosts also wake you when a
 local session ends a turn; treat that as a hint to read GitHub, not as the record. A host with no wake tool:
 finish the pass, write the tracker, and tell the person to run `/sigma-orchestrate` again with the same
 `--name` to continue (the resume rule in [SKILL.md § 1](../SKILL.md#1-preflight-read-only)); nothing is lost
@@ -16,6 +19,11 @@ between passes because GitHub and the tracker are the record. On each wake, in o
    blockers.
 5. **Follow-ups**: a filed follow-up with a recorded reason is an ordinary batch goal ([follow-ups](follow-ups.md)).
 6. **Stuck sessions** ([stuck sessions](#stuck-sessions)) and the [circuit breaker](#circuit-breaker).
+6b. **Confirm launches.** "Session requested" is not "running". Read, for every goal with a launch row and no ending, its
+   labels, whether its goal branch exists and whether a pull request exists (REST), put them in `traces.json` and run
+   `launchers.py confirm "$T/launches.jsonl" traces.json`. `running` only when GitHub shows `sdlc:in-progress`, a branch or
+   a pull request; `pending` inside the window (`orchestrate.launch_confirm_minutes`, 5; pass `--window-minutes 60` below `unattended`); `relaunch` after that, **once**; `flag` after the
+   relaunch: put it in the tracker as "never started" and on the needs-you list.
 7. **Launch**: `python3 "${CLAUDE_SKILL_DIR}/scripts/waves.py" ready "$T/goals.json" "$T/state.json" [--seats N]`, then launch what it
    lists, in order, within the pace rules ([launch § pace](launch.md#pace)). Its `stuck` goals go on the
    needs-you list.
@@ -61,7 +69,9 @@ own base lacks as `stuck`: landing or catching up a unit is separate work, for t
 
 ## Merge
 
-Skip this section with `--no-merge`, and never merge a PR whose goal is outside this batch. A `--land` run
+Ask `control_level.py gate "$S" sigma-orchestrate merge [--no-merge] [--autonomy L]` first: `ask` (levels `step` and `checkpoint`,
+or `--no-merge`) leaves the pull request for a person, as `--no-merge` always did; `proceed` and `today` go on to the checks below,
+which `unattended` never relaxes. Skip this section with `--no-merge`, and never merge a PR whose goal is outside this batch. A `--land` run
 merges its own PR through Sigma's gate whenever that gate allows; it ends "awaiting merge" exactly when the
 gate said no. So merge only where the gate's reason is one these checks cover, and treat every other reason
 as real.
@@ -162,9 +172,9 @@ next `ready`.
   `sdlc:in-progress` and no PR is open, release it (`python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/loop.py" release "$S" <N> "<why>"`)
   and relaunch once. A merged PR is never relaunched: it has landed. An open PR with a dead session:
   [refresh](#refresh-state).
-- **Never started**: 60 minutes after launch with no claim (`sdlc:in-progress`), no goal branch, no PR and no
-  ending, the session died before it took the goal (cloud sessions cannot always be checked). Treat it as
-  not taken and relaunch once; it counts toward the two launches.
+- **Never started**: past `orchestrate.launch_confirm_minutes` (default 5; 60 where the level is not `unattended`) after
+  launch with no claim (`sdlc:in-progress`), no goal branch, no PR and no ending, the session died before it took the
+  goal. Relaunch once ([6b](#each-wake)); it counts toward the two launches. A second miss is flagged, not relaunched.
 - **Questions from a session**: answer from the project's rules where they cover it; otherwise tell it to
   park with the question on its issue.
 

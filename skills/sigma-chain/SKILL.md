@@ -15,7 +15,7 @@ empty path. Claude keeps its provided value.
 Detailed selection triggers: [selection](references/selection.md). Full reference: [chain](../../docs/chain.md).
 
 Arguments: `<N | issue URL of this repository>`, `--longest`, `--forecast`, `--as <login>`, `--dry-run`, `--cap-usd N`, `--parallel N`,
-`--no-grow`, `--defaults`, `status`, `resume`, `stop`. `C` below is
+`--no-grow`, `--defaults`, `--autonomy step|checkpoint|unattended`, `status`, `resume`, `stop`. `C` below is
 `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/chain.py"`; `D` is the repository's `.sdlc` directory.
 
 1. **Identify.** With `--longest`, run `C plan D --longest` and offer its top three end goals. Otherwise
@@ -41,6 +41,8 @@ Arguments: `<N | issue URL of this repository>`, `--longest`, `--forecast`, `--a
 4. **Solve.** Call `C run D <N>` again until it reports done. Exit 3 is capped or stuck, with one reason:
    relay it, never work around it. `C stop D <N>` and `C resume D <N> [--cap N]` change only the local record.
 5. **Report.** Relay what `run` printed: claimed, added, closed, and why it stopped.
+
+**Control level** (`autonomy.skills.sigma-chain.level`; `--defaults` is `unattended` for decisions): ask `control_level.py gate` at points `decision` (step 2) and `launch` (step 3, `arm`), [control level](../sigma-loop/references/control-level.md). The cap, a paid step and an owner gate are asked at every level. None set: the steps above are unchanged.
 
 Not available yet: `status` (use `C sheet D <N>` and the last `run` line), `--parallel`, `--no-grow`, and
 `--cap-usd` as a flag (set `chain.max_usd` in config; see the reference). Say so; do not emulate them.

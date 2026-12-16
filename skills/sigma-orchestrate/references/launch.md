@@ -25,10 +25,13 @@ Typically it takes the cloud environment id, the repository URL as the source, `
 title above, tags `["orchestrate", "<batch>"]` and the model if it accepts one. Not available for
 `--where local`.
 
-**3. A command-line agent in the background**, where the person's host runs one (for example a headless run of
-the host's own CLI in a fresh worktree per goal, started with the launch prompt as its task). Use it only when
-the person has said this host may start such processes: a background process that spends quota is an opt-in,
-never a default. Never more than the seat limit at once.
+**3. A command-line agent in the background**: a headless run of the host's own CLI in a fresh worktree per goal,
+started with the launch prompt as its task. It spends quota, so it is used only at the `unattended` control level
+([control levels](../../../docs/control-levels.md)) and only while `orchestrate.background_cli.enabled` is not false
+(it is true by default: the owner's decision of 16 Dec 2026, so the one switch is the level). It reaches LOCAL worktree
+sessions only (`claude --environment` takes self-hosted `ccpool_` ids, nothing else), so it is a fallback, not the main
+path: the main path for an unattended batch is a cloud supervisor starting cloud children (launcher 2). Never more than
+the seat limit at once. How it is tried, and the guards: [fall-through](#fall-through-and-the-background-launcher).
 
 **4. The person.** With no launcher at all, print one block per goal that is ready (title, the launch prompt in
 a code fence, the environment facts) and stop the pass. The person starts each session wherever their host
@@ -39,8 +42,54 @@ same, only the start is manual. Nothing in the skill is load-bearing on a Claude
 Nothing to start sessions with and the person declines to start them: stop - "this host cannot start sessions".
 
 Record one row per launch in `$T/launches.jsonl`: goal, session id or name, launcher, model and why, time,
-and which launch of this goal it is (1st, 2nd). A goal with a launch row and no recorded ending is
+and which launch of this goal it is (1st, 2nd). A refusal and a skip are rows too ([below](#fall-through-and-the-background-launcher)). A goal with a launch row and no recorded ending is
 **running**, whatever its labels say ([run § refresh](run.md#refresh-state)).
+
+## Fall-through and the background launcher
+
+`python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py"` is the code path: `run_launch` tries the configured launchers once each,
+in order, then the person. Settings, from `.sdlc/config.json` (`.sdlc/config.local.json` may override):
+
+```json
+"orchestrate": {
+  "launchers": ["host-tool", "background-cli"],
+  "launch_confirm_minutes": 5,
+  "background_cli": {
+    "enabled": true, "command": ["claude", "--bg"], "prompt_flag": "-p",
+    "model": "sonnet", "effort": "medium", "permission_mode": "auto", "where": "local-worktree",
+    "max_parallel": null, "stop_at_weekly_usage_pct": 80, "usage_command": null, "usage_max_age_s": 3600
+  }
+}
+```
+
+Absent block = exactly these defaults. The rules, in order:
+
+1. **A refusal is not an error.** When a launcher refuses ("Start sessions only on the user's own words to you here" is the
+   desktop app's text for an unattended turn), append `{goal, launcher, "refused: <text>", at}` to `$T/launches.jsonl`
+   and go to the next launcher. A launcher is tried **once per goal per pass**: never retried in a loop, however it refused.
+2. **None works:** record `manual`, print the ready goals for the person (launcher 4: `ready_block`) and stop the pass.
+3. **The background launcher runs only at the `unattended` level.** Below it a refusal goes straight to launcher 4, as before
+   this existed. `enabled: false` removes it at every level.
+4. **One fresh session per goal**: `claude --bg -w goal-<N>-<batch> --model <m> --effort <e> --permission-mode <mode> -p
+   "<launch prompt>"`, prompt `/sigma-goal <N> --land` plus facts, argv never a shell string. Record a `launched` row with
+   launcher `background-cli`, the printed session id, model, effort and launch number. Progress is read from GitHub
+   (labels, pull requests, comments), never from the process.
+5. **Guards, in this order, each a refusal row and a fall-through** (none can be switched off):
+   - *where*: only `local-worktree` runs; `cloud` is refused, because no flag that targets a cloud environment from the CLI was verified;
+   - *seat limit*: running goals of any launcher below the seat limit (`--max-seats`, else `parallel.goals.max_concurrent`, else 3),
+     background sessions below `min(max_parallel, seat limit)`; `max_parallel` null means the seat limit and can never exceed it;
+   - *usage stop*: weekly usage below `stop_at_weekly_usage_pct` (null or invalid reads as 80). Read from env
+     `SIGMA_WEEKLY_USAGE_PCT`, `.sdlc/state/weekly-usage.json` (`{"pct": n, "at": epoch}`, fresh) or `usage_command`; **none readable
+     refuses**: no `claude` command that prints weekly usage was found;
+   - *memory guard*: `resource_lease.admit("session")` with the mode forced to `enforce`, whatever `resource.mode` says; a hold,
+     an error or an unsupported platform refuses.
+6. **First use on a project** prints one line saying the fallback is active and what it will spend (`first_use_line`).
+7. The project's rules still bind the sessions: they are ordinary `/sigma-goal --land` runs, so `CLAUDE.md`, "never edit
+   `.sdlc/config.json` from a goal session" and branch protection apply to them as to any goal.
+
+What is **not established** (kept behind the keys above): the exact output of `--bg -p`, how a headless session reports its end,
+whether `--permission-mode auto` lets `gh`, git and the goal's tests run with nobody to answer a prompt (`--permission-prompts none`
+would deny them), and cloud targeting. The first real batch measures them.
 
 ## The prompt
 
