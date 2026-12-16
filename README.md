@@ -22,6 +22,8 @@ dependencies.
 > Then restart the session and run `/sigma-doctor` to confirm the version. Mixed versions writing
 > `sdlc:*` labels on one board is the one setup to avoid. (`claude plugin marketplace update` only
 > refreshes the listing; it does not upgrade the plugin.)
+> If your install id is `sigma@sigma` (the pre-launch name), it no longer receives updates: follow
+> [Upgrading](docs/upgrading.md).
 
 ## Contents
 
@@ -30,6 +32,7 @@ dependencies.
 - [Quickstart](#quickstart)
 - [Using Sigma](#using-sigma)
 - [Configuration](#configuration)
+- [Optional features](#optional-features)
 - [Documentation](#documentation)
 - [Platform support](#platform-support)
 - [Measured results and known limits](#measured-results-and-known-limits)
@@ -124,6 +127,15 @@ with Cursor ([details](docs/platform-support.md#cursor)):
 git clone https://github.com/Agrim-Intelligence/sigma <installed-sigma>
 python3 <installed-sigma>/skills/sigma-init/scripts/init_flow.py . --cursor --demo
 ```
+
+### Antigravity
+
+```
+agy plugin install https://github.com/Agrim-Intelligence/sigma
+python3 <installed-sigma>/skills/sigma-init/scripts/init_flow.py . --antigravity --demo
+```
+
+`--antigravity` writes the standing rules to `AGENTS.md` ([details](docs/platform-support.md#antigravity)).
 
 ### Run `/sigma-init` first
 
@@ -276,6 +288,23 @@ Everyday commands:
 | `/sigma-doctor` | Check the setup and print the exact fix for anything wrong. |
 | `/sigma-audit` · `/sigma-align` | Audit the codebase's health, or check shipped work against your strategy. |
 
+Less frequent commands:
+
+| To… | Commands |
+|---|---|
+| shape what to build | `/sigma-vision`, `/sigma-brainstorm`, `/sigma-prd-intake`, `/sigma-dossier`, `/sigma-goal-design`, `/sigma-goal-review`, `/sigma-radar` |
+| run a single phase yourself | `/sigma-context`, `/sigma-research`, `/sigma-plan`, `/sigma-plan-review`, `/sigma-implement`, `/sigma-review`, `/sigma-verify`, `/sigma-retro`, `/sigma-debug` |
+| check a risky change | `/sigma-security-review`, `/sigma-contract-check`, `/sigma-migration-check`, `/sigma-release-check`, `/sigma-decide` |
+| watch what is happening | `/sigma-log`, `/sigma-time`, `/sigma-velocity`, `/sigma-dag`, `/sigma-slack` |
+| work as a team | `/sigma-define`, `/sigma-rebase`, `/sigma-ledger`, `/sigma-kg`, `/sigma-model` |
+
+### How much you approve
+
+One setting covers `/sigma-goal`, `/sigma-chain`, `/sigma-loop` and `/sigma-orchestrate`: `autonomy.level` in
+`.sdlc/config.json`, or `--autonomy` on a run, set to `step`, `checkpoint` or `unattended`. Unset, each skill behaves
+as the table above says, and no level relaxes your merge or review rules. It is on `main` and not yet in a numbered
+release (1.0.42 does not have it). Details: [control levels](docs/control-levels.md).
+
 ### Before you start `/sigma-loop`: independent review
 
 The loop asks a fresh, independent reviewer to review every PR it opens, and records the approval
@@ -312,56 +341,6 @@ To leave the loop running overnight with automatic restarts, see
 [Running the loop unattended](docs/running-unattended.md). How the loop picks goals, the budgets that
 stop it and what makes it park are in [Running the loop](docs/running-the-loop.md).
 
-## Decision Rulebook and Upkeep
-
-Two optional features ship off and open one gate at a time. With every gate closed, Sigma behaves exactly as it
-did before they existed.
-
-**Decision Rulebook.** When the loop parks a goal because it needs a decision, your answer through `/sigma-unpark`
-can be kept as a decision record in the repository. Enough agreeing answers of one kind in one area earn a higher
-autonomy level. At low levels the loop only records and recommends; at the top two levels, and only if you open the
-applier, it may answer a question nobody answered within a window, using a rule an owner approved, tell you on the
-issue, and take your `no` as a veto. A hard-stop net can also park dangerous actions, a drift judge can compare a
-question to your reference documents (shadow only), and past decisions can be imported. Public repositories keep
-free text out of records. A learning loop ranks which question and area pairs deserve a rule and pools agreement
-across machines. Full guide, including how to turn it on step by step and what it will never do:
-[docs/decision-rulebook.md](docs/decision-rulebook.md).
-
-**Upkeep.** Keeps long-lived unit branches (`feature/<name>`) rebased onto their base. On a 12-hour window, the first
-session start (or the watcher tick) starts one bounded background sweep of every unit that is behind; each rewrite
-keeps the old tip as a backup ref you can restore or prune; commits made directly on a unit branch are refused rather
-than overwritten. A changelog or append-only log conflict is unioned, and an optional agent conflict level is off by default;
-with no spend key set it runs with no spend limit. It needs three opt-ins (`upkeep.enabled`, `ledger.enabled`, and `SIGMA_UPKEEP_JOB=1` on one machine).
-Full guide: [docs/upkeep.md](docs/upkeep.md).
-
-## Dependencies, Chain, label drains and the resource guard
-
-Three features that change what the loop picks and when. Each is described in full on its own page.
-
-**Dependency map and Sigma Chain.** Write a dependency as a `**Blocked by:** #N` line in the issue body: the pick
-holds the goal while that issue is open. `depends on`, `blocked on`, `blocked until` and tight follow-up forms
-(`follow-up to #N`) count too; weak words such as `needs` or `after` are only advisory, and `deps.py report` and
-`deps.py mark` turn a dependency stated in prose or in a comment into the marker. The dependency map stores the
-whole graph in one local file (numbers only) and ships in `shadow` mode, where it is compared with each pick and
-decides nothing; `dag.py chain <N>` lists every open blocker behind a goal. `/sigma-chain <N>` plans that whole
-chain, asks every decision once and, only after you approve, arms the members and runs them under a cap. Full
-guide, including how to turn it on step by step and what it will never do:
-[docs/dependency-map-and-chain.md](docs/dependency-map-and-chain.md).
-
-**Label drains.** Put a label of your own on a set of goals, and `loop.py next --label <name>` works through
-exactly that set and stops; no goal outside the label is picked, and an open prerequisite of a member is pulled
-in or reported, never skipped silently. `label_drain.py plan` shows every member, the prerequisites and the
-questions before anything is written; `answer` and `arm --apply` ready the label. Full guide:
-[docs/label-drain.md](docs/label-drain.md).
-
-**Resource guard.** Sigma derives memory and CPU limits from the machine it runs on: a memory reserve
-(`resource.reserve_fraction`, 0.20 of total memory by default) and a share all leases together may use
-(`resource.max_share_fraction`, 0.60), both policy defaults. A goal pick, a model session and `loop.py verify`
-each take a lease first; with no room the answer is a hold with a retry time, never a paused process, and
-under sustained pressure only a verify run Sigma itself started is stopped (the goal is not failed).
-`resource.mode` or `SIGMA_RESOURCE_MODE` selects `enforce` (the default), `observe` or `off`. Full guide:
-[the resource guard](docs/parallelism.md#the-resource-guard-derived-limits-holds-shed).
-
 ## Configuration
 
 Settings live in `.sdlc/config.json`, which `/sigma-init` writes for you. The ones most people change:
@@ -381,11 +360,24 @@ Settings live in `.sdlc/config.json`, which `/sigma-init` writes for you. The on
 Every flag and its default: [configuration reference](docs/configuration.md). Run `/sigma-doctor` to
 see which features are live for your config.
 
+## Optional features
+
+| Feature | What it does | Default |
+|---|---|---|
+| [Dependency map](docs/dependency-map-and-chain.md) | Holds a goal while an issue named in its `**Blocked by:** #N` line is open. The stored map of the whole graph only compares and reports until you turn it on. | holds apply; map in `shadow` |
+| [Sigma Chain](docs/chain.md) | `/sigma-chain <N>` plans every open blocker behind a goal, asks all decisions once, and runs them after you approve. | on demand |
+| [Label drains](docs/label-drain.md) | `loop.py next --label <name>` works through only the goals you labelled, then stops. | on demand |
+| [Resource guard](docs/parallelism.md#the-resource-guard-derived-limits-holds-shed) | Sets memory and CPU limits from your machine and holds new work when there is no room (`resource.mode`: `enforce`, `observe`, `off`). | `enforce` |
+| [Decision Rulebook](docs/decision-rulebook.md) | Keeps your answers to parked goals as decision records; with more gates opened it can apply rules you approved. | off |
+| [Upkeep](docs/upkeep.md) | Keeps long-lived `feature/<name>` branches rebased, with backup refs. Needs three opt-ins; its optional agent conflict step has no spend limit unless you set one. | off |
+
 ## Documentation
 
 | Guide | Read it when you want to… |
 |---|---|
 | [Getting started](docs/getting-started.md) | start from a product vision, or upgrade a repo set up under the plugin's previous name |
+| [Upgrading](docs/upgrading.md) | move an installed copy to a newer version |
+| [Control levels](docs/control-levels.md) | choose how much a person approves |
 | [Running the loop](docs/running-the-loop.md) | understand the seven phases, budgets, parking and model selection |
 | [Running the loop unattended](docs/running-unattended.md) | leave it running overnight |
 | [Backlog: local files or GitHub issues](docs/backlog.md) | use GitHub issues and a Projects board, priorities, blockers |
