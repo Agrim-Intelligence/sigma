@@ -48,6 +48,12 @@ change through seven phases:
 
 **Goal → Research → Plan → Plan-Review → Implement → Review → Retrospective**
 
+Testing is built into the phases: Research designs a test for each acceptance criterion, and Implement
+writes it first. With `verify.enforce` on, a script checks that it failed before it passed. An
+independent test review is available at Review (`review.test_review`, off by default). Review also
+calls for security, migration or API contract checks when a change needs them. The phases end at a
+merged change: deploying and monitoring stay with your own pipeline.
+
 - **Plans are reviewed before any edit.** An adversarial review checks the plan against the real
   code, and against your product strategy if you have written one down.
 - **"Done" is checked, not just claimed.** With the setup `/sigma-init` writes, the autonomous loop
