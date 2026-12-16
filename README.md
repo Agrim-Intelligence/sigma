@@ -60,6 +60,14 @@ merged change: deploying and monitoring stay with your own pipeline.
   will not mark a goal done until the action log shows every phase ran and both reviews approved,
   and, once you confirm a test command, until it passes. Some rules are checked by code and some are
   instructions to the agent; [docs/enforcement.md](docs/enforcement.md) says which.
+- **Secrets are stopped at commit.** With pull requests on (the default, as for the next three), Sigma's
+  commit step refuses file names and added lines that look like secrets.
+- **The bar cannot be quietly lowered.** Committed acceptance criteria can be added to, not rewritten.
+  This is tamper-evident, not tamper-proof.
+- **Done means merged.** A goal with an open pull request is not done.
+- **Review holds the merge.** When Sigma merges, it waits for the independent review it started on the
+  latest commit, and stops on requested changes.
+- **Existing code is checked first.** Research records what can be reused, and the plan must cite it.
 - **It can run your backlog overnight.** Queue goals as local files or GitHub issues. The loop works
   through them (several at once, if you opt in), opens a PR per goal, moves cards across a GitHub Projects board,
   and parks anything that needs a human instead of guessing.
