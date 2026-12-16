@@ -140,7 +140,7 @@ def status(sdlc_dir, config, goal):
             if v is None:
                 ok, detail = False, "no verdict recorded"
                 fix = (_cmd("work.py", "record-plan-review <sdlc> <goal> --verdict SOUND|SOUND-WITH-REFINEMENTS|FIX-FIRST "
-                            "--plan-sha256 <brief sha> --agent-id <reviewer agentId>") if ph == "plan_review" else
+                            "--plan-sha256 <brief sha> --agent-id <reviewer agentId> (omit --verdict on a process/command route)") if ph == "plan_review" else
                        _cmd("work.py", "record-review <sdlc> <goal> --verdict APPROVE|SEND-BACK|BLOCK "
                             "--agent-id <reviewer agentId> [--review-output <file>]"))
             elif v.get("verdict") not in approving:
@@ -406,7 +406,8 @@ def record_verdict(sdlc_dir, config, goal, phase, verdict, agent_id="", plan_has
     if not actionlog.enabled(config):
         raise ValueError("action_log.enabled is not true: the verdict cannot be recorded in the action log")
     reviewer = _load("reviewer")
-    route = reviewer.resolve(sdlc_dir).get("mechanism") or "inline"
+    resolved = reviewer.resolve(sdlc_dir)
+    route = resolved.get("mechanism") or "inline"
     if verdict in (PLAN_REVIEW_APPROVING if phase == "plan_review" else REVIEW_APPROVING):
         # F02: a process/command route needs the runner's own receipt; a failed reviewer is no approval.
         refusal = reviewer.independent_run_refusal(sdlc_dir, goal, phase, plan_hash)
@@ -427,7 +428,11 @@ def record_verdict(sdlc_dir, config, goal, phase, verdict, agent_id="", plan_has
     row = actionlog.append(sdlc_dir, goal, "verdict", "loop", phase=phase, verdict=verdict, route=route,
                            waiver="accept-inline" if why else None, waiver_reason=why or None,
                            agent_id=agent_id or None, plan_hash=plan_hash or None,
-                           verified=verified or None, project_rules=project_rules or None)
+                           verified=verified or None, project_rules=project_rules or None,
+                           host=resolved.get("host"),
+                           command=reviewer.verdict_command(
+                               sdlc_dir, goal, phase, resolved,
+                               verdict in (PLAN_REVIEW_APPROVING if phase == "plan_review" else REVIEW_APPROVING)) or None)
     return row
 
 

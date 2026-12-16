@@ -434,7 +434,7 @@ ENFORCEMENT_GATES = (
                   "seals them; REFUSES with exit 3 for a precondition checked before any spawn (a non-pytest "
                   "or absent verify command, a plan-review that is missing or stale, a non-actionable "
                   "criterion) and exit 4 for a re-seal once implement has started, a host with no breaker "
-                  "route (a Claude Code host: no `claude` entry exists, #537 is not built), the attempts "
+                  "route (cursor, codex and claude have one; `claude -p` runs with no tools, #537), the attempts "
                   "cap (a third re-seal) or an unreadable attempts counter (all four also checked before "
                   "any spawn, nothing spent), and, at spawn time, an unattended first run without a "
                   "recorded spend approval, a runner failure and a test that passes on the base commit "
@@ -452,7 +452,7 @@ ENFORCEMENT_GATES = (
                   "so the cap can be exceeded by the number of concurrent runs; the empty working directory does not stop a host CLI "
                   "reading the worktree by absolute path, and the breaker keeps the caller's HOME, so its "
                   "credentials are reachable; the verify-command pytest check is a heuristic; the "
-                  "end-to-end run against a real host is UNMEASURED (only a fake CLI has run)"},
+                  "end-to-end gates against a real host are UNMEASURED (one real Claude Code seal on a toy repository has run)"},
     {"control": "Plan review before implementation", "function": "_plan_review_refusal",
      "kind": "python-gate", "hosts": "all",
      "enabled_by": ("work.enabled", "gates.plan_review.enabled"), "settings": (),
@@ -1261,6 +1261,9 @@ def _write_review_result(sdlc_dir, manifest, resolution_path, verdict, reason, w
               "pr": manifest.get("pr"), "head_sha": manifest.get("head_sha"),
               "resolution_sha256": hashlib.sha256(pathlib.Path(resolution_path).read_bytes()).hexdigest(),
               "verdict": verdict, "reason": reason}
+    resolved = json.loads(pathlib.Path(resolution_path).read_text(encoding="utf-8"))
+    result["route"] = {"mechanism": resolved.get("mechanism"), "host": resolved.get("host"),
+                       "command": _load("run_receipt").command_label(resolved)}
     if waiver:          # the owner's recorded accept-inline choice, same fields as the local verdict row
         result["waiver"], result["waiver_reason"] = "accept-inline", waiver
     target = pathlib.Path(sdlc_dir) / "state" / "review-results" / (manifest["generation_id"] + ".json")
@@ -1952,15 +1955,25 @@ def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", 
     The record is replaced atomically (`review_context._atomic_bytes`): a re-review overwrites it, a
     failed write leaves the prior record whole. `reason` goes to the journal mirror's `why` only."""
     target = plan_review_record_path(sdlc_dir, goal)
-    mapped = PLAN_REVIEW_VERDICTS.get(str(verdict or "").strip().upper())
-    if not mapped:
-        raise ValueError(f"unknown plan-review verdict {verdict!r}: one of "
-                         + ", ".join(PLAN_REVIEW_VERDICTS))
     sha = str(plan_sha256 or "").strip().lower()
     if not _SHA256_HEX.match(sha):
         raise ValueError(f"--plan-sha256 {plan_sha256!r} is not a sha256: pass the 64-hex `Plan sha256:` "
                          "line of the plan-review brief the reviewer was given (a brief with no such "
                          "line found no plan to review)")
+    reviewer = _load("reviewer")
+    route = reviewer.resolve(sdlc_dir)
+    if route.get("mechanism") in ("process", "command"):           # #537: read, never restated
+        parsed = reviewer.parsed_plan_verdict(sdlc_dir, goal, sha)
+        if verdict is not None:
+            raise ValueError(f"--verdict is refused on the `{route['mechanism']}` reviewer route: the verdict "
+                             f"is read from the reviewer's own run ({parsed} here). Drop the flag and re-run.")
+        verdict = parsed
+    elif verdict is None:
+        raise ValueError(_RECORD_PLAN_REVIEW_USAGE)
+    mapped = PLAN_REVIEW_VERDICTS.get(str(verdict or "").strip().upper())
+    if not mapped:
+        raise ValueError(f"unknown plan-review verdict {verdict!r}: one of "
+                         + ", ".join(PLAN_REVIEW_VERDICTS))
     rec = _record(sdlc_dir, goal) if enabled(config) else None
     kept = enabled(config) and bool(rec)
     main, branch = plan_copies(sdlc_dir, goal, rec, run or _run)
@@ -1993,12 +2006,14 @@ def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", 
         refusal = _load("reviewer").independent_run_refusal(sdlc_dir, goal, "plan_review", sha)
         if refusal:
             raise ValueError(refusal)
-    route = _load("reviewer").resolve(sdlc_dir)
     plan_rel = (_relative_posix(main, project_root(sdlc_dir)) if main
                 else _relative_posix(branch, rec["worktree"]))
+    command = reviewer.verdict_command(sdlc_dir, goal, "plan_review", route,
+                                       mapped in _PLAN_REVIEW_APPROVING)
     record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "goal": str(goal),
               "plan": plan_rel, "plan_hash": sha,
-              "reviewer_route": {key: route.get(key) for key in ("host", "mechanism", "verified")},
+              "reviewer_route": {**{key: route.get(key) for key in ("host", "mechanism", "verified")},
+                                 **({"command": command} if command else {})},
               "verdict": mapped}
     # D2 F03 (owner ruling 2026-10-14): plan-review judges correctness alone when the north-star is
     # `unreachable`, and that fact is RECORDED here, not only said in the reviewer's prose. Resolved
@@ -11250,8 +11265,9 @@ _SEAL_TESTS_USAGE = ("usage: work.py seal-tests <sdlc_dir> <goal>   (opt-in: gat
 _SEAL_RETIRE_USAGE = ("usage: work.py seal-retire <sdlc_dir> <goal> --reason \"<why>\"   (disarms the sealed-test gates "
                       "for one goal once its tests are folded into the owner file; exit 4 = refused; works with the "
                       "gate off; available to every agent, an audit trail not access control)")
-_RECORD_PLAN_REVIEW_USAGE = ("usage: work.py record-plan-review <sdlc_dir> <goal> --verdict "
-                             "SOUND|SOUND-WITH-REFINEMENTS|FIX-FIRST --plan-sha256 <hex> "
+_RECORD_PLAN_REVIEW_USAGE = ("usage: work.py record-plan-review <sdlc_dir> <goal> [--verdict "
+                             "SOUND|SOUND-WITH-REFINEMENTS|FIX-FIRST (subagent and inline routes only)] "
+                             "--plan-sha256 <hex> "
                              "[--agent-id <reviewer agentId>] [--reason \"<text>\"]")
 _RECORD_REVIEW_USAGE = ("usage: work.py record-review <sdlc_dir> <goal> --verdict "
                         "APPROVE|SEND-BACK|BLOCK [--agent-id <reviewer agentId>] [--reason \"<text>\"] "
@@ -11433,7 +11449,7 @@ def main(argv):
         # `_flag(...)` being empty: `_flag` returns "" for a present-but-empty value too, and that
         # value (a `sed` that found no `Plan sha256:` line) must reach `record_plan_review`, whose
         # refusal names the brief's line.
-        if len(argv) < 4 or "--verdict" not in argv or "--plan-sha256" not in argv:
+        if len(argv) < 4 or "--plan-sha256" not in argv:
             print(_RECORD_PLAN_REVIEW_USAGE, file=sys.stderr)
             return 2
         reason = _flag(argv, "--reason")
@@ -11443,7 +11459,8 @@ def main(argv):
             return 2
         try:
             config = state.load_config(argv[2])
-            result = record_plan_review(argv[2], config, argv[3], _flag(argv, "--verdict"),
+            result = record_plan_review(argv[2], config, argv[3],
+                                        _flag(argv, "--verdict") if "--verdict" in argv else None,
                                         _flag(argv, "--plan-sha256"), reason=reason,
                                         agent_id=_flag(argv, "--agent-id"))
         except (state.ConfigMissing, OSError, ValueError, RuntimeError) as exc:

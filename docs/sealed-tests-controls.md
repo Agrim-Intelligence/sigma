@@ -5,11 +5,12 @@ Slice 5 of #558 (goal #855). Companion to `docs/enforcement.md` (the two sealed 
 
 ## UNMEASURED (stated first, on purpose)
 
-- **PC-10 (extra agent runs and cost per goal) is UNMEASURED.** It needs a real breaker run. `work.py seal-tests`
-  refuses on this host (Claude Code has no `claude` breaker route, #537 is open, B-1), and a fake CLI does not measure cost.
-- **The end-to-end seal (breaker, then seal, then commit and PR gates, on a real host) is UNMEASURED** for the same reason.
-  Every control below runs against a hand-built seal record in a real git repository and worktree, not against a record a
-  breaker produced.
+- **PC-10 (extra agent runs and cost per goal) is UNMEASURED.** #537 added the `claude` breaker route. One real
+  `claude -p` run (2026-12-16, throwaway repo, three criteria) sealed 3 files, 11 tests red on base, in 8 s wall time;
+  tokens and cost were not read, so cost stays unmeasured. The breaker is given no tools (`--tools ""`); that it cannot read the worktree by path was not probed.
+- **The end-to-end seal on Codex and Cursor is UNMEASURED** (fake CLIs only). On Claude Code it ran once, as above, on a
+  toy repository, not on a real goal; the commit and PR gates were not run against that record. Every control below runs
+  against a hand-built seal record in a real git repository and worktree.
 - **Real per-goal suite growth and verify-time are UNMEASURED: zero sealed goals exist** (`git ls-files tests/acceptance | wc -l` is 0).
 
 ## Controls: each clause broken alone, the named test seen red

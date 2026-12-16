@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **Sealed tests can start on a Claude Code host, and plan-review verdicts are read, not restated (#537)**: `work.py seal-tests` now has a `claude` breaker route (`claude -p` with no tools, CLAUDE.md, user hooks, plugins or MCP servers); it spends your Claude quota. Code and plan reviews on Claude Code still go to a fresh subagent. **Changed:** on a `process` or `command` reviewer route (Codex, Cursor, `review.command`), `work.py record-plan-review` now refuses `--verdict` and records the word from the reviewer's own run (`approve` as SOUND, `block` as FIX-FIRST), so SOUND-WITH-REFINEMENTS is not available there. Verdict rows, the plan-review gate record and PR review results name the route, host and command (`review.command` as a digest). `/sigma-doctor` prints each route's share of plan and code verdicts over the last 20 goals.
+
 ## 1.0.43 — 2026-12-16 — one shared control level for the goal-running skills, an unattended orchestrator, and fixes
 
 `/sigma-goal`, `/sigma-chain`, `/sigma-loop` and `/sigma-orchestrate` now share one control level, `step`, `checkpoint` or `unattended`, set by `--autonomy`, `autonomy.skills.<skill>.level` or `autonomy.level`; with none set every skill behaves as before. At `unattended` only, `/sigma-orchestrate` gains a placement check, a mandatory self-wake, portable batch state, launch confirmation, a `deps.py`-based goal-list builder and a guarded background launcher. No real unattended batch has been run.

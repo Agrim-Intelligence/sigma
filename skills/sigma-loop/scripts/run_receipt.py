@@ -20,6 +20,7 @@ those hosts and the caller says so loudly; this module never pretends otherwise.
 
 Pure stdlib; imported by `reviewer.py`, `loop.py` and `work.py` through one module-level binding each.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -50,6 +51,17 @@ class _Unavailable:
 
 #: `try_lock` result meaning "the mechanism could not be used here" -- distinct from `None` ("held").
 UNAVAILABLE = _Unavailable()
+
+
+def command_label(route):
+    """What a verdict record names as the command: an argv with its install path reduced to the program name,
+    or a digest for `review.command` -- an operator string can hold a secret, so it is never copied into a log."""
+    command = route.get("command")
+    if not command:
+        return ""
+    if isinstance(command, str):
+        return "review.command sha256:%s" % hashlib.sha256(command.encode("utf-8")).hexdigest()[:12]
+    return " ".join([os.path.basename(str(command[0]))] + [str(a) for a in command[1:]])[:200]
 
 
 def pid_alive(pid):

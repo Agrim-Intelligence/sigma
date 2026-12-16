@@ -132,7 +132,7 @@ INTERNAL_FIELDS = {
     # transcript store); `phase_waived` only by `loop.py waive-phases` (research and retro only).
     "phase": ("phase", "state", "agent_id", "cost", "verified"),
     "verdict": ("phase", "verdict", "route", "agent_id", "plan_hash", "verified", "waiver", "waiver_reason",
-                "project_rules"),
+                "project_rules", "host", "command"),
     "phase_waived": ("phase", "reason"),
 }
 #: `gate.gate` restricted to these three for INTERNAL writes — the only gates this log records

@@ -1,7 +1,7 @@
 """#853 (slice 4A of #558): `work.py seal-tests`, the orchestration in `seal_tests.py`.
 
 Real route evidence: a FAKE `cursor-agent` on PATH (never a real model), the real `sealed_tests.seal` for the
-red-on-base proof, a real linked git worktree, and a Claude-Code-host test through the real CLI. A real-host
+red-on-base proof, a real linked git worktree, and Claude-Code-host tests through the real CLI with a FAKE `claude`. A real-host
 run is UNMEASURED. Every refusal clause has its own test; the break that turns it red is named in a comment
 and was run (the control table is in the PR evidence).
 
@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -313,25 +314,45 @@ class TestPreconditions:
 
 
 class TestRoute:
-    def test_a_claude_code_host_refuses_loudly_and_never_spawns(self, world):
-        # break: let `process` resolve for host claude (add a claude entry to the real table) -> this goes red
-        world.config["review"] = {"timeout_seconds": 30}
-        world.write_config()                          # the resolver reads the FILE, as in production
-        before = world.attempts.exists()
-        code, text = world.go(env={"CLAUDECODE": "1"})
-        assert code == 4 and "[no-route]" in text and "claude" in text and "#537" in text
-        assert "no recorded bypass exists yet (slice C)" in text and "--no-seal" not in text
-        assert world.ran() == [] and world.attempts.exists() == before
-        assert not (world.wt / DIR).exists()
+    """#537: a Claude Code host has a breaker route. The `claude` here is always the FAKE one."""
 
-    def test_the_cli_refuses_on_a_claude_code_host(self, world):
+    ENV_DROP = ("CODEX", "SIGMA_")
+
+    def cli(self, world, path):
         (world.sdlc / "config.json").write_text(json.dumps(dict(world.config, review={"timeout_seconds": 30})))
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX", "SIGMA_"))}
-        env.update(CLAUDECODE="1", SIGMA_RESOURCE_MODE="off", PYTHONDONTWRITEBYTECODE="1")
-        done = subprocess.run([sys.executable, str(S / "work.py"), "seal-tests", str(world.sdlc), "853"],
+        env = {k: v for k, v in os.environ.items() if not k.startswith(self.ENV_DROP)}
+        env.update(CLAUDECODE="1", SIGMA_RESOURCE_MODE="off", PYTHONDONTWRITEBYTECODE="1", PATH=path)
+        return subprocess.run([sys.executable, str(S / "work.py"), "seal-tests", str(world.sdlc), "853"],
                               capture_output=True, text=True, env=env, cwd=str(world.tmp))
-        assert done.returncode == 4 and "no breaker route" in done.stderr and done.stdout == ""
-        assert world.ran() == []
+
+    def test_the_cli_seals_on_a_claude_code_host(self, world):
+        # break: remove the claude entry from the real breaker table -> this goes red
+        fake.make_fake(world.tmp / "bin", name="claude")
+        done = self.cli(world, os.environ["PATH"])
+        assert "SEALED 853" in done.stdout, done.stdout + done.stderr
+        assert done.returncode == 0
+        argv = world.ran()[0]["argv"]
+        assert argv[argv.index("--tools") + 1] == "" and "--safe-mode" in argv
+        assert "--strict-mcp-config" in argv and argv[0] == "-p"
+        assert world.ran()[0]["listing"] == [] and "pkg_mod.f returns 2" in world.ran()[0]["stdin"]
+
+    def test_the_cli_refuses_when_claude_is_not_installed(self, world):
+        tools = world.tmp / "tools"
+        tools.mkdir()
+        (tools / "git").symlink_to(shutil.which("git"))
+        done = self.cli(world, str(tools))
+        assert done.returncode == 4 and "no breaker route" in done.stderr and "claude" in done.stderr
+        assert "not on PATH" in done.stderr and done.stdout == "" and world.ran() == []
+        assert not world.attempts.exists()
+
+    def test_a_host_with_no_entry_refuses_loudly_and_never_spawns(self, world):
+        # break: fall back to another host's entry when none matches -> this goes red
+        world.config["review"] = {"host": "inline", "timeout_seconds": 30}
+        world.write_config()
+        code, text = world.go()
+        assert code == 4 and "[no-route]" in text and "has no breaker route" in text
+        assert "no recorded bypass exists yet (slice C)" in text and "--no-seal" not in text
+        assert world.ran() == [] and not world.attempts.exists()
 
     def test_the_cli_gate_off_is_inert_exit_zero(self, world):
         world.config["gates"]["sealed_acceptance"]["enabled"] = False

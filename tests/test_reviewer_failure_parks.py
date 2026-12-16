@@ -93,8 +93,10 @@ def record_review(p, verdict="APPROVE", env=None):
     return work(p, "record-review", ".sdlc", GOAL, "--verdict", verdict, env=env)
 
 
-def record_plan(p, verdict="SOUND", sha=SHA, env=None):
-    return work(p, "record-plan-review", ".sdlc", GOAL, "--verdict", verdict, "--plan-sha256", sha, env=env)
+def record_plan(p, verdict=None, sha=SHA, env=None):
+    """No --verdict by default: #537 refuses it on the process/command routes these projects use."""
+    extra = ("--verdict", verdict) if verdict else ()
+    return work(p, "record-plan-review", ".sdlc", GOAL, *extra, "--plan-sha256", sha, env=env)
 
 
 def verdict_rows(p):
@@ -552,7 +554,7 @@ def test_a_failed_receipt_blocks_approval_even_when_the_route_later_resolves_inl
     assert r.returncode == 2 and "FAILED" in r.stderr, (r.stdout, r.stderr)
     (p / "brief.md").write_text(brief_text("plan-review"))
     assert run_reviewer(p, phase="plan_review", write_brief=False).returncode == 1
-    r = record_plan(p, env=bare)
+    r = record_plan(p, "SOUND", env=bare)
     assert r.returncode == 2 and "FAILED" in r.stderr, (r.stdout, r.stderr)
 
 
@@ -561,7 +563,7 @@ def test_a_configured_host_that_is_not_installed_refuses_approval(tmp_path):
     gone = {**os.environ, "PATH": "/usr/bin:/bin", "SIGMA_CODEX_BIN": str(tmp_path / "gone" / "codex")}
     r = record_review(p, env=gone)
     assert r.returncode == 2 and "configured" in r.stderr and "not installed" in r.stderr
-    r = record_plan(p, env=gone)
+    r = record_plan(p, "SOUND", env=gone)
     assert r.returncode == 2 and "not installed" in r.stderr
 
 
@@ -1052,7 +1054,7 @@ def test_every_sibling_refuses_the_same_laundering_attack_alike(tmp_path, monkey
         if sibling == "record-review":
             r = record_review(p, env=os.environ.copy()); return r.returncode, r.stderr
         if sibling == "record-plan-review":
-            r = record_plan(p, env=os.environ.copy()); return r.returncode, r.stderr
+            r = record_plan(p, "SOUND", env=os.environ.copy()); return r.returncode, r.stderr
         if sibling == "record-subagent-review":
             manifest, resolution = _generation(d, goal=goal, name="x%d" % attempt.n); attempt.n += 1
             r = work(p, "record-subagent-review", ".sdlc", goal, "--manifest", str(manifest), "--resolution",

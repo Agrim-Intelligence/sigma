@@ -5310,6 +5310,8 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
     if _amr is not None:
         out.append(_amr)
 
+    out.append(_verdict_route_row(base, cfg))  # #537
+
     _sdr = _sealed_drift_row(cfg, sdlc_dir)  # #850: absent when no live goal is sealed
     if _sdr is not None:
         out.append(_sdr)
@@ -6641,6 +6643,42 @@ def _dispatch_model_compliance_slice_state(base, cfg, now=None):
         all_good_extra="; this does not prove the host used that model (phase_report.py end "
                         "checks observed models when a transcript is available)",
         gap_key_fmt=lambda k: f"#{k[0]} (slice {k[1]})")
+
+
+_VERDICT_ROUTE_GOALS = 20
+
+
+def _verdict_route_row(base, cfg):
+    """#537: share of plan and code verdicts by route over the last 20 goals that have one. Information only.
+    Newest log files first (mtime), stopping once 20 such goals are found. Cost: one stat per log plus a full read of
+    every log passed on the way, so with few verdicts it reads them all, as the dispatch-compliance rows do."""
+    def row(text):
+        return _chk("verdict routes" + text, True, "")
+    try:
+        logmod = _load_log_script("log")
+        actionlog = _load_loop_script("actionlog")
+        if not actionlog.enabled(cfg):
+            return row(": not measured (action_log.enabled is not True)")
+        logs = sorted(logmod.log_dir(base).glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        counts = {"process": 0, "subagent relay": 0, "inline": 0}
+        goals = 0
+        for path in logs:
+            routes = [e.get("route") for e in logmod.read_goal(base, path.stem) if e.get("kind") == "verdict"]
+            if not routes:
+                continue
+            for route in routes:
+                counts["process" if route in ("process", "command")
+                       else "subagent relay" if route == "subagent" else "inline"] += 1
+            goals += 1
+            if goals == _VERDICT_ROUTE_GOALS:
+                break
+        total = sum(counts.values())
+        if not total:
+            return row(": no plan or code verdict recorded yet")
+        shares = ", ".join("%s %d%% (%d)" % (name, round(100 * n / total), n) for name, n in counts.items())
+        return row(" (last %d goals, %d plan/code verdicts): %s" % (goals, total, shares))
+    except Exception:                      # noqa: BLE001 - a broken reader is named, never an all-clear
+        return row(": COULD NOT CHECK; not an all-clear")
 
 
 #: Same window as `_DISPATCH_COMPLIANCE_WINDOW_SECONDS` (30 days) but its own named constant --

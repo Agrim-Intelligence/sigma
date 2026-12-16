@@ -1,8 +1,8 @@
-"""#853 (slice 4A of #558): the breaker's own host table and resolver, `reviewer.resolve_breaker`.
+"""#853 (slice 4A of #558) and #537: the breaker's own host table and resolver, `reviewer.resolve_breaker`.
 
-The review table `_HOST_COMMANDS` is untouched; the breaker has a SEPARATE table with no `claude` key, so a
-Claude Code host is refused until #537 adds one (the injected-table test shows that is data, not a rewrite).
-Each control below names the break that turns its test red."""
+The review table `_HOST_COMMANDS` is untouched; the breaker has a SEPARATE table.
+Each control below names the break that turns its test red.
+"""
 import importlib.util
 import json
 import pathlib
@@ -34,24 +34,32 @@ def fake_which(name):
     return "/fake/bin/" + name
 
 
-def test_real_table_has_no_claude_key_and_review_table_is_unchanged():
-    # break: add a "claude" entry to the real _BREAKER_COMMANDS -> this goes red
-    assert "claude" not in rv._BREAKER_COMMANDS
-    assert sorted(rv._HOST_COMMANDS) == ["codex", "cursor"]
+def test_real_table_has_a_toolless_claude_entry_and_review_table_is_unchanged():
+    # break: drop `--tools ""` from the claude entry -> this goes red
+    argv = rv._BREAKER_COMMANDS["claude"][0]
+    assert argv[:2] == ["claude", "-p"] and argv[argv.index("--tools") + 1] == ""
+    for flag in ("--safe-mode", "--strict-mcp-config", "--no-session-persistence"):
+        assert flag in argv
+    assert sorted(rv._HOST_COMMANDS) == ["codex", "cursor"]          # O05: reviews stay on a fresh subagent
     assert "--skip-git-repo-check" not in rv._HOST_COMMANDS["codex"][0]
 
 
-def test_claude_code_host_is_refused_with_a_named_reason(tmp_path):
+def test_claude_code_host_resolves_to_the_claude_breaker(tmp_path):
     got = rv.resolve_breaker(sdlc(tmp_path), env=dict(CLAUDE), which=fake_which)
-    assert got["host"] == "claude" and got["mechanism"] == "refused" and got["mechanism"] != "process"
+    assert got["host"] == "claude" and got["mechanism"] == "process" and got["verified"] is False
+    assert got["command"] == rv._BREAKER_COMMANDS["claude"][0]
+    assert rv.resolve(sdlc(tmp_path), env=dict(CLAUDE), which=fake_which)["mechanism"] == "subagent"
+
+
+def test_review_host_claude_without_a_marker_is_an_explicit_choice(tmp_path):
+    got = rv.resolve_breaker(sdlc(tmp_path, {"host": "claude"}), env={}, which=fake_which)
+    assert got["mechanism"] == "process" and got["host"] == "claude"
+
+
+def test_a_host_with_no_table_entry_is_refused_with_a_named_reason(tmp_path):
+    got = rv.resolve_breaker(sdlc(tmp_path), env=dict(CLAUDE), which=fake_which, table={})
+    assert got["mechanism"] == "refused" and "command" not in got
     assert "no breaker route" in got["reason"] and "claude" in got["reason"]
-    assert "command" not in got
-
-
-def test_an_injected_claude_entry_flips_the_same_code_to_process(tmp_path):
-    table = {"claude": (["claude", "-p"], False)}
-    got = rv.resolve_breaker(sdlc(tmp_path), env=dict(CLAUDE), which=fake_which, table=table)
-    assert got["mechanism"] == "process" and got["host"] == "claude" and got["command"] == ["claude", "-p"]
 
 
 def test_cursor_and_codex_resolve_to_process_with_a_fake_which(tmp_path):
