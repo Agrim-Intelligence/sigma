@@ -212,6 +212,23 @@ def test_a_measured_module_keeps_the_rate_the_counts_and_the_survivors(tmp_path)
     assert any("coverage" in a for argv in seen for a in argv), "the coverage scoping step did not run"
 
 
+def test_3x_survivor_names_from_run_are_used_without_a_second_mutmut_call(tmp_path):
+    """mutmut 3.x results live in run()'s scratch copy, so run() returns the names and the sample must
+    not call `results` or `show` against the user's checkout (where there is nothing to read)."""
+    seen = []
+
+    def sh(argv, root, timeout):
+        seen.append(argv)
+        return 0, ""
+
+    names = ["pk.m.x_f__mutmut_1", "pk.m.x_f__mutmut_2"]
+    result = {"verdict": "unverified", "kill_rate": 0.5, "killed": 2, "survived": 2,
+              "reason": "r", "ms": 5, "counts": {"killed": 2, "survived": 2}, "survivors": names}
+    e = MS.measure(_root(tmp_path), "s/mod.py", tmp_path / "v", 5, mutation=_mut(result), sh=sh)
+    assert [i["id"] for i in e["survivors"]["items"]] == names and e["survivors"]["total"] == 2
+    assert not any("results" in a or "show" in a for argv in seen for a in argv)
+
+
 def test_a_crash_in_the_runner_is_absent_crash_not_an_exception(tmp_path):
     def boom(argv, root, timeout):
         raise OSError("disk full")

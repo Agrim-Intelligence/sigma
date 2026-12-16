@@ -190,7 +190,7 @@ def measure(root, module, venv, timeout, mutation=None, sh=_sh):
                          "the scoped tests do not pass unmutated: " + tail)
         left = max(30, timeout - (time.monotonic() - started))
         r = mutation.run(root, [module], timeout=left, tool=str(Path(venv, "bin", "mutmut")),
-                         runner=shlex.join(pytest_argv))
+                         runner=shlex.join(pytest_argv), tests=files)
         if r["verdict"] == mutation.ABSENT:
             reason, code_ = r["reason"], r.get("code") or "crash"
             return entry(mutation.ABSENT, code_, reason, counts=r.get("counts", {}))
@@ -204,7 +204,13 @@ def measure(root, module, venv, timeout, mutation=None, sh=_sh):
                    round((c.get("killed", 0) + c.get("timeout", 0) + c.get("suspicious", 0))
                          / everything, 4)]
         surv = {"total": 0, "shown": 0, "items": []}
-        if r["survived"]:
+        if r["survived"] and r.get("survivors"):
+            # mutmut 3.x: `run()` already read the names inside its scratch copy (where its results
+            # live), and `mutmut show` there is gone with the copy -- so names, no diffs.
+            names = r["survivors"]
+            surv = {"total": len(names), "shown": min(len(names), SURVIVOR_CAP),
+                    "items": [{"id": n, "diff": ""} for n in names[:SURVIVOR_CAP]]}
+        elif r["survived"]:
             _, results = sh([str(Path(venv, "bin", "mutmut")), "results"], root, 120)
             surv = _survivors(root, venv, mutation.parse_survivor_ids(results), sh)
         return entry(r["verdict"], None, r["reason"], kill_rate=r["kill_rate"], killed=r["killed"],
