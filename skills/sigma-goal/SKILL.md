@@ -222,6 +222,5 @@ where an unreviewed plan actually ships, because nobody looks twice at a change 
 
 An unsized goal resolves to **medium**, so an unknown goal gets more rigour rather than less.
 
-Unlike `/sigma-loop`, you do NOT auto-proceed past checkpoints — the user approves each gate.
-(The `../sigma-loop/scripts/loop.py` path reaches the sibling skill's recorder — both ship in one
-plugin under `skills/`, so the relative path is stable.)
+Unlike `/sigma-loop`, you do NOT auto-proceed past checkpoints — the user approves each gate, unless `--autonomy` ([levels](../sigma-loop/references/control-level.md)).
+(`../sigma-loop/scripts/loop.py` is the sibling skill's recorder; both ship in one plugin, so the path is stable.)

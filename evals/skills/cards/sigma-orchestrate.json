@@ -6,6 +6,18 @@
   ],
   "scripts": [
     {
+      "path": "skills/sigma-orchestrate/scripts/batch_state.py",
+      "role": "gesture"
+    },
+    {
+      "path": "skills/sigma-orchestrate/scripts/goal_list.py",
+      "role": "gesture"
+    },
+    {
+      "path": "skills/sigma-orchestrate/scripts/launchers.py",
+      "role": "gesture"
+    },
+    {
       "path": "skills/sigma-orchestrate/scripts/waves.py",
       "role": "gesture"
     }

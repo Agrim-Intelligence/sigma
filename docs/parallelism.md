@@ -60,7 +60,8 @@ claude --worktree 0007-cache-s3
 ```
 
 The loop never runs it for you. It also never shells out to an unattended `claude -p`: that's uncapped
-spend, and it would put a second worker on one `.sdlc`, which every state file in the kit assumes never
+spend (the one exception is `/sigma-orchestrate` at the `unattended` [control level](control-levels.md), whose background launcher is
+bounded by the seat limit, a weekly-usage stop and the memory guard), and it would put a second worker on one `.sdlc`, which every state file in the kit assumes never
 happens. Leave `parallel` off, or ship no manifest, and every goal runs as one unit exactly as before.
 
 ## Goal-level parallelism (optional, off by default)

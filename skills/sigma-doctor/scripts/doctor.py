@@ -1670,6 +1670,32 @@ def _known_flakes_rows(cfg, today=None):
         return []
 
 
+def _control_level_rows(cfg, sdlc_dir):
+    """The shared control level (docs/control-levels.md): one row per goal-running skill saying the active level, where it
+    came from and what it allows, plus the orchestrator's launcher state and whether the host session-start tool is
+    known to refuse unattended starts (from `launches.jsonl`). Informational ok; a bad level value or launcher setting
+    is a fail with the fix. Never raises; no network."""
+    try:
+        cl = _load_loop_script("control_level")
+        merged = cl.load_config(sdlc_dir, ("autonomy", "orchestrate")) or cfg
+        rows = [_chk(line, True, "") for line in cl.report(merged) if not line.startswith("note:")]
+        for note in (n for ln in cl.report(merged) for n in [ln] if ln.startswith("note:")):
+            rows.append(_chk("autonomy " + note, False, "set `autonomy.level` to step, checkpoint or unattended, or remove it"))
+        spec = importlib.util.spec_from_file_location(
+            "launchers", _HERE.parent.parent / "sigma-orchestrate" / "scripts" / "launchers.py")
+        lm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lm)
+        level = cl.resolve(merged, "sigma-orchestrate").level
+        for line in lm.report(merged, sdlc_dir, level):
+            if line.startswith("note: "):
+                rows.append(_chk("orchestrate " + line[6:], False, "fix the key in `orchestrate` of .sdlc/config.json"))
+            else:
+                rows.append(_chk(line, True, ""))
+        return rows
+    except Exception:                        # noqa: BLE001
+        return []
+
+
 def _chain_row(cfg, sdlc_dir, now=None):
     """#1594 LIVENESS: `chain: #N <state> (<age of last progress>)` from the local chain records
     (`.sdlc/state/chains/`), no network. Informational ok, except a STALE running chain or a stuck one, which
@@ -5271,6 +5297,8 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
     _chr = _chain_row(cfg, sdlc_dir)  # #1594: absent when no chain record exists
     if _chr is not None:
         out.append(_chr)
+
+    out.extend(_control_level_rows(cfg, sdlc_dir))  # control levels: the active level and what it allows
 
     out.extend(_known_flakes_rows(cfg))  # #2160: absent when `verify.known_flakes` is not set
 

@@ -34,6 +34,10 @@
       "role": "gesture"
     },
     {
+      "path": "skills/sigma-loop/scripts/control_level.py",
+      "role": "gesture"
+    },
+    {
       "path": "skills/sigma-loop/scripts/followup_route.py",
       "role": "library"
     },

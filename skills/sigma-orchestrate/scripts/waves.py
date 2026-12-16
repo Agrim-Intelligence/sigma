@@ -361,13 +361,26 @@ def main(argv=None):
     pp = sub.add_parser("plan")
     pp.add_argument("goals")
     pp.add_argument("--md", action="store_true", help="print a table for people instead of JSON")
+    pp.add_argument("--facts", help="facts.json: refuse the plan when the goal file's blockers differ from deps.py's parse")
     rp = sub.add_parser("ready")
     rp.add_argument("goals")
     rp.add_argument("state")
     rp.add_argument("--seats", type=int, default=None, help="most goals running at once (default: no limit)")
+    rp.add_argument("--facts", help="facts.json: refuse when the goal file's blockers differ from deps.py's parse")
     a = ap.parse_args(argv)
     try:
         doc = _load(a.goals)
+        if a.facts:
+            import importlib.util
+            import os
+            spec = importlib.util.spec_from_file_location("goal_list", os.path.join(os.path.dirname(__file__), "goal_list.py"))
+            gl = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gl)
+            lines = gl.diff(doc, _load(a.facts))
+            if lines:
+                print("waves.py: the goal file's blockers differ from the parsed ones; no plan:\n  " + "\n  ".join(lines),
+                      file=sys.stderr)
+                return 1
         if a.cmd == "plan":
             p = plan(doc)
             print(_md(p, doc) if a.md else json.dumps(p, indent=2))

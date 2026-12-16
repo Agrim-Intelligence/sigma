@@ -1,7 +1,7 @@
 ---
 name: sigma-orchestrate
 description: Run a batch of goals as parallel `--land` sessions in dependency waves, merging and reporting. Use for 'run these goals in waves', a list or search of goals to drain in parallel, or /sigma-orchestrate.
-argument-hint: "[--max-seats N] [--name BATCH] [--where cloud|local] [--model auto|sonnet|opus] [--max-opus N] [--no-merge] [--dry-run] [--yes] <issue numbers | GitHub search | description>"
+argument-hint: "[--max-seats N] [--name BATCH] [--where cloud|local] [--model auto|sonnet|opus] [--max-opus N] [--no-merge] [--dry-run] [--yes] [--autonomy step|checkpoint|unattended] <issue numbers | GitHub search | description>"
 allowed-tools: Bash(python3 *), Bash(gh api *), Bash(git *), Read, Grep
 ---
 
@@ -34,8 +34,20 @@ one run; this skill starts and supervises one `--land` session per goal, across 
 | `--max-opus N` | most Opus sessions at once | no limit |
 | `--no-merge` | leave approved PRs for a person | merge them |
 | `--dry-run` | stop at the go-ahead screen; nothing written to GitHub or the repository | off |
-| `--yes` | skip the go-ahead question (unattended use) | ask |
+| `--yes` | skip the go-ahead question: the `unattended` control level for this run | ask |
+| `--autonomy L` | `step`, `checkpoint` or `unattended` for this run ([control level](../sigma-loop/references/control-level.md)); beats config | the project's level, else today's behaviour |
 | the rest | the goals: `#12 34 56`, a GitHub search (`is:open label:priority:P1 label:feature:x`), or a description ("everything blocking #N", "the open children of epic #N", "P1 goals in unit X") | required |
+
+## Control level and unattended mode
+
+The level is code, not your judgment: `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/control_level.py" gate "$S" sigma-orchestrate <launch|merge> [--yes] [--no-merge] [--dry-run] [--autonomy L] [--approved]`
+([control level](../sigma-loop/references/control-level.md), [page](../../docs/control-levels.md)). `launch` is the go-ahead of
+step 5 (`step`: ask before each goal launches; `checkpoint`: once per batch or wave, then `--approved`; `unattended`: none),
+`merge` is [run § merge](references/run.md#merge) (`ask` leaves the pull request for a person; `--no-merge` always does).
+`today` (no level set) is everything below as written. **The unattended machinery switches on only at `unattended`**
+(`--yes`, `--autonomy unattended`, or the config key): the placement check (step 5), the mandatory self-wake and launch
+confirmation ([run](references/run.md#each-wake)), the ops-branch state (step 6) and the background launcher
+([launch § fall-through](references/launch.md#fall-through-and-the-background-launcher)). Below it a person is present.
 
 `--where local` with no `--max-seats` uses the project's `parallel.goals.max_concurrent` (else 3): one
 machine's memory and disk are the limit there, not GitHub. Say so on the go-ahead screen.
@@ -181,7 +193,9 @@ fields as JSON; check the claims yourself for each goal before you launch it.
 
 ## 4. Waves (read only)
 
-`python3 "${CLAUDE_SKILL_DIR}/scripts/waves.py" plan goals.json` (and `--md` for the table). A wave is a set of goals that can run at
+Build `goals.json` with `python3 "${CLAUDE_SKILL_DIR}/scripts/goal_list.py" build facts.json` (blockers come from `deps.py`'s own
+parser, never a hand-written one), then `python3 "${CLAUDE_SKILL_DIR}/scripts/waves.py" plan goals.json --facts facts.json` (and `--md` for the table):
+it refuses, naming each goal, when the goal file's blockers differ from the parsed ones. Always pass `--facts`. A wave is a set of goals that can run at
 the same time: their batch blockers sit in earlier waves and no two share a claim. Held goals — outside
 blocker, cycle, a reason you set — are listed with the reason, and so is every goal waiting on one.
 `cross_base` lists dependencies between goals on different bases: the dependent cannot start until the
@@ -203,7 +217,12 @@ Show the person, briefly:
   "no data for these goals";
 - the follow-up rule in one line — "follow-up work stays in its goal as a slice (`work.py add-slice`); it is
   filed separately only for another feature or past the slice cap" — and the project's `followups.mode`;
-- the readiness warnings from step 1.
+- the readiness warnings from step 1;
+- at `unattended`: `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S" --supervisor <local-desktop|cloud|cli|unknown> --tools <the wake and start tools this host has> --level unattended`
+  prints supervisor placement, the wake-up tool, which launchers are enabled and whether the host session-start tool has
+  refused unattended starts. A local desktop supervisor gets the warning and the cloud-supervisor recommendation; no wake-up
+  tool or no way to start sessions unattended is said plainly ("unattended mode is not possible here") and the batch runs
+  at `checkpoint` instead. With the background launcher enabled, print `launchers.first_use_line` once per project.
 
 `--dry-run`: stop here. Otherwise ask once and wait for a clear yes, unless `--yes`. A no ends the run with
 nothing written.
@@ -217,7 +236,10 @@ nothing written.
    `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/deps.py" mark "$S" <N> <ref> "<reason>"`. This is what keeps other loops on the
    same account from taking an already-labelled goal before its blocker lands. `mark` refuses a goal with no
    Sigma label and a reference that is not open; skip those (the batch's own ordering still holds them).
-3. Move `goals.json` into `$T`; write `$T/state.json` (`{}`) and `$T/tracker.md`.
+3. Move `goals.json` into `$T`; write `$T/state.json` (`{}`) and `$T/tracker.md`. At `unattended`, push them:
+   `python3 "${CLAUDE_SKILL_DIR}/scripts/batch_state.py" publish . <batch> "$T"` (ops branch `sigma-batch-state`, never forced);
+   a supervisor that starts without `$T` runs `batch_state.py fetch`, or, with no branch, rebuilds from the
+   `orchestrate:<batch>` labels (`batch_state.py rebuild`) and re-derives blockers with the goal-list builder.
 4. Go to step 7. Promotion happens per goal, right before its launch, so other loops on the same account
    cannot take an unlabelled goal early.
 
@@ -226,8 +248,10 @@ nothing written.
 Follow [run](references/run.md) every wake until step 9's stop condition. In short: refresh each goal's
 state from GitHub; merge what is approved ([run § merge](references/run.md#merge)); release the blocked dependents of every merged goal (`release_dependents.py`, [run § unblocking](references/run.md#unblocking); a parked dependent still goes through `/sigma-unpark`);
 then `python3 "${CLAUDE_SKILL_DIR}/scripts/waves.py" ready "$T/goals.json" "$T/state.json"
-[--seats N]` and launch what it lists ([launch](references/launch.md)); write the tracker; schedule the
-next check-in.
+[--seats N] --facts facts.json` and launch what it lists ([launch](references/launch.md)); write the tracker; at
+`unattended` publish the state again and **re-arm the next check with the host's own tool** (never a child's note), recording
+`next_wake` in `state.json`, then run `launchers.py wake-check "$T/state.json"`: exit 1 means no check is armed and the
+cycle is not over.
 
 ## 8. Follow-ups stay in their goal
 

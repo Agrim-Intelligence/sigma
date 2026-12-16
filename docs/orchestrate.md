@@ -17,6 +17,10 @@ is arithmetic from the code, not a measurement, and it has not been run end to e
                    [--max-opus N] [--no-merge] [--dry-run] [--yes] <issue numbers | GitHub search | description>
 ```
 
+`--autonomy step|checkpoint|unattended` picks the shared [control level](control-levels.md) for the run (`--yes` is `unattended`, `--no-merge` leaves
+merges with a person at any level). The unattended machinery below (cloud supervisor placement, mandatory self-wake, portable state, launch
+confirmation, launcher fall-through) switches on only at `unattended`.
+
 `--dry-run` stops at the go-ahead screen and writes nothing to GitHub or the repository. The skill is
 [`skills/sigma-orchestrate/SKILL.md`](../skills/sigma-orchestrate/SKILL.md); the pieces it reads on demand are its
 `references/launch.md` (launchers, the launch prompt, pace, model), `references/run.md` (each check-in, merging,
@@ -102,6 +106,16 @@ PR's current head; an unnamed marker keeps comparing times, as before. Sigma's o
 reviewed, and the gate in `work.py` applies the same rule and fails closed on a wrong, malformed or ambiguous id or an
 unreadable head ([the rule](worktrees-and-merging.md)). Tests: `tests/test_approve_names_head.py`.
 
+## Unattended batches
+
+At the `unattended` level the orchestrator also: warns at the go-ahead when the supervisor is a local desktop session (which can start sessions
+only from a typed turn) and recommends a cloud supervisor; re-arms its own next check every cycle (`launchers.py wake-check`); keeps
+`goals.json`, `state.json`, `launches.jsonl` and decisions on the `sigma-batch-state` ops branch (`batch_state.py`); counts a launch as running
+only when GitHub shows it (`launchers.py confirm`, relaunch once, then flag); builds the goal list with `deps.py` and refuses a plan whose blockers
+differ (`goal_list.py`, `waves.py plan --facts`); and falls through from a refused host start to the background command-line agent. The levels
+and the flag mapping are on [one page](control-levels.md); the launcher settings and guards are in
+[launch.md](../skills/sigma-orchestrate/references/launch.md#fall-through-and-the-background-launcher).
+
 ## Hosts
 
 Nothing is load-bearing on one host or on a host-only trigger. A launcher is any way to start a fresh session with the launch
@@ -111,6 +125,10 @@ reads GitHub and continues). Check-ins use whatever wake tool the host has; with
 says so. Every GitHub read and write is REST (`gh api`), which works in cloud sessions.
 
 ## What is not here yet
+
+- The unattended machinery (control levels, fall-through, the background launcher and its guards, launch confirmation, the ops branch, the
+  goal-list builder) is tested offline with a fake host. No real unattended batch has been run; the `claude --bg -p` end-to-end, headless
+  permission behaviour, cloud targeting and any weekly-usage source are not established ([control levels § Not measured](control-levels.md#not-measured)).
 
 - The validation of 13 Nov ran steps 1 to 5 for real, read-only, which found the defects fixed under #2157; the
   re-run is in that issue's pull request. Launch, merge checks, the wake loop, the follow-up filing path,

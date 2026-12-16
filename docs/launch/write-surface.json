@@ -3281,6 +3281,38 @@
       "risk": "high"
     },
     {
+      "path": "skills/sigma-orchestrate/scripts/batch_state.py",
+      "function": "fetch",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "explicit `batch_state.py fetch` command, run by the orchestrator at the unattended control level; writes only the batch's own files into the caller's tracker directory; no network write",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-orchestrate/scripts/batch_state.py",
+      "function": "publish",
+      "rule": "git-push",
+      "count": 1,
+      "gate": "explicit `batch_state.py publish` command, run by the orchestrator at the unattended control level; pushes only to the ops branch `sigma-batch-state`, never forced, at most 3 tries; builds the commit with a temporary index so the root checkout is untouched",
+      "risk": "high"
+    },
+    {
+      "path": "skills/sigma-orchestrate/scripts/launchers.py",
+      "function": "announce_once",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "writes one marker file under the git-ignored `.sdlc/state` once per project, to print the background-launcher first-use line once; no network",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-orchestrate/scripts/launchers.py",
+      "function": "append_row",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "appends one JSON row to the batch's `launches.jsonl` under the git-ignored `.sdlc/state/orchestrate` per launch attempt, refusal or skip; a single O_APPEND write",
+      "risk": "medium"
+    },
+    {
       "path": "skills/sigma-prd-intake/scripts/intake.py",
       "function": "_write_json",
       "rule": "fs-remove",

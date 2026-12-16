@@ -242,6 +242,8 @@ successor brief verbatim — `references/stopping.md`. If anything parked or fai
 `.sdlc/state/review-queue.md` in local mode, or the issues labelled `sdlc:parked` in github mode.
 Closing a knowledge-graph gap when the backlog is empty but budget remains, and `supervise_daemon.py`: `references/stopping.md`.
 
+`--autonomy` level: [control level](references/control-level.md). None set: unchanged.
+
 **Wake-and-work setup (optional).** One-time operator setup for `ledger.autowatch`: [`AUTOWATCH.md`](AUTOWATCH.md).
 
 **Inbound Slack commands (optional).** One-time setup for `slack_commands`:
