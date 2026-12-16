@@ -1961,6 +1961,14 @@
       "risk": "medium"
     },
     {
+      "path": "skills/sigma-loop/scripts/mutation.py",
+      "function": "_run_mutmut3",
+      "rule": "fs-rmtree",
+      "count": 1,
+      "gate": "opt-in (verify.mutation.enabled); removes only the temporary scratch copy it created with `tempfile.mkdtemp()`",
+      "risk": "high"
+    },
+    {
       "path": "skills/sigma-loop/scripts/phase_report.py",
       "function": "write_marker",
       "rule": "fs-write",

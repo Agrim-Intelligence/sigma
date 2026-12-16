@@ -1,0 +1,4 @@
+    pkg.mod.x_is_valid_age__mutmut_1: survived
+    pkg.mod.x_is_valid_age__mutmut_2: survived
+    pkg.mod.x_is_valid_age__mutmut_3: survived
+    pkg.mod.x_is_valid_age__mutmut_4: survived

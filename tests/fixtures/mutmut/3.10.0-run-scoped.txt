@@ -1,0 +1,16 @@
+⠋ Generating mutants
+    done in 35ms (2 files mutated, 0 ignored, 0 unmodified)
+⠙ Running stats     
+    done
+
+    done
+⠹ Running forced fail test
+    done
+Running mutation testing
+⠸ 1/5  🎉 1 🫥 0  ⏰ 0  🤔 0  🙁 0  🔇 0  🧙 0
+25.54 mutations/second
+
+Mutant results
+--------------
+🎉 pkg.mod.x_add__mutmut_1
+

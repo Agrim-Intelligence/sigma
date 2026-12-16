@@ -31,17 +31,28 @@ change, and the rational response is to lower the threshold or switch the gate o
 recorded as a witness (#1934) carrying its reason, so it becomes provenance -- who waived what, and
 why -- rather than a line in a config file nobody reads.
 
+TWO MUTMUT MAJORS, ONE INTERFACE (#2471). mutmut 2.x is driven by flags (`--paths-to-mutate`,
+`--use-coverage`, `--runner`); a plain `pip install mutmut` now gets 3.x, which has none of them: it
+takes mutant-NAME patterns as positional arguments and reads a `[mutmut]` section from setup.cfg. Both
+sit behind `run()`, chosen by the major version of the tool. 3.x runs in a SCRATCH COPY of the repo
+with a generated config, so the user's own config is never touched. Its scope is a FUNCTION, not a
+line: 3.x has no line-level scoping, so a changed line selects the whole function that owns it, and a
+change outside any function (a module constant) selects nothing and resolves to `absent`. An
+unrecognised or unreadable version is `absent` and the tool is never executed.
+
 EVERY KILLED MUTANT IS A WITNESS. Killing a mutant IS an existing test failing for the right reason,
 which is exactly the evidence a behaviour-preserving refactor can never produce through red-first
 TDD. That is the shared vocabulary #1934 and this module were designed against together; see
 the archived 2026-09-01 test-trust shared-vocabulary spec (#1934/#1935).
 """
+import ast
 import json
 import os
 import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 
 #: #1933/#1934's vocabulary, reused. `absent` IS this issue's "not measured".
@@ -100,11 +111,15 @@ _LABELS = {
     "suspicious": r"(?:\N{THINKING FACE}|SUSPICIOUS)",
     "survived": r"(?:\N{SLIGHTLY FROWNING FACE}|SURVIVED)",
     "skipped": r"(?:\N{SPEAKER WITH CANCELLATION STROKE}|SKIPPED)",
+    # mutmut 3.x only. Counted, never in the rate: a mutant no test reaches, or one a type checker
+    # caught, says nothing about whether the new tests check anything.
+    "no_tests": r"\N{DOTTED LINE FACE}",
+    "type_check": r"\N{MAGE}",
 }
 
 
 def _parse_counts(output):
-    """{killed, timeout, suspicious, survived, skipped} from the LAST tally mutmut printed.
+    """{killed, timeout, suspicious, survived, skipped, no_tests, type_check} from the LAST tally mutmut printed.
 
     A tally missing killed OR survived is not a tally: {} (which `run` turns into `absent`), never a
     rate computed from half of it. The legacy lowercase `N killed, M survived` wording is accepted ONLY
@@ -149,9 +164,182 @@ def parse_survivor_ids(results_text):
     return ids
 
 
+def parse_survivor_names(results_text):
+    """Mutant names marked `survived` in mutmut 3.x's `mutmut results` (`name: survived` lines).
+    `not checked`, `killed` and every other status are not survivors."""
+    return re.findall(r"^\s*(\S+): survived\s*$", results_text or "", flags=re.M)
+
+
+#: mutmut 3.x joins class and method names with this character in a mutant name.
+_SEP = "\u01c1"
+
+
+def _mutmut3_module(path):
+    """`src/pk/m.py` -> `pk.m`; `pk/__init__.py` -> `pk`. Measured on 3.10.0: a leading `src/` is
+    stripped from mutant names, a package directory is not."""
+    parts = path.replace("\\", "/").split("/")
+    if parts and parts[0] == "src":
+        parts = parts[1:]
+    if parts:
+        parts[-1] = re.sub(r"\.py$", "", parts[-1])
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+    return ".".join(parts)
+
+
+def mutant_patterns(path, source, lines):
+    """mutmut 3.x name patterns for the functions of `source` that own a changed line.
+
+    `lines` None means no line information: the whole module. A changed line outside every function
+    selects nothing, deliberately, rather than widening to the file: widening turns a one-line diff
+    into a whole-module run, which is the two-hour gate that gets switched off. Nested functions
+    belong to the enclosing top-level function or method, which is the unit mutmut 3 mutates."""
+    mod = _mutmut3_module(path)
+    if lines is None:
+        return [mod + ".*"] if mod else []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []                                   # unreadable source: nothing measured
+    found = []
+
+    def visit(body, classes):
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                visit(node.body, classes + [node.name])
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = min([node.lineno] + [d.lineno for d in node.decorator_list])
+                if any(first <= n <= node.end_lineno for n in lines):
+                    name = ("x" + _SEP + _SEP.join(classes + [node.name])) if classes \
+                        else "x_" + node.name
+                    found.append("%s.%s__mutmut_*" % (mod, name) if mod else name + "__mutmut_*")
+
+    visit(tree.body, [])
+    return sorted(set(found))
+
+
+def detect_version(exe, run_cmd=None):
+    """(major, "x.y.z") of the mutmut at `exe`, or None when it cannot be read.
+
+    NOT `<exe> --version`, which the issue proposed: measured 2026-12-15, mutmut 2.5.1 has no such
+    option and 3.x crashes on it outside a configured project. The interpreter that runs the tool is
+    asked for its package metadata first; the tool's own version output is the fallback. All probes
+    run in an empty scratch directory so nothing is written into the user's checkout."""
+    run_cmd = run_cmd or _default_run
+    probes = []
+    try:
+        with open(shutil.which(exe) or exe, "rb") as fh:
+            first = fh.readline(512).decode("utf-8", "replace").strip()
+    except OSError:
+        first = ""
+    if first.startswith("#!"):
+        interp = first[2:].split()
+        if interp and not interp[0].endswith("/env"):
+            probes.append(([interp[0], "-c", "import importlib.metadata as m;print(m.version('mutmut'))"],
+                           r"^\s*(\d+)\.(\d+)(?:\.(\d+))?"))
+    probes.append(([exe, "version"], r"version\s+(\d+)\.(\d+)(?:\.(\d+))?"))
+    probes.append(([exe, "--version"], r"version\s+(\d+)\.(\d+)(?:\.(\d+))?"))
+    with tempfile.TemporaryDirectory(prefix="sigma-mutver-") as cwd:
+        for argv, pattern in probes:
+            try:
+                _, text = run_cmd(cwd, argv, 30)
+            except Exception:                   # noqa: BLE001 - a probe that fails is just not an answer
+                continue
+            m = re.search(pattern, text or "", flags=re.M)
+            if m:
+                return int(m.group(1)), ".".join(g for g in m.groups() if g is not None)
+    return None
+
+
+_SCRATCH_SKIP = shutil.ignore_patterns(".git", "mutants", "__pycache__", "node_modules", ".venv",
+                                       "venv", ".mypy_cache", ".pytest_cache", ".sdlc")
+
+
+def _strip_toml_table(text, table):
+    """`text` without the `[table]` header and its keys, up to the next header (copy only)."""
+    out, skipping = [], False
+    for line in text.splitlines(keepends=True):
+        if re.match(r"^\s*\[", line):
+            skipping = line.strip() == "[%s]" % table or line.strip().startswith("[%s." % table)
+        if not skipping:
+            out.append(line)
+    return "".join(out)
+
+
+def _write_mutmut3_config(scratch, sources, tests):
+    """Generated `[mutmut]` config, in the SCRATCH copy only. pyproject.toml's `[tool.mutmut]` wins
+    over setup.cfg in mutmut 3, so it is removed from the copy; the user's files are never written."""
+    import configparser
+    pp = os.path.join(scratch, "pyproject.toml")
+    if os.path.exists(pp):
+        with open(pp, encoding="utf-8") as fh:
+            text = fh.read()
+        with open(pp, "w", encoding="utf-8") as fh:
+            fh.write(_strip_toml_table(text, "tool.mutmut"))
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.optionxform = str
+    path = os.path.join(scratch, "setup.cfg")
+    if os.path.exists(path):
+        cfg.read(path, encoding="utf-8")
+    cfg["mutmut"] = {"source_paths": "\n" + "\n".join(sources)}
+    if tests:
+        cfg["mutmut"]["pytest_add_cli_args_test_selection"] = "\n" + "\n".join(tests)
+    with open(path, "w", encoding="utf-8") as fh:
+        cfg.write(fh)
+
+
+def _nothing_measured(out, code, text, counts):
+    """`absent` for a run with no killed and no survived mutant. When mutants existed but no test
+    reaches any of them (3.x `no tests`), say so: that is a missing test, not a broken tool."""
+    if counts.get("no_tests", 0) > 0:
+        return out(ABSENT, "%d mutant(s) exist but no test covers them -- not measured; the changed "
+                            "code has no covering test" % counts["no_tests"], counts=counts,
+                   code="no-covering-tests")
+    tail = " | ".join(l.strip() for l in text.strip().splitlines()[-2:])[:200]
+    return out(ABSENT, "%s produced no mutants (exit %s: %s) -- not measured"
+                        % (_TOOL, code, tail), counts=counts, code="no-mutants")
+
+
+def _run_mutmut3(root, targets, lines, tests, exe, timeout, run_cmd, out):
+    """3.x: scratch copy + generated config + function-name patterns. -> the `run` result dict."""
+    sources = sorted(targets)
+    patterns = []
+    for path in sources:
+        try:
+            with open(os.path.join(root, path), encoding="utf-8") as fh:
+                src = fh.read()
+        except OSError:
+            continue
+        patterns += mutant_patterns(path, src, None if lines is None else lines.get(path, set()))
+    if not patterns:
+        return out(ABSENT, "the changed lines are not inside any function, and mutmut 3 mutates "
+                            "functions only -- not measured", code="no-targets")
+    workers = max(1, (os.cpu_count() or 2) // 2)    # derived from the machine, never a constant
+    scratch = tempfile.mkdtemp(prefix="sigma-mutmut3-")
+    try:
+        work = os.path.join(scratch, "repo")
+        shutil.copytree(root, work, ignore=_SCRATCH_SKIP, symlinks=True)
+        _write_mutmut3_config(work, sources, tests)
+        code, text = run_cmd(work, [exe, "run", *patterns, "--max-children", str(workers)], timeout)
+        counts = _parse_counts(text)
+        killed, survived = counts.get("killed", 0), counts.get("survived", 0)
+        if killed + survived == 0:
+            return _nothing_measured(out, code, text, counts)
+        names = []
+        if survived:
+            _, results = run_cmd(work, [exe, "results"], 120)
+            names = parse_survivor_names(results)
+        return ("measured", counts, killed, survived, names)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def run(root, targets, min_kill_rate=DEFAULT_MIN_KILL_RATE, timeout=DEFAULT_TIMEOUT,
-        run_cmd=None, which=None, tool=None, runner=None, use_coverage=True):
-    """-> {"verdict", "kill_rate", "killed", "survived", "reason", "ms", "counts", "code"}.
+        run_cmd=None, which=None, tool=None, runner=None, use_coverage=True,
+        version=None, lines=None, tests=None):
+    """-> {"verdict", "kill_rate", "killed", "survived", "reason", "ms", "counts", "code",
+    "survivors"}. `survivors` is the list of surviving mutant NAMES on 3.x and [] on 2.x (2.x ids are
+    read with `parse_survivor_ids` from a separate `mutmut results`).
 
     `code` names why nothing was measured (no-targets, tool-missing, timeout, crash, no-mutants) and
     is None when a rate was; callers branch on it, never on the wording of `reason`.
@@ -169,15 +357,19 @@ def run(root, targets, min_kill_rate=DEFAULT_MIN_KILL_RATE, timeout=DEFAULT_TIME
     reported in `counts` and are NOT in the denominator, so a module with many of them is read with
     `counts` beside the rate.
 
-    `tool` is the mutmut executable (a throwaway virtualenv's, never one on the verify path),
-    `runner` the shell command mutmut runs per mutant (scoped test files, never the full suite).
+    `tool` is the mutmut executable (a throwaway virtualenv's, never one on the verify path).
+    `version` is the tool's version string when the caller already knows it; otherwise it is detected
+    (`detect_version`) and a tool whose version cannot be read, or whose major is neither 2 nor 3, is
+    `absent` and is never executed. 2.x takes `runner`, the shell command run per mutant, and
+    `use_coverage`. 3.x takes `lines` ({path: changed line numbers}, see `changed_lines`; None means
+    whole files) and `tests` (test paths for its generated config) and ignores `runner`.
     """
     started = time.perf_counter()
 
-    def out(verdict, reason, killed=0, survived=0, rate=None, counts=None, code=None):
+    def out(verdict, reason, killed=0, survived=0, rate=None, counts=None, code=None, survivors=None):
         return {"verdict": verdict, "kill_rate": rate, "killed": killed, "survived": survived,
                 "reason": reason, "ms": int((time.perf_counter() - started) * 1000),
-                "counts": counts or {}, "code": code}
+                "counts": counts or {}, "code": code, "survivors": survivors or []}
 
     if not targets:
         return out(ABSENT, "no changed lines to mutate", code="no-targets")
@@ -185,32 +377,56 @@ def run(root, targets, min_kill_rate=DEFAULT_MIN_KILL_RATE, timeout=DEFAULT_TIME
     if not tool_available(which, exe):
         return out(ABSENT, "%s is not installed -- `pip install %s` to enable this gate"
                             % (_TOOL, _TOOL), code="tool-missing")
-    argv = [exe, "run", "--paths-to-mutate", ",".join(sorted(targets)), "--simple-output"]
-    if use_coverage:
-        argv.append("--use-coverage")
-    if runner:
-        argv += ["--runner", runner]
+    run_cmd = run_cmd or _default_run
     try:
-        proc = (run_cmd or _default_run)(root, argv, timeout)
+        detected = (None if version else detect_version(exe, run_cmd))
+    except Exception as exc:                # noqa: BLE001 - an unreadable tool is `absent`, never a pass
+        return out(ABSENT, "%s version could not be read (%s) -- not measured" % (_TOOL, exc),
+                   code="version-unknown")
+    if not version and detected is None:
+        return out(ABSENT, "%s version could not be read -- not measured, and the tool was not run"
+                            % _TOOL, code="version-unknown")
+    vtext = version or detected[1]
+    try:
+        major = int(str(vtext).split(".")[0])
+    except ValueError:
+        major = None
+    if major not in (2, 3):
+        return out(ABSENT, "%s %s is not a version this gate supports (2.x, 3.x) -- not measured"
+                            % (_TOOL, vtext), code="version-unsupported")
+    survivors = []
+    try:
+        if major == 3:
+            res = _run_mutmut3(root, targets, lines, tests, exe, timeout, run_cmd, out)
+            if isinstance(res, dict):
+                return res
+            _, counts, killed, survived, survivors = res
+            text = None
+        else:
+            argv = [exe, "run", "--paths-to-mutate", ",".join(sorted(targets)), "--simple-output"]
+            if use_coverage:
+                argv.append("--use-coverage")
+            if runner:
+                argv += ["--runner", runner]
+            code, text = run_cmd(root, argv, timeout)
     except subprocess.TimeoutExpired:
         return out(ABSENT, "%s timed out after %ss -- not measured, deliberately neither a pass "
                             "nor a merge freeze" % (_TOOL, timeout), code="timeout")
     except Exception as exc:                # noqa: BLE001 - a tool outage is `absent`, never a pass
         return out(ABSENT, "%s could not run (%s) -- not measured" % (_TOOL, exc), code="crash")
-    code, text = proc
-    counts = _parse_counts(text)
-    killed, survived = counts.get("killed", 0), counts.get("survived", 0)
+    if text is not None:
+        counts = _parse_counts(text)
+        killed, survived = counts.get("killed", 0), counts.get("survived", 0)
     total = killed + survived
     if total == 0:
-        tail = " | ".join(l.strip() for l in text.strip().splitlines()[-2:])[:200]
-        return out(ABSENT, "%s produced no mutants (exit %s: %s) -- not measured"
-                            % (_TOOL, code, tail), counts=counts, code="no-mutants")
+        return _nothing_measured(out, code, text, counts)
     rate = round(killed / total, 4)
     if rate >= min_kill_rate:
         return out(VERIFIED, "kill rate %.2f >= %.2f" % (rate, min_kill_rate),
-                    killed, survived, rate, counts)
+                    killed, survived, rate, counts, survivors=survivors)
     return out(UNVERIFIED, "kill rate %.2f < %.2f -- %d mutant(s) survived"
-                            % (rate, min_kill_rate, survived), killed, survived, rate, counts)
+                            % (rate, min_kill_rate, survived), killed, survived, rate, counts,
+                            survivors=survivors)
 
 
 def _default_run(root, argv, timeout):
@@ -231,6 +447,98 @@ def _default_run(root, argv, timeout):
     return (p.returncode, text or "")
 
 
+#: #568: seconds the review-time run may take, when `verify.mutation.max_seconds` is not set.
+DEFAULT_REVIEW_SECONDS = 300
+
+
+def _is_test_path(path):
+    parts = path.split("/")
+    name = parts[-1]
+    return (any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_")
+            or name.endswith("_test.py") or name == "conftest.py")
+
+
+def _git(root, argv):
+    p = subprocess.run(["git", "-C", str(root), *argv], capture_output=True, text=True,
+                       errors="replace")
+    return p.returncode, p.stdout
+
+
+def review(root, base, config=None, run_cmd=None, which=None, version=None):
+    """The review-phase entry point (#568): mutate only the production Python the diff touched.
+
+    OFF unless `verify.mutation.enabled` is true, and it never installs anything: the operator points
+    `verify.mutation.tool` at a mutmut inside a throwaway virtualenv they created. Time is bounded by
+    `verify.mutation.max_seconds` (default 300). `verify.mutation.floor` overrides the kill-rate
+    threshold; `verify.mutation.tests` scopes 3.x's tests; `verify.mutation.runner` is 2.x's. Anything
+    but a measured rate is `absent` with a `code`, and `absent` is never a pass (see `exit_code`).
+
+    The diff is the working tree against `base`; untracked .py files count in full, since a goal's
+    new module is the commonest thing to review. Only the evidence dict is returned: recording it in
+    the evidence bundle and refusing at `work.py pr` below a baseline are #568's remaining slices."""
+    cfg = ((config or {}).get("verify") or {}).get("mutation") or {}
+
+    def absent(code, reason):
+        return {"verdict": ABSENT, "kill_rate": None, "killed": 0, "survived": 0, "reason": reason,
+                "ms": 0, "counts": {}, "code": code, "survivors": [], "targets": []}
+
+    if cfg.get("enabled") is not True:
+        return absent("disabled", "verify.mutation.enabled is not true -- mutation was not run")
+    tool = cfg.get("tool")
+    if not tool:
+        return absent("tool-missing", "set verify.mutation.tool to the mutmut executable of a "
+                                      "throwaway virtualenv; Sigma does not install it")
+    code, diff = _git(root, ["diff", "--no-renames", base])
+    if code != 0:
+        return absent("no-base", "could not diff against %s" % base)
+    changed = changed_lines(diff)
+    _, untracked = _git(root, ["ls-files", "--others", "--exclude-standard"])
+    for path in untracked.splitlines():
+        if path.endswith(".py"):
+            try:
+                with open(os.path.join(root, path), encoding="utf-8") as fh:
+                    changed[path] = set(range(1, len(fh.read().splitlines()) + 1))
+            except OSError:
+                pass
+    targets = sorted(p for p in changed if p.endswith(".py") and not _is_test_path(p)
+                     and os.path.isfile(os.path.join(root, p)))
+    if not targets:
+        return absent("no-targets", "the diff changes no production Python -- not measured")
+    kw = {"tool": tool, "run_cmd": run_cmd, "which": which, "version": version,
+          "lines": {p: changed[p] for p in targets}, "tests": cfg.get("tests") or None,
+          "runner": cfg.get("runner"),
+          "timeout": int(cfg.get("max_seconds") or DEFAULT_REVIEW_SECONDS),
+          "min_kill_rate": float(cfg.get("floor", DEFAULT_MIN_KILL_RATE))}
+    r = run(root, targets, **kw)
+    r["targets"] = targets
+    return r
+
+
+def exit_code(result):
+    """0 verified, 1 unverified, 3 absent -- so a script cannot read `absent` as a pass."""
+    return {VERIFIED: 0, UNVERIFIED: 1}.get(result.get("verdict"), 3)
+
+
+def main(argv=None):
+    """`mutation.py review <sdlc_dir> --base REF` -> one JSON object on stdout, `exit_code` as status."""
+    import argparse
+    ap = argparse.ArgumentParser(prog="mutation.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    rv = sub.add_parser("review")
+    rv.add_argument("sdlc_dir")
+    rv.add_argument("--base", required=True)
+    rv.add_argument("--root", default=".")
+    a = ap.parse_args(argv)
+    try:
+        with open(os.path.join(a.sdlc_dir, "config.json"), encoding="utf-8") as fh:
+            config = json.load(fh)
+    except (OSError, ValueError):
+        config = {}
+    result = review(a.root, a.base, config)
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    return exit_code(result)
+
+
 def waive(sdlc_dir, goal, mutant, reason, witness_mod):
     """Mark one surviving mutant `equivalent`, with a MANDATORY reason.
 
@@ -241,3 +549,7 @@ def waive(sdlc_dir, goal, mutant, reason, witness_mod):
         return None
     return witness_mod.record(sdlc_dir, goal, str(mutant), "other", None,
                                detail="equivalent-mutant waiver: %s" % reason)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
