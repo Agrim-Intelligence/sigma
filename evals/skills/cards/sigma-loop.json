@@ -571,7 +571,7 @@
     },
     {
       "path": "skills/sigma-loop/scripts/mutation.py",
-      "role": "library"
+      "role": "gesture"
     },
     {
       "path": "skills/sigma-loop/scripts/north_star.py",

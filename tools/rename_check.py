@@ -17,6 +17,7 @@ does not trip itself. The allowlist is deliberately narrow:
   * the maintainer contact address (company domain) in SECURITY.md and CODE_OF_CONDUCT.md, that exact token only;
   * two private-name guard tests that must spell the retired names, for those exact tokens only;
   * the owners' role address (company domain) in CODEOWNERS and the two files that name it, that exact token only;
+  * one upgrade phrase naming the retired plugin install id in README.md;
   * CHANGELOG.md below the rename entry (history), never the lines above it;
   * the retired plugin install id (#524) only in docs/upgrading.md and five pinned history records (see PATTERNS);
   * the recorded launch evidence files named in EVIDENCE: output captured at a named commit, which a
@@ -40,6 +41,8 @@ FILE_TOKENS = {
     # The owners' role address (owner decision 2026-10-12): CODEOWNERS and the two files that name it.
     ".github/CODEOWNERS": ("teamsigma@" + OLD + ".ai",),
     "docs/launch/definition.md": ("teamsigma@" + OLD + ".ai",),
+    # The upgrade notice for people still on the pre-launch install id, that exact phrase only.
+    "README.md": ("install id is `" + "sig" + "ma@sig" + "ma`",),
     "tests/test_repo_settings_doc.py": ("teamsigma@" + OLD + ".ai",),
 }
 #: First line of the CHANGELOG rename entry; everything from it down is history.

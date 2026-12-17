@@ -19,7 +19,7 @@ sessions, watch them through GitHub, merge approved PRs, unblock what they free,
 
 Detailed selection triggers: [selection](references/selection.md). Reference page: [orchestrate](../../docs/orchestrate.md).
 
-It drives only the kit's own scripts and never edits the kit. How it differs from its neighbours:
+It drives only the kit's own scripts and never edits the kit. Unlike its neighbours:
 `/sigma-triage` plans a drain for one `/sigma-loop`; `/sigma-chain` solves one goal plus its prerequisites in
 one run; this skill starts and supervises one `--land` session per goal, across a batch of unrelated goals.
 
@@ -111,11 +111,8 @@ Report, without stopping (they become go-ahead warnings): the four readiness che
 needs, ambient tokens, base branch green — `/sigma-doctor` shows the last recorded verify; it is not a
 run of the base), and for `--where local` the project's worktree bootstrap from its docs.
 
-**Resume first.** Before naming a new batch, look for `.sdlc/state/orchestrate/*/goals.json` and for
-`orchestrate:*` labels on the requested goals. A batch that overlaps the request and still has unfinished
-goals is resumed, not restarted (say so): rebuild from its tracker, the issues carrying its label, the open
-PRs on its goal branches and the session list, then go to step 7. Never relabel or relaunch a goal another
-open batch holds.
+**Resume first.** Before naming a new batch, run [resume](references/resume.md): an overlapping unfinished batch is
+resumed, never restarted.
 
 ## 2. Resolve and acknowledge (read only)
 
@@ -150,21 +147,8 @@ below does not refuse it); it is not an upper tier (`story`, `epic`, `dossier`, 
 filed only for triage; and its body says how to tell it is done (an acceptance or "done when" section or
 checklist). A project's own definition in its `CLAUDE.md` adds to this and never relaxes it.
 
-**Classification probe.** Before the go-ahead, run, for each number still in scope,
-`python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/promote.py" apply "$S" <N> --dry-run`. It only reads and prints what
-promotion would do: a line such as "an upper tier (story), not a goal" or a refusal for a parked, blocked or
-unit-held goal moves the issue to the matching row above, with that line as the reason. "already carries `sdlc:goal` — nothing to do"
-is not a refusal, and "names a blocker that is not confirmed CLOSED" is not one either when that blocker is in the
-batch (the goal is in scope, waiting until it lands). This is the same command [launch](references/launch.md#just-before-a-launch)
-runs again right before a launch; running it here keeps a story out of the plan and off the go-ahead screen.
-
-**Open pull requests.** An open pull request with no `sdlc:in-progress` label and no claim file still means the
-work is in flight, on any branch name. For each in-scope issue read
-`gh api repos/<o>/<r>/issues/N/timeline --paginate --jq '.[] | select(.event=="cross-referenced") | select(.source.issue.pull_request != null and .source.issue.state=="open") | .source.issue.number'`,
-then read each of those pull requests' bodies and keep the ones with a closing reference to the issue
-(`closes`, `fixes` or `resolves`, with an optional colon, then `#N` or the issue's URL). A match is held by
-another run: excluded, or, when the person keeps it in the batch, put into the goal's `open_prs` in `goals.json` so
-`waves.py` holds it and everything waiting on it. A mere mention is not a link.
+**Before acknowledging**, run [probes](references/probes.md) on every number still in scope: the classification
+probe and the open-pull-request check.
 
 **Acknowledge** to the person: how many you were given, how many are in scope, and each exclusion with its
 reason in one line.

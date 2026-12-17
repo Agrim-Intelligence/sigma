@@ -4,6 +4,13 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+## 1.0.44 — 2026-12-18 — provable plan-review verdicts, a Claude Code breaker route for sealed tests, and fixes
+
+Sealed tests can now start on a Claude Code host, and on a `process` or `command` reviewer route the plan-review verdict is read from the reviewer's own run.
+
+Before you upgrade: if you review through Codex, Cursor or `review.command`, `work.py record-plan-review` now refuses `--verdict`. The new `claude` breaker route spends your Claude quota.
+
+- **Fixes to `main`'s own checks**: `sigma-orchestrate`'s skill file is back under the size limit (two steps moved to `references/probes.md` and `references/resume.md`), `SIGMA_WEEKLY_USAGE_PCT` and new names are registered with the legacy-name checks, `mutation.py` is listed as a command, a broken rulebook link is fixed, and the rename check allows the README's one upgrade phrase. A new test holds that a failed commit in `batch_state.py` never pushes.
 - **Sealed tests can start on a Claude Code host, and plan-review verdicts are read, not restated (#537)**: `work.py seal-tests` now has a `claude` breaker route (`claude -p` with no tools, CLAUDE.md, user hooks, plugins or MCP servers); it spends your Claude quota. Code and plan reviews on Claude Code still go to a fresh subagent. **Changed:** on a `process` or `command` reviewer route (Codex, Cursor, `review.command`), `work.py record-plan-review` now refuses `--verdict` and records the word from the reviewer's own run (`approve` as SOUND, `block` as FIX-FIRST), so SOUND-WITH-REFINEMENTS is not available there. Verdict rows, the plan-review gate record and PR review results name the route, host and command (`review.command` as a digest). `/sigma-doctor` prints each route's share of plan and code verdicts over the last 20 goals.
 
 ## 1.0.43 — 2026-12-16 — one shared control level for the goal-running skills, an unattended orchestrator, and fixes

@@ -180,3 +180,11 @@ def test_check_flags_the_old_install_id_outside_the_allowlist(tmp_path):
     _git(clean, "add", "-A")
     r = _run(CHECK, clean)
     assert r.returncode == 1 and ".sdlc/plans/999.md:1:" in r.stdout, (r.returncode, r.stdout)
+
+
+def test_check_allows_only_the_readme_upgrade_phrase(tmp_path):
+    _repo(tmp_path, {"README.md": "> If your install id is `%s` (old), upgrade\n" % OLD_ID})
+    assert _run(CHECK, tmp_path).returncode == 0
+    (tmp_path / "README.md").write_text("claude plugin install %s\n" % OLD_ID)
+    r = _run(CHECK, tmp_path)
+    assert r.returncode == 1 and "README.md:1:" in r.stdout, (r.returncode, r.stdout)

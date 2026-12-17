@@ -11,7 +11,7 @@ a higher **autonomy level**. At low levels the loop only records and recommends.
 when you open the applier, it may answer a question nobody answered in time, using a **rule** an owner approved,
 and tells you it did, with a window in which you can say `no`.
 
-This page is the full reference. The short summary is in the [README](../README.md#decision-rulebook-and-upkeep);
+This page is the full reference. The short summary is in the [README](../README.md#optional-features);
 every key is also listed in the [configuration reference](configuration.md); the data the Rulebook sends anywhere
 is in [privacy.md](privacy.md).
 

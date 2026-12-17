@@ -76,8 +76,7 @@ Then repeat until the helper says stop:
    That order is load-bearing. It, what each park writes, and how to dismiss a false positive
    (never restore `sdlc:goal` by hand — **run `/sigma-unpark`**): `references/picking.md`.
 
-   Then **recall prior art**: if the knowledge graph is enabled, run the `sigma-context` pre-flight
-   for a cited brief.
+   Then **recall prior art**: knowledge graph on → the `sigma-context` pre-flight.
 
    **Match the model to the goal.** **Read the tier from the pick's own stderr** — a
    line shaped `sigma: model tier for <goal> resolved to <tier> (signal=<signal>)` — never
@@ -244,7 +243,7 @@ Closing a knowledge-graph gap when the backlog is empty but budget remains, and 
 
 `--autonomy` level: [control level](references/control-level.md). None set: unchanged.
 
-**Wake-and-work setup (optional).** One-time operator setup for `ledger.autowatch`: [`AUTOWATCH.md`](AUTOWATCH.md).
+**Wake-and-work (optional)**, `ledger.autowatch`: [`AUTOWATCH.md`](AUTOWATCH.md).
 
-**Inbound Slack commands (optional).** One-time setup for `slack_commands`:
+**Inbound Slack commands (optional)**, `slack_commands`:
 [`SLACK_COMMANDS.md`](SLACK_COMMANDS.md).
