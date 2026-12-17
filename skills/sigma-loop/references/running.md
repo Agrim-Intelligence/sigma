@@ -151,10 +151,10 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/work.py" record-plan-review .sdlc "$goal" -
   [--agent-id <id>]
 ```
 
-`--agent-id` is required on the `subagent` route only.
+`--agent-id` is required on the `subagent` route only; `process`/`command` routes refuse `--verdict`.
 
-`<VERDICT>` is the reviewer's SOUND, SOUND-WITH-REFINEMENTS or FIX-FIRST; a FIX-FIRST is recorded
-too. This is the one writer of the verdict and the one emitter of its `plan_review` journal gate
+`<VERDICT>` is the reviewer's SOUND, SOUND-WITH-REFINEMENTS or FIX-FIRST.
+This alone writes the verdict and emits its `plan_review` journal gate
 (never also `loop.py emit` one). It refuses a sha the plan no longer holds, so record a
 SOUND-WITH-REFINEMENTS as returned, before applying any refinement to the plan file. Copy the plan
 to the branch unchanged; after any edit of either copy, re-review and re-record. With

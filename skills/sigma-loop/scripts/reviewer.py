@@ -57,13 +57,17 @@ _HOST_COMMANDS = {
 
 #: #853: the BREAKER's own host table, SEPARATE from `_HOST_COMMANDS` on purpose. A reviewer reads the
 #: repository; a breaker must not, so its argv differs (codex needs `--skip-git-repo-check` to start in the
-#: breaker's empty working directory: measured necessary). There is NO `claude` key: no Claude Code breaker
-#: route exists yet (#537 is not built), so a Claude Code host is REFUSED by `resolve_breaker` -- adding the
-#: entry here is the whole change that would flip it, nothing else in the code branches on the host name.
-#: The brief reaches the CLI on STDIN for both entries, exactly as the review route sends its brief. UNMEASURED:
+#: breaker's empty working directory: measured necessary).
+#: `claude` (#537) is HERE ONLY: reviews on Claude Code stay on a fresh subagent (owner ruling O05). It gets NO
+#: tools (`--tools ""`, so it has nothing to read the worktree with; not probed), and no CLAUDE.md, user hooks, plugins or MCP
+#: servers (admin-managed settings and managed-plugin hooks still apply). A CLI too old for a flag exits
+#: nonzero, which is a refusal, never a weaker run.
+#: The brief reaches the CLI on STDIN for every entry, exactly as the review route sends its brief. UNMEASURED:
 #: `cursor-agent --help` documents a positional prompt, and whether `-p` reads stdin was not run against a real
-#: model; codex `exec -` reads stdin by its own documentation, also not run here. `verified` is False for both.
+#: model; codex `exec -` reads stdin by its own documentation, also not run here. `verified` is False for all.
 _BREAKER_COMMANDS = {
+    "claude": (["claude", "-p", "--output-format", "text", "--safe-mode", "--tools", "",
+                "--strict-mcp-config", "--no-session-persistence"], False),
     "cursor": (["cursor-agent", "-p", "--output-format", "text"], False),
     "codex": (["codex", "exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "-"], False),
 }
@@ -209,8 +213,7 @@ def resolve_breaker(sdlc_dir, env=None, which=None, table=None):
 
     A host with no entry is REFUSED, never degraded to an inline or in-session breaker: a breaker that shares
     the maker's context is not a breaker. `review.command` is ignored (an operator command is a verdict
-    producer, not a file-writing breaker). `table` is a test seam: an injected `claude` entry flips the same
-    code to `process`, which is the claim that #537 is data and not a rewrite."""
+    producer, not a file-writing breaker). `table` is a test seam."""
     env = os.environ if env is None else env
     table = _BREAKER_COMMANDS if table is None else table
     route = resolve(sdlc_dir, env=env, which=which)
@@ -220,7 +223,7 @@ def resolve_breaker(sdlc_dir, env=None, which=None, table=None):
         return refuse("review.command is configured, and an operator command is not a breaker route")
     entry = table.get(host)
     if entry is None:
-        why = "the host %r has no breaker route (no entry in the breaker table; #537 is not built)" % host
+        why = "the host %r has no breaker route (no entry in the breaker table)" % host
         if route["mechanism"] == "inline":
             why += "; " + route["reason"]
         return refuse(why)
@@ -235,6 +238,47 @@ def resolve_breaker(sdlc_dir, env=None, which=None, table=None):
         return refuse("the %s breaker needs %s, which is not on PATH" % (host, argv[0]))
     return _out("process", host, "%s breaker resolved" % argv[0], command=argv, verified=verified,
                 timeout=timeout)
+
+
+command_label = _rr.command_label
+
+
+def verdict_command(sdlc_dir, goal, phase, route, approving):
+    """The command whose run produced the `phase` verdict: the receipt's, never what is configured now.
+    "" on the subagent and inline routes, when no finished run is on record, or when that run said otherwise
+    (a hand-recorded `block` after an approving run was not produced by it)."""
+    if route.get("mechanism") not in ("process", "command"):
+        return ""
+    try:
+        state, receipt = _read_receipt(sdlc_dir, goal, phase)
+    except ValueError:
+        return ""
+    if state != "ok" or receipt.get("outcome") != "ok" or receipt.get("verdict") not in _PLAN_WORDS:
+        return ""
+    return str(receipt.get("command") or "") if (receipt["verdict"] == "approve") == bool(approving) else ""
+
+
+_PLAN_WORDS = {"approve": "SOUND", "block": "FIX-FIRST"}
+
+
+def parsed_plan_verdict(sdlc_dir, goal, plan_sha256):
+    """#537: the plan-review verdict word, read from the runner's receipt for THESE plan bytes. Raises
+    ValueError when there is none: the agent never supplies it on a process/command route."""
+    state, got = _read_receipt(sdlc_dir, goal, "plan_review")
+    rerun = "re-run `reviewer.py run %s <brief> --scratch <dir> --goal %s --phase plan_review`" % (sdlc_dir, goal)
+    if state == "ok" and got.get("outcome") == "ok":
+        if got.get("brief_phase") != _BRIEF_NAME["plan_review"]:
+            raise ValueError("the reviewer's last run for %s was given a %r brief, not a plan-review one: %s"
+                             % (goal, got.get("brief_phase"), rerun))
+        if got.get("plan_sha256") != plan_sha256:
+            raise ValueError("the independent reviewer read a different plan than sha256 %s…: %s on the "
+                             "current plan" % (plan_sha256[:12], rerun))
+        if got.get("verdict") not in _PLAN_WORDS:
+            raise ValueError("the reviewer printed no lone `VERDICT: approve` or `VERDICT: block` for %s: %s"
+                             % (goal, rerun))
+        return _PLAN_WORDS[got["verdict"]]
+    raise ValueError(independent_run_refusal(sdlc_dir, goal, "plan_review", plan_sha256)
+                     or "no finished reviewer run is on record for %s: %s" % (goal, rerun))
 
 
 #: breaker's finding for implementation content, which does NOT apply to a reviewer. See `check`.
@@ -1102,7 +1146,8 @@ def run_review(sdlc_dir, brief_path, scratch_paths, goal=None, phase=None, hint=
         nonlocal finished
         finished = True
         return not receipt or _finish_receipt(sdlc_dir, goal, phase, run_id, route=_route_tag(route),
-                                              plan_sha256=plan_sha, content_key=key, **fields)
+                                              command=command_label(route), plan_sha256=plan_sha,
+                                              content_key=key, **fields)
 
     def failed(kind, code, message, detail=""):
         print(message, file=sys.stderr)

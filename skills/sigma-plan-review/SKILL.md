@@ -119,10 +119,10 @@ python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/work.py" record-plan-review .
   [--agent-id <id>]
 ```
 
-`--agent-id` (the reviewer's own id) is required on the `subagent` route only.
+`--agent-id` is required on the `subagent` route only; omit `--verdict` on `process`/`command` routes.
 
 It records SOUND → `pass`, SOUND-WITH-REFINEMENTS → `warn`, FIX-FIRST → `block` (a FIX-FIRST is
-recorded too), and it is the only emitter of the `plan_review` journal gate: do not also `loop.py
+recorded too), and it alone emits the `plan_review` journal gate: do not also `loop.py
 emit` one. It refuses, writing nothing, when the plan no longer hashes to that `Plan sha256:` line.
 With `gates.plan_review.enabled`, `work.py pr` refuses to push unless an approving verdict (SOUND or
 SOUND-WITH-REFINEMENTS) is recorded for the exact bytes of the plan on the branch.
