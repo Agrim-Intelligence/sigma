@@ -396,4 +396,6 @@ _NOT_MARKERS = ("sigma-doctor", "sigma-doctor:", "sigma-init", "sigma-init:", "s
                 "sigma-container-",   # new with #2076: a temp-file prefix for the per-container id, not a marker
                 "sigma-breaker-",   # new with #853: a tempdir prefix for the breaker's empty working directory, not a marker
                 "sigma-reset-at:",   # new with #1563: a plain park-comment line, no legacy spelling
+                "sigma-batch-state", "sigma-mutver-", "sigma-mutmut3-",   # #2473, #2471: a branch name and tempdir prefixes
+                "sigma-chain", "sigma-goal", "sigma-orchestrate",   # #2473: skill names
                 "sigma-extension")   # new with the quality checklist: the `origin` value of a category, data not a marker

@@ -442,6 +442,10 @@ def test_every_delete_shaped_call_site_in_the_kit_is_one_of_the_known_reviewed_o
         # a CCR auto-merge disarm, not a ref delete (#2083): `disarm_auto_merge_ccr` DELETEs pulls/N/ccr/auto_merge
         ("skills/sigma-loop/scripts/gh_api.py", "disarm_auto_merge_ccr", "rest_delete"),
         ("skills/sigma-define/scripts/define.py", "_step_branch", "colon_refspec"),
+        # orchestrate batch state: a read-only fetch refspec, and an unforced `<commit sha>:refs/heads/<ops branch>`
+        # push whose source side is never empty (proven in test_orchestrate_batch_state.py)
+        ("skills/sigma-orchestrate/scripts/batch_state.py", "_tip", "colon_refspec"),
+        ("skills/sigma-orchestrate/scripts/batch_state.py", "publish", "colon_refspec"),
         ("skills/sigma-loop/scripts/feature_rebase.py", "_pushed", "colon_refspec"),
         # read-only: a `git fetch` refspec that downloads a remote ref into a local one, deletes nothing
         ("skills/sigma-loop/scripts/feature_land.py", "_fetch", "colon_refspec"),

@@ -129,3 +129,20 @@ def test_rebuild_from_labels_when_there_is_no_branch():
     assert doc["goals"][1]["base"] == "feature/x" and doc["goals"][0]["base"] == "main"
     assert state["running"] == [5] and state["finished"] == [6] and state["stopped"] == {"7": "parked"}
     assert doc["rebuilt"] is True and all(g["blockers"] == [] for g in doc["goals"])
+
+
+def test_a_failed_commit_never_turns_the_push_into_a_branch_delete(world, tmp_path, monkeypatch):
+    """`<src>:refs/heads/<branch>` with an empty source DELETES the branch: a commit that fails must raise first."""
+    local, _ = world
+    B.publish(local, "o", tdir(tmp_path, "t", **{"goals.json": "{}"}))
+    real, pushes = subprocess.run, []
+
+    def fake(cmd, *a, **kw):
+        if "commit-tree" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "boom")
+        pushes.extend([cmd] if "push" in cmd else [])
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(B.subprocess, "run", fake)
+    with pytest.raises(B.StateError):
+        B.publish(local, "o", tmp_path / "t")
+    assert pushes == []
