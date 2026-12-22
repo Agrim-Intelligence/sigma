@@ -194,6 +194,7 @@ class Doc(NamedTuple):
     blocks: List[Block]
     inventory: FrozenSet[str]         # first-column cells, stripped and case-folded (a set: lookups stay O(1))
     unclosed: Optional[int]           # line of a code fence still open at the end of the file, else None
+    table: List[str]                  # the rows of that first inventory table (decisions.py reads the Ring column)
 
 
 class Refusal(Exception):
@@ -380,9 +381,9 @@ def _parse(lines: List[str]) -> Doc:
     unclosed = fence[3] if fence is not None else None
     if _keep_unclosed(fence):
         blocks.append(_block(fence[3], heading, body))
-    inventory = frozenset(_cell_name(row.strip("|").split("|")[0])
-                          for row in _body_rows(_first_table(inventory_lines)))
-    return Doc(headings, blocks, inventory, unclosed)
+    table = _first_table(inventory_lines)
+    inventory = frozenset(_cell_name(row.strip("|").split("|")[0]) for row in _body_rows(table))
+    return Doc(headings, blocks, inventory, unclosed, table)
 
 
 def _first_token(block: Block) -> Optional[str]:

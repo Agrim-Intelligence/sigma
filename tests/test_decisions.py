@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -176,3 +177,123 @@ def test_the_binding_verb_usage_error_exits_2(tmp_path):
     for args in ((), ("nope",), ("binding", "--base")):
         rc, out, err = _cli(tmp_path, repo, *args)
         assert rc == 2 and "usage" in err and out == "", (args, rc, out, err)
+
+
+# --- check-design (AC-1): a component that is not `adopt`, not recorded and not a Blocker -----------------------------
+
+_DOC = """# A
+
+## Technology inventory
+
+| Container | Technology | Ring |
+| --- | --- | --- |
+| Event bus | Kafka | Adopt |
+| Cache | **Redis** | trial |
+| Metrics | Prometheus | adopt |
+| Search | Elasticsearch | adopt |
+| Old search | Elasticsearch | hold |
+"""
+_DESIGN = """# Design
+
+## Components
+We add RabbitMQ, and this prose names NATS.
+
+## Blockers
+- **B-1.** An ADR for `memcached` must be accepted first.
+
+## Detailed design
+Pulsar is mentioned here only.
+"""
+
+
+def _design_world(tmp_path, files=None, design=_DESIGN):
+    records = {"%s/2026-01-02-use-nats.md" % FOLDER: _text(applies_to="nats"),
+               "%s/2026-01-03-no-rabbitmq.md" % FOLDER: _text(applies_to="kafka") + "We reject RabbitMQ.\n",
+               "%s/2026-01-04-celery.md" % FOLDER: _text("proposed", "celery"),
+               "docs/architecture/architecture.md": _DOC}
+    records.update(files or {})
+    repo = _world(tmp_path, records)
+    (repo / "design.md").write_text(design)
+    return repo
+
+
+def _check(tmp_path, repo, *components, artifact="design.md"):
+    args = ["check-design", artifact]
+    for name in components:
+        args += ["--component", name]
+    return _cli(tmp_path, repo, *args)
+
+
+def test_check_design_exempts_adopt_recorded_and_blocked_components(tmp_path):
+    repo = _design_world(tmp_path)
+    rc, out, err = _check(tmp_path, repo, "Kafka", "Event bus", "Prometheus", "NATS", "memcached")
+    assert rc == 0 and "every component" in out, (rc, out, err)
+
+
+@pytest.mark.parametrize("component", [
+    "Redis",            # ring trial
+    "Elasticsearch",    # adopt in one row, hold in another: not adopt
+    "RabbitMQ",         # only mentioned in a record's prose, and in the design outside Blockers
+    "Pulsar",           # named after the Blockers section
+    "celery",           # only a proposed record
+    "memcache",         # not the whole word of the Blocker
+])
+def test_check_design_reports_a_component_needing_a_blocker(tmp_path, component):
+    repo = _design_world(tmp_path)
+    rc, out, err = _check(tmp_path, repo, "Kafka", component)
+    assert rc == 1 and out.startswith(component + ":") and "Kafka" not in out, (rc, out, err)
+
+
+def test_check_design_without_a_ring_column_or_a_document_has_no_adopt(tmp_path):
+    repo = _design_world(tmp_path, files={"docs/architecture/architecture.md": _DOC.replace("Ring", "Note")})
+    assert _check(tmp_path, repo, "Kafka")[0] == 0                       # the kafka record still applies
+    assert _check(tmp_path, repo, "Elasticsearch")[0] == 1
+    assert _check(tmp_path, repo, "Event bus")[0] == 1
+    (repo / "docs" / "architecture" / "architecture.md").unlink()
+    assert _check(tmp_path, repo, "Event bus")[0] == 1
+
+
+@pytest.mark.parametrize("broken", ["artifact", "inventory", "records"])
+def test_check_design_exits_2_when_it_cannot_read(tmp_path, broken):
+    repo = _design_world(tmp_path)
+    assert _check(tmp_path, repo, "Redis")[0] == 1
+    artifact, default = "design.md", "main"
+    if broken == "artifact":
+        artifact = "missing.md"
+    elif broken == "inventory":
+        (repo / "docs" / "architecture" / "architecture.md").write_text("x" * (1024 * 1024 + 1))
+    else:
+        default = "no-such-branch"
+    rc, out, err = _cli(tmp_path, repo, "check-design", artifact, "--component", "Redis", default=default)
+    assert rc == 2 and out == "" and "cannot tell" in err, (rc, out, err)
+
+
+def test_check_design_with_a_url_root_still_asks_for_a_blocker(tmp_path):
+    repo = _design_world(tmp_path)
+    _config(repo, "https://example.com/org/arch")
+    rc, out, err = _check(tmp_path, repo, "Kafka", "memcached")
+    assert rc == 1 and "Kafka:" in out and "memcached:" not in out and "not read" in out, (rc, out, err)
+
+
+def test_check_design_usage_needs_a_component(tmp_path):
+    repo = _design_world(tmp_path)
+    rc, out, err = _cli(tmp_path, repo, "check-design", "design.md")
+    assert rc == 2 and "usage" in err and out == ""
+
+
+@pytest.mark.parametrize("skill", ["sigma-goal-design", "sigma-goal-review"])
+def test_the_check_design_command_of_the_skill_runs(tmp_path, skill):
+    """The gesture is copied out of the skill and only the placeholders are substituted."""
+    text = (ROOT / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    found = re.findall(r'`(python3 "\$\{CLAUDE_SKILL_DIR\}/\.\./sigma-loop/scripts/decisions\.py" check-design [^`]+)`',
+                       text)
+    assert len(found) == 1, found
+    repo = _design_world(tmp_path)
+    (repo / ".sdlc" / "design").mkdir()
+    (repo / ".sdlc" / "design" / "7.md").write_text(_DESIGN)
+    _cli(tmp_path, repo, "binding")                                        # writes the gh stub
+    env = dict(os.environ, PATH="%s%s%s" % (tmp_path / "bin", os.pathsep, os.environ["PATH"]),
+               CLAUDE_SKILL_DIR=str(ROOT / "skills" / skill), PYTHONDONTWRITEBYTECODE="1")
+    command = found[0].replace("<n>", "7").replace("<name>", "Redis")
+    proc = subprocess.run(command, shell=True, cwd=str(repo), env=env, capture_output=True, text=True)
+    assert proc.returncode == 1 and proc.stdout.startswith("Redis:"), (proc.returncode, proc.stdout, proc.stderr)

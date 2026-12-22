@@ -6,6 +6,8 @@
 # JSON object naming which conditional-risk categories the change touches:
 #   migration -> sigma-migration-check · contract -> sigma-contract-check
 #   sensitive -> sigma-security-review
+#   new-infra -> an accepted decision record, named in the PR (#665; infra_scan.py and its
+#                infra-components.json, needs python3; "not scanned" is said on stderr, never silent)
 # It detects the TRIGGER only; it does not run the risk skills and cannot verify
 # they ran. Consumed by the loop's Research (blast-radius) and Review phases,
 # whose SKILL prose surfaces the matching /sdlc-<risk>-check when a category matches.
@@ -184,9 +186,11 @@ done < <( {
 # NAME contains `"`/`\`/control bytes carries git's C-quoted literal in `file`
 # (valid JSON, findable location, not the raw path).
 emit_combined_diff() {
-  git -C "$PROJECT_DIR" diff --no-color -U0 "${EXCL[@]}" 2>/dev/null
-  git -C "$PROJECT_DIR" diff --cached --no-color -U0 "${EXCL[@]}" 2>/dev/null
-  [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" diff --no-color -U0 "$BASE_RANGE" "${EXCL[@]}" 2>/dev/null
+  # A user's external diff driver, textconv or prefix config must not change what the readers parse.
+  local plain=(--no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ -U0)
+  git -C "$PROJECT_DIR" diff "${plain[@]}" "${EXCL[@]}" 2>/dev/null
+  git -C "$PROJECT_DIR" diff --cached "${plain[@]}" "${EXCL[@]}" 2>/dev/null
+  [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" diff "${plain[@]}" "$BASE_RANGE" "${EXCL[@]}" 2>/dev/null
   while IFS= read -r -d '' f; do
     [ -f "$PROJECT_DIR/$f" ] || continue
     grep -Iq . -- "$PROJECT_DIR/$f" 2>/dev/null || continue   # skip binary (C locale, pinned at top)
@@ -265,6 +269,18 @@ done < <(
     }
   '
 )
+
+# -- new infrastructure (#665): the same combined diff, read by the matcher the review gate uses ------
+case "$0" in */*) SCRIPT_DIR="${0%/*}" ;; *) SCRIPT_DIR=. ;; esac
+if command -v python3 >/dev/null 2>&1 \
+   && INFRA="$(emit_combined_diff | python3 "$SCRIPT_DIR/infra_scan.py" detect --repo-root "$PROJECT_DIR")"; then
+  while IFS= read -r hline; do
+    [ -n "$hline" ] || continue
+    add_cat "${hline%%$'\t'*}"; append HITS "${hline#*$'\t'}"
+  done <<< "$INFRA"
+else
+  echo "risk-detect: new-infra was not scanned (python3 missing, or infra_scan.py failed)" >&2
+fi
 
 # Still FAIL-OPEN (valid JSON, exit 0), but never SILENT: a dead content scan is named on stderr so
 # a missing category can be told apart from an absent one. Location-free: no path, no diff text.

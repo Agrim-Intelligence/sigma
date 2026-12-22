@@ -155,6 +155,37 @@ decision that crosses services is recorded centrally, in the system repository.
 or deployment file, so a check can see it. A pattern choice, such as synchronous or asynchronous
 calls between two services, leaves no such trace: record it, and rely on review.
 
+## New infrastructure
+
+A change that adds a broker, datastore, cache, queue, identity provider or observability backend needs an
+accepted decision record. The list is `skills/sigma-loop/scripts/infra-components.json`. It applies even to a
+component the inventory already rings `adopt`.
+
+- **Design.** `decisions.py check-design <artifact> --component <name>` (repeat `--component`) exits `1` for each
+  component that is not `adopt`, is in no accepted record's `applies_to` and is not named under the artifact's
+  `## Blockers`; `2` when it cannot tell.
+- **Review.** `risk-detect.sh` reports the category `new-infra` with file and line. `infra_scan.py check --base
+  <remote>/<base> --body <file>` exits `0` when every hit is covered, `1` when one is not, and `2` when it cannot
+  tell (an empty diff included). Covered means one accepted record that lists the component in `applies_to`
+  (`everything` does not name it) and whose id is in the body, the PR description. Without GitHub's default branch
+  `check` reads `refs/remotes/<remote>/HEAD`; `binding` and `check-design` do not.
+- **Gate.** A PR review recorded as `approve` or `unblock` is written as `block` while a hit is uncovered, or
+  when anything needed to judge it cannot be read. It is on by default. `.sdlc/config.json`
+  `architecture.new_infra: {"extend": [...], "exclude": [...]}` adjusts the list; that file is local and
+  agent-editable, so the gate is as strong as it.
+
+Limits:
+
+- Only listed names are seen. An unlisted client or image, or a service created by a script, passes.
+- Only manifests, `Dockerfile*`, compose files, Helm `Chart.yaml` and `values*.yaml` are read. Lockfiles,
+  `docs/**` and `.sdlc/**` are not scanned.
+- A name removed and added in the same file is a version change. A dependency moved to another file is reported.
+- Matching is line by line: a commented-out block in XML, or a listed word in a manifest's free text, can hit, and
+  a maintainer in `Chart.yaml` whose name is a listed one is a false hit. A compose value behind a variable is not seen.
+- A repository-URL `architecture.system_root` has no local records: the gate says so and does not judge.
+- Picking the components in a design, and drafting records at plan review and retro, are the model's judgment,
+  and unmeasured.
+
 ## Where the document lives
 
 The system document lives at `architecture.system_root` (default

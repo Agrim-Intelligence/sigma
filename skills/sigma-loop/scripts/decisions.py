@@ -8,8 +8,11 @@ working tree. The ref is as fresh as the last fetch; nothing here fetches. Every
 records" is only ever said about a ref that was read.
 
     python3 skills/sigma-loop/scripts/decisions.py binding [--base <ref>] [--sdlc D] [--repo-root R]
+    python3 skills/sigma-loop/scripts/decisions.py check-design <artifact> --component <name> [--component <name>]
 
-Exit 0: the accepted records are listed. Exit 2: usage, or it cannot tell.
+`check-design` reports each component of a design that is not ring `adopt` in the Technology inventory, has no accepted
+record listing it in `applies_to`, and is not named under the artifact's `## Blockers`. Exit 0: `binding` listed the
+records, or `check-design` found nothing to report; 1: it did; 2: usage, or it cannot tell.
 
 COST: the reader is two git processes at any record count; the bytes read grow linearly with the records, each capped
 at the linter's READ_CAP. No lock, table, network write or background process; recovery is "run it again".
@@ -44,7 +47,8 @@ STATUSES = ("proposed", "accepted", "superseded", "deprecated")
 ACCEPTED = "accepted"
 _RECORD_NAME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})-[a-z0-9]+(?:-[a-z0-9]+)*\.md")
 _BLOCK_SCALAR = re.compile(r"[|>][0-9+-]*(?:\s+#.*)?")
-USAGE = "usage: decisions.py binding [--base <ref>] [--sdlc D] [--repo-root R]"
+USAGE = ("usage: decisions.py binding [--base <ref>] [--sdlc D] [--repo-root R] | "
+         "check-design <artifact> --component <name> [--component <name> ...]")
 
 
 class CannotTell(Exception):
@@ -223,25 +227,90 @@ def change_refusals(changes):
     return refused
 
 
+def rings(repo_root, sdlc_dir):
+    """{case-folded Container or Technology name: True when every inventory row naming it is ring `adopt`}. No document,
+    no table, no Ring column or a blank cell is not `adopt`; a repository-URL system_root has no local document."""
+    url, folder = records_folder(sdlc_dir, repo_root)
+    if url:
+        return {}
+    path = os.path.join(str(repo_root), posixpath.dirname(folder), architecture_doc.DOC_NAME)
+    if not os.path.lexists(path):
+        return {}
+    try:
+        text = architecture_doc._read_bounded(path, os.path.dirname(path))
+    except architecture_doc.Refusal as exc:
+        raise CannotTell("the architecture document is unreadable: %s" % exc)
+    table = architecture_doc._parse(text.split("\n")).table
+    rows = [[architecture_doc._cell_name(cell) for cell in row.strip("|").split("|")]
+            for row in table[:1] + architecture_doc._body_rows(table)]
+    found = {}
+    if rows and "ring" in rows[0]:
+        column = rows[0].index("ring")
+        for cells in rows[1:]:
+            adopt = column < len(cells) and cells[column] == "adopt"
+            for name in cells[:2]:
+                found[name] = found.get(name, True) and adopt
+    return found
+
+
+def _blockers(text):
+    """The case-folded text under the artifact's `## Blockers` heading(s)."""
+    kept, inside = [], False
+    for line in text.split("\n"):
+        heading = architecture_doc._HEADING.match(line)
+        if heading:
+            inside = architecture_doc._norm_heading(architecture_doc._heading_text(heading.group(1))) == "blockers"
+        elif inside:
+            kept.append(line)
+    return "\n".join(kept).casefold()
+
+
+def missing_blockers(artifact_text, components, ring_of, records):
+    """The components that need a Blocker: not ring `adopt`, in no accepted record's `applies_to` (a mention in prose
+    does not count) and not named under `## Blockers`."""
+    recorded = {item.casefold() for found in records for item in found["applies_to"]}
+    blockers = _blockers(artifact_text)
+    missing = []
+    for component in components:
+        name = component.strip().casefold()
+        if ring_of.get(name) or name in recorded:
+            continue
+        if not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(name), blockers):
+            missing.append(component)
+    return missing
+
+
 def _parse_args(args):
+    """(verb, options, artifact, components), or None for a usage error."""
     opts = {"--base": "", "--sdlc": "", "--repo-root": ""}
-    if not args or args[0] != "binding":
+    if not args or args[0] not in ("binding", "check-design"):
         return None
-    rest = args[1:]
+    verb, rest, artifact, components = args[0], args[1:], "", []
+    if verb == "check-design":
+        if not rest or rest[0].startswith("-"):
+            return None
+        artifact, rest = rest[0], rest[1:]
+        opts["--component"] = ""
     if len(rest) % 2 or any(flag not in opts for flag in rest[::2]):
         return None
-    opts.update(zip(rest[::2], rest[1::2]))
-    return opts
+    for flag, value in zip(rest[::2], rest[1::2]):
+        opts[flag] = value
+        if flag == "--component" and value.strip():
+            components.append(value)
+    if verb == "check-design" and not components:
+        return None
+    return verb, opts, artifact, components
 
 
 def main(argv):
     if any(arg in ("-h", "--help") for arg in argv[1:]):
         print(USAGE)
         return 0
-    opts = _parse_args(argv[1:])
-    if opts is None:
+    parsed = _parse_args(argv[1:])
+    if parsed is None:
         print(USAGE, file=sys.stderr)
         return 2
+    verb, opts, artifact, components = parsed
     repo_root = opts["--repo-root"] or os.getcwd()
     sdlc_dir = opts["--sdlc"] or os.path.join(repo_root, ".sdlc")
     try:
@@ -253,11 +322,21 @@ def main(argv):
         if not default:
             raise CannotTell("could not read the default branch of %s" % remote)
         bound = binding(repo_root, sdlc_dir, remote, default)
-    except CannotTell as exc:
+        if verb == "check-design":
+            text = pathlib.Path(artifact).read_text(encoding="utf-8", errors="replace")
+            missing = missing_blockers(text, components, rings(repo_root, sdlc_dir), bound.records)
+    except (CannotTell, OSError) as exc:
         print("decisions: cannot tell which records are accepted: %s" % exc, file=sys.stderr)
         return 2
     if bound.note:
         print(bound.note)
+    if verb == "check-design":
+        for component in missing:
+            print("%s: not ring adopt, no accepted ADR applies_to it, not named under ## Blockers" % component)
+        if not missing:
+            print("check-design: every component is adopt, recorded or a Blocker")
+        return 1 if missing else 0
+    if bound.note:
         return 0
     print("accepted records at refs/remotes/%s/%s (as fresh as the last fetch; nothing was fetched): %d"
           % (remote, default, len(bound.records)))

@@ -4,6 +4,13 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+Technology decisions are records under `<architecture.system_root>/decisions/`, and a change that adds new infrastructure needs an accepted one.
+
+Before you upgrade: the new-infrastructure review gate is **on by default**. A PR review whose diff adds a listed broker, datastore, cache, queue, identity provider or observability backend is now written as `block` until the PR description names an accepted record that applies to it. To drop a name or a component, set `architecture.new_infra.exclude` in `.sdlc/config.json`.
+
+- **Decision records (#665)**: MADR files named `YYYY-MM-DD-<slug>.md`; only the default branch's `accepted` copy binds (`decisions.py binding`). `architecture_doc.py lint` gains `adr-name` and `adr-frontmatter`, the inventory an optional `Ring` column, and `work.py pr` refuses a branch that accepts or changes an accepted record. See [the standard](docs/architecture-doc.md#decision-records).
+- **New-infrastructure gate (#665)**: `risk-detect.sh` gains the category `new-infra` (needs python3; it says when it did not scan), `infra_scan.py check` is the review gesture, `decisions.py check-design` names the components a design must list as Blockers, and the plan-review and retro skills ask for `proposed` records. A repository-URL `system_root` is not judged. Tested offline with a `gh` stub; no real PR, no model run, and Cursor and Codex are unverified. See [new infrastructure](docs/architecture-doc.md#new-infrastructure).
+
 ## 1.0.44 — 2026-12-18 — provable plan-review verdicts, a Claude Code breaker route for sealed tests, and fixes
 
 Sealed tests can now start on a Claude Code host, and on a `process` or `command` reviewer route the plan-review verdict is read from the reviewer's own run.

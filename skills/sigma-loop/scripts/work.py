@@ -153,6 +153,18 @@ ENFORCEMENT_GATES = (
      "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
                   "`system_root` is read from the local config; a repository-URL `system_root` is not checked and "
                   "says so; the default-branch copy is as fresh as the last fetch"},
+    {"control": "New infrastructure needs an accepted decision record", "function": "_new_infra_review_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
+     "settings": ("architecture.system_root", "architecture.new_infra"),
+     "mechanism": "writes an approving PR review (`approve` or `unblock`) as `block` when the reviewed diff adds a "
+                  "listed broker, datastore, cache, queue, identity provider or observability backend "
+                  "(`infra-components.json`) and the PR description names no accepted decision record whose "
+                  "`applies_to` lists that component; anything it cannot read is a block",
+     "condition": "on by default, for PR reviews of a goal with a work record; only listed names in manifests, "
+                  "Dockerfiles, compose files, charts and values are seen (not lockfiles, `docs/**` or `.sdlc/**`); "
+                  "`architecture.new_infra.exclude` is read from the local, agent-editable config, so the gate is as "
+                  "strong as that file; a repository-URL `system_root` is not judged and says so; the default-branch "
+                  "copy is as fresh as the last fetch"},
     {"control": "Acceptance criteria are append-only", "function": "_acceptance_append_only_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",), "settings": (),
      "mechanism": "refuses `work.py commit`, `work.py pr`, `merge()` and the `work.py rebase` force-push (exit 4 "
@@ -1240,6 +1252,49 @@ def _known_flakes_review_refusal(sdlc_dir, goal, review_text):
             "review with `KNOWN-FLAKES: accept - <why>` or `KNOWN-FLAKES: reject - <why>`")
 
 
+def _new_infra_review_refusal(sdlc_dir, manifest):
+    """#665: None, or why an approving PR review may not stand: the generation's diff adds listed infrastructure
+    (`infra_scan.py`) that no accepted decision record both applies to and is named by id in the PR description.
+    Scans `base_ref...head_sha` of the generation, never the record's bare `base` (a local branch that may be stale or
+    absent). No PR or no worktree -> None; no hit -> None with no `gh` call; a repository-URL system_root is not judged
+    (nothing local could satisfy it). Anything that cannot be read is a refusal."""
+    pr_number = manifest.get("pr")
+    rec = _record(sdlc_dir, manifest.get("goal")) or {}
+    path = rec.get("worktree")
+    if pr_number is None or not path:
+        return None
+    tail = f" Unattended: run `git fetch {rec.get('remote') or 'origin'}`, then park the goal; do not retry."
+    try:
+        infra, decisions = _load("infra_scan"), _load("decisions")
+        url, _folder = decisions.records_folder(sdlc_dir, path)
+        if url:
+            print(f"work: decision records live at {url}: new-infra not judged", file=sys.stderr)
+            return None
+        base, head = manifest.get("base_ref"), manifest.get("head_sha")
+        if not base or not head:
+            raise ValueError("the review generation names no base_ref or head_sha")
+        hits = infra.scan(path, base, head, sdlc_dir)[0]
+        if not hits:
+            return None
+        slug, repo_refusal = _pr_repo(state.load_config(sdlc_dir), rec, _run)
+        if repo_refusal:
+            raise ValueError(repo_refusal)
+        body = _run(path, ["gh", "api", f"repos/{slug}/pulls/{pr_number}", "--jq", ".body"])
+        default = _default_branch(path, _run)
+        if not default:
+            raise ValueError("could not read the default branch")
+        bound = decisions.binding(path, sdlc_dir, rec["remote"], default)
+        missing = infra.uncovered(hits, bound.records, body)
+    except Exception as exc:                  # noqa: BLE001 - an unjudged change is never approved
+        return f"could not judge new-infra: {exc}.{tail}"
+    if not missing:
+        return None
+    return ("this PR adds infrastructure no accepted decision record covers: "
+            + "; ".join(infra.describe(hit, covering) for hit, covering in missing)
+            + ". Get an ADR whose `applies_to` names each component accepted, and add its id to the PR description "
+              "(an existing PR body is not rebuilt from later commits)." + tail)
+
+
 #: Under GitHub's 65,536-character comment limit with room for post_review's own header and marker.
 _MAX_POSTED_REASON = 60000
 
@@ -1267,6 +1322,10 @@ def _write_review_result(sdlc_dir, manifest, resolution_path, verdict, reason, w
             verdict, reason = "block", refusal + "\n\n" + (reason or "")
         elif partial:
             reason = (reason or "") + "\n\n" + partial      # where the owner reads the result
+        unrecorded = _new_infra_review_refusal(sdlc_dir, manifest)     # #665
+        if unrecorded:
+            print(f"work: the new-infra gate turned this review into a block:\n{unrecorded}", file=sys.stderr)
+            verdict, reason = "block", unrecorded + "\n\n" + (reason or "")
     result = {"generation_id": manifest["generation_id"], "brief_sha256": manifest["brief_sha256"],
               "pr": manifest.get("pr"), "head_sha": manifest.get("head_sha"),
               "resolution_sha256": hashlib.sha256(pathlib.Path(resolution_path).read_bytes()).hexdigest(),

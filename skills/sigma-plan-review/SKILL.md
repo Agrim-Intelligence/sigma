@@ -63,7 +63,7 @@ python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reviewer.py" run .sdlc /tmp/b
 `check` and `run` exit non-zero if the brief NAMES a shared scratch path (`check` also if it cannot be read): a file the maker can write and the reviewer reads is a maker→reviewer channel. Implementation content is not flagged. A non-zero `check` blocks dispatch on every mechanism, `subagent` included: fix the brief, dispatch only after `check` exits 0.
 
 ## 1. Forensic verification
-Every claim in the plan is a hypothesis. For each file path, function, line, or behavior it asserts, open the real code and classify it Correct / Partially correct / Incorrect, with a `file:line`.
+For each file path, function, line or behavior the plan asserts, open the real code and classify it Correct / Partially correct / Incorrect, with a `file:line`.
 
 ## 2. Adversarial robustness (assume it ships and a bug surfaces in two weeks)
 - **Caller sites (trace the blast radius across the WHOLE repo):** for every function/contract the plan changes, grep *all* callers — not just the files the plan names. A plan listing three files has a blast radius of every site that calls them: all handled, or a one-site patch with broken siblings?
@@ -76,6 +76,7 @@ Does each step serve the goal? What's over-built (YAGNI)? An interface, factory,
 `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/zones.py" check --goal "<goal>" --plan <plan>`: FIX-FIRST on
 `verdict: over`, quoting it. Each legacy row without `intent: yes` must be a seam edit (sprout or
 wrap), else FIX-FIRST. A bare `verdict: unknown` never rejects.
+An architecturally significant choice no accepted ADR records (`python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/decisions.py" binding` lists them) is FIX-FIRST: name it and require a `proposed` ADR draft before Implement starts.
 Run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`; exit 2 is FIX-FIRST.
 
 **Design principles** ([canon](../sigma-plan/references/design-principles.md)), each FIX-FIRST quoting the step: over-split, a plan adding modules with no complexity of their own or builder→factory→wrapper chains (P1→P11); merging coincidentally-equal code, when the decision test answers "no" (P10 B); a third copy of known duplicated knowledge (P10 A); inheritance for reuse (P9); a weakened contract (P3); a fat interface (P4); self-instantiated infrastructure (P5); ask-then-act on shared state that needs one "tell" (P8, review axis 2). An extension point without a force stays under the over-built rule above.
@@ -132,7 +133,7 @@ SOUND-WITH-REFINEMENTS) is recorded for the exact bytes of the plan on the branc
 The record is agent-written: it proves a verdict was recorded for these bytes, not that an independent reviewer produced it. Without a work record (`/sigma-goal` never runs `work.py start`) it keeps no file, mirrors the verdict to the journal, exits 0 and prints a note; with `gates.plan_review` on, `pr` then refuses unless it is recorded from the main checkout that ran `work.py start`.
 
 ## 5. Disposition — closing the loop on a FIX-FIRST
-When the revised plan returns, **give every finding an explicit disposition**, or the loop swallows findings silently or obeys a wrong one. Each needs its own `file:line`; "the review seems right" is not evidence.
+When the revised plan returns, **give every finding an explicit disposition**. Each needs its own `file:line`.
 
 - **Accept** — the finding is real. Confirm it in the code first, then change the plan and cite what
   confirmed it.
@@ -143,7 +144,7 @@ When the revised plan returns, **give every finding an explicit disposition**, o
 
 **The review can also be wrong.** It is a hypothesis, as the plan was in §1: a finding that claims a file or function doesn't exist is checked against the filesystem before it is accepted.
 
-**Structural over patchwork**, except in a legacy file without `intent: yes`, where the seam patch is the scope. If a finding proposes a one-site patch where a shared fix is feasible, reject the approach and propose the structural one; if patchwork is the right scope, leave a tracked item for the structural fix.
+**Structural over patchwork**, except in a legacy file without `intent: yes`, where the seam patch is the scope. If a finding proposes a one-site patch where a shared fix is feasible, reject the approach and propose the structural one; if patchwork is right, track the structural fix.
 
 **Regen threshold.** If more than half the findings are substantive (not surface corrections like a stale line number), recommend regenerating the plan from the goal rather than patching.
 
@@ -157,5 +158,5 @@ revision loop above continues at the current tier. Interactive runs have a human
 
 Record the rejections in the goal's audit trail —
 Run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/loop.py" note .sdlc "<goal>" - <<'SIGMA_NOTE'` with body `plan-review: <what was rejected and why>` (stdin, quoted heredoc; #713).
-— which comments the issue in github mode and appends to `.sdlc/journey/` locally. Write down a *rejected* finding: accepted ones show in the revised plan, the reasoning for overruling a reviewer exists nowhere else.
+— which comments the issue in github mode and appends to `.sdlc/journey/` locally. Write down *rejected* findings: nothing else records why.
 

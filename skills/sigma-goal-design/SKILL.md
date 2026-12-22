@@ -133,6 +133,11 @@ Produce, explicitly:
   Dossier** (step 1). Never assume it away; list it so a human (or `goal-review`) can weigh in.
 - **Blockers** — anything that must be resolved before implementation could start (a missing
   dependency, an undecided upstream contract, a destructive/irreversible step).
+- **Decision records** — list every new broker, datastore, cache, queue, identity provider or observability backend
+  the design adds, and run
+  `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/decisions.py" check-design .sdlc/design/<n>.md --component "<name>"`
+  (repeat `--component`). Each component it reports is a **Blocker**: a decision record for it must be accepted first.
+  Exit 2 means it could not tell; say so as a Blocker too.
 
 Seeds, Out of scope, Doubts and Blockers are **numbered** — `S-1`, `X-1`, `D-1`, `B-1`, upward in
 the order you write them — because every consumer of these lists has to cite items back and none
