@@ -432,6 +432,14 @@ def test_documented_gesture_red_on_stripped_fixture():
     assert green.returncode == 0, green.stdout + green.stderr
 
 
+def one_finding_both_ways(tmp_path, d, *needles):
+    """`one_finding` through `run`, then again through the gesture the docs give."""
+    one_finding(check(tmp_path, d), *needles)
+    gesture = documented_gesture().replace("<file>", shlex.quote(str(tmp_path / "f.json")))
+    one_finding(subprocess.run(shlex.split(gesture), capture_output=True, text=True, cwd=str(TREE), env=ENV,
+                               timeout=120), *needles)
+
+
 # ---------------------------------------------------------------- 1.1 (#1981): decisions, goals, files
 NODE_TYPES_1_0 = ["Service", "Repo", "Team", "Endpoint", "Topic", "Schema", "Datastore", "Function", "Feature",
                   "BusinessRule", "ADR"]
@@ -454,6 +462,28 @@ ENDPOINTS = {
     "imports": (CODE, CODE),
     "contains": (CODE, ["Function"]),
     "tested_by": (CODE, CODE),
+}
+INTENT_EDGES = ["governs", "supersedes", "decided_in", "planned"]
+
+
+def _attr(kind, required=False, values=None):
+    rule = {"kind": kind, "required": required}
+    if values:
+        rule["values"] = values
+    return rule
+
+
+STATUSES = ["proposed", "accepted", "superseded", "deprecated"]
+#: The expected attribute table, written out here so that a dropped or changed schema row fails.
+ATTRIBUTES = {
+    "ADR": {"status": _attr("enum", values=STATUSES), "date": _attr("date"), "statement": _attr("text"),
+            "must_not": _attr("text"), "revisit_when": _attr("text"), "rejected_options": _attr("texts")},
+    "PDR": {"status": _attr("enum", True, STATUSES), "date": _attr("date"), "statement": _attr("text", True),
+            "must_not": _attr("text", True), "revisit_when": _attr("text"), "rejected_options": _attr("texts")},
+    "GoalDecision": {"how": _attr("enum", True, ["autonomous", "human", "imported"]),
+                     "status": _attr("enum", values=STATUSES), "date": _attr("date"), "choice": _attr("text"),
+                     "reason": _attr("text")},
+    "Goal": {"state": _attr("enum", values=["open", "closed"])},
 }
 
 ADR_OLD, ADR_NEW = "ADR:billing/2026-10-01-queue", "ADR:billing/2026-11-01-stream"
@@ -625,6 +655,38 @@ def test_superseded_scope_and_single_finding(tmp_path):
     one_finding(check(tmp_path, d), "endpoints")
 
 
+def test_only_a_supersedes_edge_supersedes(tmp_path):
+    # another edge type into a superseded decision does not stand in for the supersedes edge
+    d = valid11()
+    i, _ = node(d, ADR_OLD)
+    drop_supersedes(d, ADR_OLD)
+    edge(d, "governs", PDR_NEW, ADR_OLD)
+    one_finding_both_ways(tmp_path, d, "nodes[%d]" % i, ADR_OLD, "no supersedes edge")
+    # ... and does not demand that an accepted decision be superseded
+    d = valid11()
+    edge(d, "governs", PDR_NEW, ADR_NEW)
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_malformed_from_demands_no_superseded_status(tmp_path):
+    d = valid11()
+    edge(d, "supersedes", "nonsense", ADR_NEW)
+    one_finding_both_ways(tmp_path, d, "edges[%d]" % (len(d["edges"]) - 1), '"from"')
+
+
+def test_mismatched_id_prefix_is_not_judged_for_supersession(tmp_path):
+    d = valid11()
+    d["nodes"].append({"id": "PDR:billing/mislabelled", "type": "ADR", "name": "x", "status": "superseded"})
+    one_finding_both_ways(tmp_path, d, "nodes[%d]" % (len(d["nodes"]) - 1), "does not match id prefix")
+
+
+def test_first_of_duplicate_decisions_is_the_one_judged(tmp_path):
+    d = valid11()
+    d["nodes"].append(dict(node(d, ADR_NEW)[1], status="superseded"))
+    one_finding_both_ways(tmp_path, d, "nodes[%d]" % (len(d["nodes"]) - 1), "duplicate")
+
+
 DELETE = object()
 ATTRIBUTE_CASES = [
     ("pdr-status-absent", PDR_NEW, "status", DELETE),
@@ -778,15 +840,19 @@ def test_anchor_fault_is_one_finding(tmp_path):
 
 def test_premise_eligible_intent_rule():
     m = load_module()
-    doc, human, static = ({"source": s} for s in ("doc", "human", "static"))
-    for etype in ("governs", "supersedes", "decided_in", "planned"):
+    doc, human = ({"source": s} for s in ("doc", "human"))
+    assert schema_doc().get("intent_edges") == INTENT_EDGES
+    for etype in INTENT_EDGES:
         assert m.premise_eligible({"type": etype, "evidence": [doc]}) is True, etype
-    for etype in ("calls", "reused", "changed", "blocked_by", None, ["governs"], 5):
+    others = [e for e in EDGE_TYPES_1_0 + list(NEW_EDGE_TYPES) if e not in INTENT_EDGES]
+    for etype in others + [None, ["governs"], 5]:
         assert m.premise_eligible({"type": etype, "evidence": [doc]}) is False, etype
+    # only `doc` is limited to intent edges
+    for source in ("contract", "static", "trace", "human"):
+        assert m.premise_eligible({"type": "calls", "evidence": [{"source": source}]}) is True, source
     assert m.premise_eligible({"evidence": [doc]}) is False
     assert m.premise_eligible({"type": "governs", "evidence": "doc"}) is False
     assert m.premise_eligible({"type": "calls", "evidence": [doc, human]}) is True
-    assert m.premise_eligible({"type": "calls", "evidence": [static]}) is True
 
 
 def _row(text, *first_cells):
@@ -806,9 +872,8 @@ def test_docs_state_v11_rules():
         assert re.findall(r"`([A-Za-z]+)`", cells[1]) == froms, cells
         assert [t for t in re.findall(r"`([A-Za-z]+)`", cells[2]) if t != "from"] == tos, cells
     assert "same type" in _row(text, "supersedes")[2]
-    attributes = schema_doc().get("attributes", {})
-    assert set(attributes) == {"ADR", "PDR", "GoalDecision", "Goal"}
-    for ntype, rules in attributes.items():
+    assert schema_doc().get("attributes") == ATTRIBUTES
+    for ntype, rules in ATTRIBUTES.items():
         for attribute, rule in rules.items():
             cells = _row(text, ntype, attribute)
             assert cells[-1] == ("yes" if rule["required"] else "no"), cells
