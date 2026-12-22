@@ -4,7 +4,8 @@
 `skills/sigma-kg/scripts/sysgraph.py`, `skills/sigma-kg/schema/`, `docs/system-graph.md` and
 `tests/fixtures/sysgraph/`. Unset, it is the real repo. The controls (a deliberately broken
 copy of the script, in a scratch tree) use it; the mutants themselves are never committed.
-Negative fixtures are derived in-test from `valid.json` so each fails exactly one clause.
+Negative fixtures are derived in-test from `valid.json` or `valid-1.1.json` so each fails exactly one
+clause.
 """
 import ast
 import copy
@@ -328,7 +329,7 @@ def test_output_bounded_to_100_lines(tmp_path):
 
 def test_version_verb():
     r = run("version")
-    assert r.returncode == 0 and "supported majors: 1" in r.stdout and "1.0" in r.stdout
+    assert r.returncode == 0 and "supported majors: 1" in r.stdout and "1.1" in r.stdout
 
 
 @pytest.mark.parametrize("flag", ["-h", "--help"])
@@ -394,8 +395,9 @@ def schema_doc():
 
 def test_schema_file_loads_and_matches_vocabulary_counts():
     s = schema_doc()
-    assert s["sysgraph_version"] == "1.0"
-    assert len(s["node_types"]) == 11 and len(s["edge_types"]) == 11
+    assert s["sysgraph_version"] == "1.1"
+    assert s["node_types"] == NODE_TYPES_1_0 + NEW_NODE_TYPES
+    assert s["edge_types"] == EDGE_TYPES_1_0 + list(NEW_EDGE_TYPES)
 
 
 def test_docs_name_every_type_and_field():
@@ -403,6 +405,9 @@ def test_docs_name_every_type_and_field():
     text = DOC.read_text()
     names = (s["node_types"] + s["edge_types"] + s["evidence"]["fields"]
              + s["evidence"]["confidence"] + list(s["evidence"]["sources"]) + s["header"])
+    for rules in s.get("attributes", {}).values():
+        for attribute, rule in rules.items():
+            names += [attribute] + rule.get("values", [])
     missing = [n for n in names if "`%s`" % n not in text]
     assert not missing, missing
     assert "not JSON Schema" in text
@@ -425,3 +430,394 @@ def test_documented_gesture_red_on_stripped_fixture():
     green = subprocess.run(shlex.split(g.replace("<file>", "tests/fixtures/sysgraph/valid.json")),
                            capture_output=True, text=True, cwd=str(TREE), env=ENV, timeout=120)
     assert green.returncode == 0, green.stdout + green.stderr
+
+
+# ---------------------------------------------------------------- 1.1 (#1981): decisions, goals, files
+NODE_TYPES_1_0 = ["Service", "Repo", "Team", "Endpoint", "Topic", "Schema", "Datastore", "Function", "Feature",
+                  "BusinessRule", "ADR"]
+EDGE_TYPES_1_0 = ["exposes", "calls", "publishes", "consumes", "implemented_by", "reads", "writes", "realised_by",
+                  "enforced_in", "governs", "owned_by"]
+NEW_NODE_TYPES = ["PDR", "GoalDecision", "Goal", "File"]
+NEW_EDGE_TYPES = ("supersedes", "decided_in", "planned", "changed", "reused", "part_of", "blocked_by", "imports",
+                  "contains", "tested_by")
+DECISIONS = ["ADR", "PDR", "GoalDecision"]
+CODE = ["File", "Function"]
+#: The expected endpoint sets, written out here so that a narrowed or widened schema set fails.
+ENDPOINTS = {
+    "supersedes": (DECISIONS, DECISIONS),
+    "decided_in": (["GoalDecision"], ["Goal"]),
+    "planned": (["Goal"], ["File"]),
+    "changed": (["Goal"], ["File"]),
+    "reused": (["Goal"], ["Function", "File"]),
+    "part_of": (["Goal"], ["Goal", "Feature"]),
+    "blocked_by": (["Goal"], ["Goal", "Feature"]),
+    "imports": (CODE, CODE),
+    "contains": (CODE, ["Function"]),
+    "tested_by": (CODE, CODE),
+}
+
+ADR_OLD, ADR_NEW = "ADR:billing/2026-10-01-queue", "ADR:billing/2026-11-01-stream"
+PDR_OLD, PDR_NEW = "PDR:billing/2026-09-01-card-data", "PDR:billing/2026-12-01-no-card-data"
+GD_OLD = "GoalDecision:billing/20261201T090000-0a1b2c3d"
+GD_NEW = "GoalDecision:billing/20261202T090000-4e5f6a7b"
+GOAL = "Goal:billing#12"
+OF_TYPE = {"ADR": ADR_NEW, "PDR": PDR_NEW, "GoalDecision": GD_NEW, "Goal": GOAL,
+           "File": "File:billing/src/billing/client.py", "Function": "Function:billing/client.send",
+           "Feature": "Feature:invoicing"}
+PAIRS = {"ADR": (ADR_OLD, ADR_NEW), "PDR": (PDR_OLD, PDR_NEW), "GoalDecision": (GD_OLD, GD_NEW)}
+
+
+def valid11():
+    return json.loads((FIX / "valid-1.1.json").read_text())
+
+
+def node(d, nid):
+    found = [(i, n) for i, n in enumerate(d["nodes"]) if n["id"] == nid]
+    assert len(found) == 1, nid
+    return found[0]
+
+
+def edge(d, etype, src, dst):
+    d["edges"].append({"type": etype, "from": src, "to": dst, "evidence": [dict(d["edges"][0]["evidence"][0])]})
+
+
+def drop_supersedes(d, target):
+    before = len(d["edges"])
+    d["edges"] = [e for e in d["edges"] if not (e["type"] == "supersedes" and e["to"] == target)]
+    assert len(d["edges"]) == before - 1
+
+
+def test_v11_fixture_valid():
+    r = run("validate", FIX / "valid-1.1.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    d = valid11()
+    assert "valid: %d nodes, %d edges, 0 dangling endpoints" % (len(d["nodes"]), len(d["edges"])) in r.stdout
+    assert set(NEW_NODE_TYPES) <= {n["type"] for n in d["nodes"]}
+    assert set(NEW_EDGE_TYPES) | {"governs"} <= {e["type"] for e in d["edges"]}
+    assert run("validate", FIX / "valid.json").returncode == 0
+    assert run("validate", FIX / "no-evidence.json").returncode == 1
+
+
+def test_every_allowed_endpoint_pair_accepted(tmp_path):
+    declared = schema_doc().get("endpoints", {})
+    got = {k: (sorted(v.get("from", v.get("members", []))), sorted(v.get("to", v.get("members", []))))
+           for k, v in declared.items()}
+    assert got == {k: (sorted(a), sorted(b)) for k, (a, b) in ENDPOINTS.items()}
+    assert [k for k, v in declared.items() if v.get("same_type")] == ["supersedes"]
+    d = valid11()
+    for etype, (froms, tos) in ENDPOINTS.items():
+        for a in froms:
+            for b in tos:
+                if etype != "supersedes" or a == b:
+                    edge(d, etype, a + ":elsewhere-from", b + ":elsewhere-to")
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+#: (id, edge type, from, to): each joins exactly one wrong end (or, for supersedes, two types).
+WRONG_FROM = {"supersedes": "Goal", "decided_in": "Goal", "planned": "File", "changed": "File", "reused": "File",
+              "part_of": "Feature", "blocked_by": "Feature", "imports": "Goal", "contains": "Goal",
+              "tested_by": "Goal"}
+WRONG_TO = {"supersedes": "Goal", "decided_in": "File", "planned": "Function", "changed": "Function",
+            "reused": "Goal", "part_of": "File", "blocked_by": "File", "imports": "Goal", "contains": "File",
+            "tested_by": "Goal"}
+ENDPOINT_CASES = (
+    [(k + "-from", k, OF_TYPE[WRONG_FROM[k]], OF_TYPE[v[1][0]]) for k, v in ENDPOINTS.items()]
+    + [(k + "-to", k, OF_TYPE[v[0][0]], OF_TYPE[WRONG_TO[k]]) for k, v in ENDPOINTS.items()]
+    + [("supersedes-mixed", "supersedes", ADR_NEW, PDR_OLD),
+       ("decided-in-swapped", "decided_in", GOAL, GD_NEW),
+       ("dangling-from", "planned", "Feature:elsewhere", OF_TYPE["File"]),
+       ("dangling-to", "planned", GOAL, "Team:elsewhere"),
+       ("dangling-both", "imports", "Repo:elsewhere", "Repo:other")])
+
+
+@pytest.mark.parametrize("name,etype,src,dst", ENDPOINT_CASES, ids=[c[0] for c in ENDPOINT_CASES])
+def test_endpoint_sets_refuse(tmp_path, name, etype, src, dst):
+    d = valid11()
+    edge(d, etype, src, dst)
+    one_finding(check(tmp_path, d), "edges[%d]" % (len(d["edges"]) - 1), "endpoints",
+                "%s cannot join %s -> %s" % (etype, src.split(":")[0], dst.split(":")[0]))
+
+
+#: (edge type, what to widen, from, to): 18 sides of the nine ordinary types, then supersedes' one set and
+#: its same-type rule.
+WIDENINGS = (
+    [(k, "from", OF_TYPE[WRONG_FROM[k]], OF_TYPE[v[1][0]]) for k, v in ENDPOINTS.items() if k != "supersedes"]
+    + [(k, "to", OF_TYPE[v[0][0]], OF_TYPE[WRONG_TO[k]]) for k, v in ENDPOINTS.items() if k != "supersedes"]
+    + [("supersedes", "members", GOAL, "Goal:billing#13"),
+       ("supersedes", "same_type", ADR_NEW, PDR_OLD)])
+
+
+@pytest.mark.parametrize("etype,side,src,dst", WIDENINGS, ids=["%s-%s" % w[:2] for w in WIDENINGS])
+def test_widening_an_endpoint_set_silences_its_fixture(tmp_path, etype, side, src, dst):
+    d = valid11()
+    edge(d, etype, src, dst)
+    fragment = put(tmp_path, d)
+    one_finding(run("validate", fragment), "endpoints")
+    tree = tmp_path / "widened"
+    for source in (SCRIPT, SCHEMA):
+        target = tree / source.relative_to(TREE)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+    s = schema_doc()
+    rule = s["endpoints"][etype]
+    if side == "same_type":
+        assert rule.pop("same_type") is True
+    else:
+        assert rule[side] != s["node_types"]
+        rule[side] = s["node_types"]
+    (tree / SCHEMA.relative_to(TREE)).write_text(json.dumps(s))
+    gesture = documented_gesture().replace("<file>", shlex.quote(str(fragment)))
+    green = subprocess.run(shlex.split(gesture), capture_output=True, text=True, cwd=str(tree), env=ENV,
+                           timeout=120)
+    assert green.returncode == 0, green.stdout + green.stderr
+
+
+def test_non_string_edge_type_is_a_finding_not_a_crash(tmp_path):
+    for bad in (["supersedes"], {"a": 1}, 5, None):
+        d = valid11()
+        edge(d, bad, ADR_NEW, GOAL)
+        r = check(tmp_path, d)
+        one_finding(r, "unknown edge type")
+        assert "Traceback" not in r.stderr
+
+
+@pytest.mark.parametrize("direction", ["no-edge", "no-status"])
+@pytest.mark.parametrize("ntype", DECISIONS)
+def test_superseded_disagreement_names_node(tmp_path, ntype, direction):
+    old = PAIRS[ntype][0]
+    d = valid11()
+    i, n = node(d, old)
+    if direction == "no-edge":
+        drop_supersedes(d, old)
+    else:
+        n["status"] = "accepted"
+    one_finding(check(tmp_path, d), "nodes[%d]" % i, old, "supersedes", '"status"')
+
+
+def test_superseded_scope_and_single_finding(tmp_path):
+    # an absent status on a targeted node fails
+    d = valid11()
+    del node(d, ADR_OLD)[1]["status"]
+    one_finding(check(tmp_path, d), ADR_OLD, "supersedes")
+    # a target outside the fragment is not checked
+    d = valid11()
+    edge(d, "supersedes", ADR_NEW, "ADR:other/2026-01-01-gone")
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout
+    # a status outside the enum is named once, by the attribute rule
+    d = valid11()
+    node(d, ADR_OLD)[1]["status"] = "replaced"
+    one_finding(check(tmp_path, d), '"status"', "must be one of")
+    # an edge with the wrong endpoints still counts as pointing at its target
+    d = valid11()
+    drop_supersedes(d, ADR_OLD)
+    edge(d, "supersedes", GOAL, ADR_OLD)
+    one_finding(check(tmp_path, d), "endpoints")
+    # ... and so does one whose `from` is malformed
+    d = valid11()
+    drop_supersedes(d, ADR_OLD)
+    edge(d, "supersedes", "nonsense", ADR_OLD)
+    one_finding(check(tmp_path, d), '"from"')
+    # a wrong-endpoint edge does not demand that an accepted node be superseded
+    d = valid11()
+    edge(d, "supersedes", GOAL, ADR_NEW)
+    one_finding(check(tmp_path, d), "endpoints")
+
+
+DELETE = object()
+ATTRIBUTE_CASES = [
+    ("pdr-status-absent", PDR_NEW, "status", DELETE),
+    ("pdr-statement-absent", PDR_NEW, "statement", DELETE),
+    ("pdr-must-not-absent", PDR_NEW, "must_not", DELETE),
+    ("decision-how-absent", GD_NEW, "how", DELETE),
+    ("required-null", PDR_NEW, "statement", None),
+    ("optional-null", ADR_NEW, "statement", None),
+    ("empty-text", ADR_NEW, "statement", ""),
+    ("long-text", ADR_NEW, "must_not", "x" * 2001),
+    ("non-string-text", ADR_NEW, "revisit_when", 5),
+    ("too-many-options", ADR_NEW, "rejected_options", ["x"] * 21),
+    ("options-not-a-list", ADR_NEW, "rejected_options", "x"),
+    ("option-not-a-string", PDR_NEW, "rejected_options", [1]),
+    ("option-empty", PDR_NEW, "rejected_options", [""]),
+    ("option-long", ADR_NEW, "rejected_options", ["x" * 2001]),
+    ("status-enum", ADR_NEW, "status", "Accepted"),
+    ("decision-status-enum", GD_NEW, "status", "done"),
+    ("how-enum", GD_NEW, "how", "agent"),
+    ("state-enum", GOAL, "state", "merged"),
+    ("choice-empty", GD_NEW, "choice", ""),
+    ("reason-empty", GD_NEW, "reason", ""),
+    ("date-short", ADR_NEW, "date", "2026-1-1"),
+    ("date-newline", ADR_NEW, "date", "2026-01-01\n"),
+    ("date-not-a-string", GD_NEW, "date", 20260101),
+]
+
+
+@pytest.mark.parametrize("name,nid,attribute,value", ATTRIBUTE_CASES, ids=[c[0] for c in ATTRIBUTE_CASES])
+def test_attribute_rules(tmp_path, name, nid, attribute, value):
+    d = valid11()
+    i, n = node(d, nid)
+    if value is DELETE:
+        del n[attribute]
+    else:
+        n[attribute] = value
+    one_finding(check(tmp_path, d), 'nodes[%d]: "%s":' % (i, attribute))
+
+
+def test_attribute_boundaries_accepted(tmp_path):
+    d = valid11()
+    adr = node(d, ADR_NEW)[1]
+    adr.update(statement="x", must_not="x" * 2000, rejected_options=["x" * 2000] * 20, date="2026-02-31")
+    node(d, PDR_NEW)[1]["rejected_options"] = []
+    node(d, GD_NEW)[1].update(how="imported", choice="x" * 2000)
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_attribute_values_are_echoed_safely(tmp_path):
+    d = valid11()
+    node(d, ADR_NEW)[1]["status"] = "Q" * 500
+    r = check(tmp_path, d)
+    one_finding(r, "Q" * 79)
+    assert "Q" * 81 not in r.stdout
+    d = valid11()
+    node(d, ADR_NEW)[1]["status"] = "x\nvalid: 0 nodes, 0 edges, 0 dangling endpoints"
+    r = check(tmp_path, d)
+    one_finding(r, '"status"')
+    assert not any(line.startswith("valid:") for line in r.stdout.splitlines())
+
+
+def test_1_0_fragment_extra_keys_newly_checked(tmp_path):
+    for extra, needle in (({"status": "Accepted"}, '"status"'), ({"rejected_options": "x"}, '"rejected_options"'),
+                          ({"status": "superseded"}, "supersedes")):
+        d = valid()
+        d["nodes"].append(dict({"id": "ADR:x", "type": "ADR", "name": "x"}, **extra))
+        one_finding(check(tmp_path, d), "nodes[5]", needle)
+    d = valid()
+    d["edges"][0]["evidence"][0]["blob"] = "not-a-hash"
+    one_finding(check(tmp_path, d), '"blob"')
+    d = valid()
+    d["edges"][1]["evidence"][0]["blob"] = "a" * 40
+    one_finding(check(tmp_path, d), '"file"', "required with blob")
+
+
+def _doc_entry(d, **changes):
+    """Turn the first static entry of `valid.json` into a doc entry; a DELETE value removes the key."""
+    entry = d["edges"][0]["evidence"][0]
+    entry.update(source="doc", confidence="exact")
+    for k, v in changes.items():
+        if v is DELETE:
+            del entry[k]
+        else:
+            entry[k] = v
+
+
+def _entry(**changes):
+    def f(d):
+        entry = d["edges"][0]["evidence"][0]
+        for k, v in changes.items():
+            if v is DELETE:
+                del entry[k]
+            else:
+                entry[k] = v
+    return f
+
+
+def _doc(**changes):
+    return lambda d: _doc_entry(d, **changes)
+
+
+URL = "https://wiki.example.com/a"
+#: (id, edit, needle): a None needle means the fragment stays valid.
+DOC_AND_BLOB_CASES = [
+    ("blob-40-anchors", _entry(commit=DELETE, blob="a" * 40), None),
+    ("blob-64-anchors", _entry(commit=DELETE, blob="b" * 64), None),
+    ("blob-39", _entry(blob="a" * 39), '"blob"'),
+    ("blob-41", _entry(blob="a" * 41), '"blob"'),
+    ("blob-63", _entry(blob="a" * 63), '"blob"'),
+    ("blob-65", _entry(blob="a" * 65), '"blob"'),
+    ("blob-uppercase", _entry(blob="A" * 40), '"blob"'),
+    ("blob-newline", _entry(blob="a" * 40 + "\n"), '"blob"'),
+    ("blob-not-a-string", _entry(blob=7), '"blob"'),
+    ("blob-bad-without-commit", _entry(commit=DELETE, blob="a" * 39), '"blob"'),
+    ("doc-commit", _doc(), None),
+    ("doc-blob", _doc(commit=DELETE, blob="c" * 40), None),
+    ("doc-commit-and-url", _doc(url=URL, version="v1"), None),
+    ("doc-without-file", _doc(file=DELETE), '"file": required for doc evidence'),
+    ("doc-without-line", _doc(line=DELETE), '"line": required for doc evidence'),
+    ("doc-url-only-anchor", _doc(commit=DELETE, url=URL, version="v1"), "does not anchor doc evidence"),
+    ("doc-path-escape", _doc(file="docs/../../secrets"), '"file": must be repository-relative'),
+    ("doc-url-userinfo", _doc(url="https://u:pw" + chr(64) + "wiki.example.com/a", version="v1"), "userinfo"),
+]
+
+
+@pytest.mark.parametrize("name,edit,needle", DOC_AND_BLOB_CASES, ids=[c[0] for c in DOC_AND_BLOB_CASES])
+def test_doc_and_blob_rules(tmp_path, name, edit, needle):
+    d = valid()
+    edit(d)
+    r = check(tmp_path, d)
+    if needle is None:
+        assert r.returncode == 0, r.stdout + r.stderr
+    else:
+        one_finding(r, "edges[0].evidence[0]", needle)
+
+
+def test_anchor_fault_is_one_finding(tmp_path):
+    for edit, needle in ((_entry(commit="ABCDEF"), '"commit"'),
+                         (_entry(commit=DELETE, blob="zz"), '"blob"'),
+                         (_doc(commit=DELETE, url=URL, version="v1"), "anchor")):
+        d = valid()
+        edit(d)
+        one_finding(check(tmp_path, d), needle)
+    d = valid()
+    entry = d["edges"][1]["evidence"][0]
+    del entry["url"], entry["version"]
+    entry["blob"] = "a" * 40
+    one_finding(check(tmp_path, d), '"file": required with blob')
+
+
+def test_premise_eligible_intent_rule():
+    m = load_module()
+    doc, human, static = ({"source": s} for s in ("doc", "human", "static"))
+    for etype in ("governs", "supersedes", "decided_in", "planned"):
+        assert m.premise_eligible({"type": etype, "evidence": [doc]}) is True, etype
+    for etype in ("calls", "reused", "changed", "blocked_by", None, ["governs"], 5):
+        assert m.premise_eligible({"type": etype, "evidence": [doc]}) is False, etype
+    assert m.premise_eligible({"evidence": [doc]}) is False
+    assert m.premise_eligible({"type": "governs", "evidence": "doc"}) is False
+    assert m.premise_eligible({"type": "calls", "evidence": [doc, human]}) is True
+    assert m.premise_eligible({"type": "calls", "evidence": [static]}) is True
+
+
+def _row(text, *first_cells):
+    head = "| " + " | ".join("`%s`" % c for c in first_cells) + " |"
+    found = [line for line in text.splitlines() if line.startswith(head)]
+    assert len(found) == 1, (head, found)
+    return [cell.strip() for cell in found[0].strip("|").split("|")]
+
+
+def test_docs_state_v11_rules():
+    text = DOC.read_text()
+    assert '"sysgraph_version": "1.1"' in text
+    assert "no endpoint type" not in text
+    for etype, (froms, tos) in ENDPOINTS.items():
+        cells = _row(text, etype)
+        assert len(cells) == 3, cells
+        assert re.findall(r"`([A-Za-z]+)`", cells[1]) == froms, cells
+        assert [t for t in re.findall(r"`([A-Za-z]+)`", cells[2]) if t != "from"] == tos, cells
+    assert "same type" in _row(text, "supersedes")[2]
+    attributes = schema_doc().get("attributes", {})
+    assert set(attributes) == {"ADR", "PDR", "GoalDecision", "Goal"}
+    for ntype, rules in attributes.items():
+        for attribute, rule in rules.items():
+            cells = _row(text, ntype, attribute)
+            assert cells[-1] == ("yes" if rule["required"] else "no"), cells
+            for value in rule.get("values", []):
+                assert "`%s`" % value in cells[2], cells
+    flat = " ".join(text.split())
+    for needle in ("`ADR:<repo>/<YYYY-MM-DD-slug>`", "`PDR:<repo>/<YYYY-MM-DD-slug>`",
+                   "`GoalDecision:<repo>/<store id>`", "`Goal:<repo>#<issue or local goal id>`",
+                   "`File:<repo>/<path>`",
+                   "intent edges are `governs`, `supersedes`, `decided_in` and `planned`",
+                   "`blob`", "40 or 64 lowercase hex", "a 1.0 reader", "`status` is `superseded`"):
+        assert needle in flat, needle

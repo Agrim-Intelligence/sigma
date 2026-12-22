@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **System graph fragments are now sysgraph 1.1: decision, goal and file nodes (#1981)**: new node types `PDR`, `GoalDecision`, `Goal` and `File`, and edge types `supersedes`, `decided_in`, `planned`, `changed`, `reused`, `part_of`, `blocked_by`, `imports`, `contains` and `tested_by`. `sysgraph.py validate` now checks node attributes, the endpoint types of the ten new edges, that a `superseded` status and its `supersedes` edges agree, a `doc` evidence source (a premise only on `governs`, `supersedes`, `decided_in` and `planned`) and a `blob` content-hash anchor. **Changed:** a 1.0 fragment that passed before is refused if an `ADR` node has a `status`, `date`, `statement`, `must_not`, `revisit_when` or `rejected_options` key that breaks its rule, if an `ADR` node has `status` `superseded`, or if an evidence entry has a `blob` key that is malformed or has no `file`. A 1.0 reader refuses the new types, the `doc` source and a `blob`-only anchor. Nothing produces these fragments yet; this is the format and its validator only. See [system graph](docs/system-graph.md)
+
 ## 1.0.44 — 2026-12-18 — provable plan-review verdicts, a Claude Code breaker route for sealed tests, and fixes
 
 Sealed tests can now start on a Claude Code host, and on a `process` or `command` reviewer route the plan-review verdict is read from the reviewer's own run.

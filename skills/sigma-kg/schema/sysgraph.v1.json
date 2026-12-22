@@ -1,22 +1,66 @@
 {
-  "sysgraph_version": "1.0",
+  "sysgraph_version": "1.1",
   "note": "Sigma's own vocabulary-and-rules document, read by skills/sigma-kg/scripts/sysgraph.py. It is NOT JSON Schema.",
   "header": ["sysgraph_version", "repo", "nodes", "edges"],
-  "node_types": ["Service", "Repo", "Team", "Endpoint", "Topic", "Schema", "Datastore", "Function", "Feature", "BusinessRule", "ADR"],
-  "edge_types": ["exposes", "calls", "publishes", "consumes", "implemented_by", "reads", "writes", "realised_by", "enforced_in", "governs", "owned_by"],
+  "node_types": ["Service", "Repo", "Team", "Endpoint", "Topic", "Schema", "Datastore", "Function", "Feature", "BusinessRule", "ADR", "PDR", "GoalDecision", "Goal", "File"],
+  "edge_types": ["exposes", "calls", "publishes", "consumes", "implemented_by", "reads", "writes", "realised_by", "enforced_in", "governs", "owned_by", "supersedes", "decided_in", "planned", "changed", "reused", "part_of", "blocked_by", "imports", "contains", "tested_by"],
+  "intent_edges": ["governs", "supersedes", "decided_in", "planned"],
+  "superseding": ["ADR", "PDR", "GoalDecision"],
+  "endpoints": {
+    "supersedes": {"members": ["ADR", "PDR", "GoalDecision"], "same_type": true},
+    "decided_in": {"from": ["GoalDecision"], "to": ["Goal"]},
+    "planned": {"from": ["Goal"], "to": ["File"]},
+    "changed": {"from": ["Goal"], "to": ["File"]},
+    "reused": {"from": ["Goal"], "to": ["Function", "File"]},
+    "part_of": {"from": ["Goal"], "to": ["Goal", "Feature"]},
+    "blocked_by": {"from": ["Goal"], "to": ["Goal", "Feature"]},
+    "imports": {"from": ["File", "Function"], "to": ["File", "Function"]},
+    "contains": {"from": ["File", "Function"], "to": ["Function"]},
+    "tested_by": {"from": ["File", "Function"], "to": ["File", "Function"]}
+  },
+  "limits": {"text": 2000, "list": 20},
+  "attributes": {
+    "ADR": {
+      "status": {"kind": "enum", "required": false, "values": ["proposed", "accepted", "superseded", "deprecated"]},
+      "date": {"kind": "date", "required": false},
+      "statement": {"kind": "text", "required": false},
+      "must_not": {"kind": "text", "required": false},
+      "revisit_when": {"kind": "text", "required": false},
+      "rejected_options": {"kind": "texts", "required": false}
+    },
+    "PDR": {
+      "status": {"kind": "enum", "required": true, "values": ["proposed", "accepted", "superseded", "deprecated"]},
+      "date": {"kind": "date", "required": false},
+      "statement": {"kind": "text", "required": true},
+      "must_not": {"kind": "text", "required": true},
+      "revisit_when": {"kind": "text", "required": false},
+      "rejected_options": {"kind": "texts", "required": false}
+    },
+    "GoalDecision": {
+      "how": {"kind": "enum", "required": true, "values": ["autonomous", "human", "imported"]},
+      "status": {"kind": "enum", "required": false, "values": ["proposed", "accepted", "superseded", "deprecated"]},
+      "date": {"kind": "date", "required": false},
+      "choice": {"kind": "text", "required": false},
+      "reason": {"kind": "text", "required": false}
+    },
+    "Goal": {
+      "state": {"kind": "enum", "required": false, "values": ["open", "closed"]}
+    }
+  },
   "id": {"min_rest": 1, "max_rest": 500},
   "evidence": {
     "min": 1,
     "max": 8,
-    "fields": ["source", "file", "line", "commit", "url", "version", "extracted_at", "confidence"],
+    "fields": ["source", "file", "line", "commit", "blob", "url", "version", "extracted_at", "confidence"],
     "required": ["source", "extracted_at", "confidence"],
     "confidence": ["exact", "resolved", "inferred"],
-    "anchor": "commit OR (url AND version)",
+    "anchor": "commit OR blob OR (url AND version)",
     "sources": {
       "contract": {"requires": ["file", "line"], "premise_eligible": true},
       "static": {"requires": ["file", "line"], "premise_eligible": true},
       "trace": {"requires": [], "premise_eligible": true},
       "human": {"requires": [], "premise_eligible": true},
+      "doc": {"requires": ["file", "line"], "premise_eligible": true, "url_anchor": false, "intent_only": true},
       "model": {"requires": [], "requires_confidence": "inferred", "premise_eligible": false}
     },
     "limits": {"file": 1024, "url": 2048, "version": 200, "echo": 80}

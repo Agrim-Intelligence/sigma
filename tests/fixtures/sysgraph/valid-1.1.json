@@ -1,0 +1,34 @@
+{
+  "sysgraph_version": "1.1",
+  "repo": "github.com/acme/billing",
+  "nodes": [
+    {"id": "ADR:billing/2026-10-01-queue", "type": "ADR", "name": "2026-10-01-queue", "status": "superseded", "date": "2026-10-01"},
+    {"id": "ADR:billing/2026-11-01-stream", "type": "ADR", "name": "2026-11-01-stream", "status": "accepted", "date": "2026-11-01", "statement": "Invoices go on a stream.", "must_not": "Do not add a queue.", "revisit_when": "Volume falls tenfold.", "rejected_options": ["Keep the queue"]},
+    {"id": "PDR:billing/2026-09-01-card-data", "type": "PDR", "name": "2026-09-01-card-data", "status": "superseded", "statement": "Card data is stored encrypted.", "must_not": "Do not log card numbers."},
+    {"id": "PDR:billing/2026-12-01-no-card-data", "type": "PDR", "name": "2026-12-01-no-card-data", "status": "accepted", "statement": "Card data is never stored.", "must_not": "Do not persist card numbers."},
+    {"id": "GoalDecision:billing/20261201T090000-0a1b2c3d", "type": "GoalDecision", "name": "20261201T090000-0a1b2c3d", "how": "autonomous", "status": "superseded"},
+    {"id": "GoalDecision:billing/20261202T090000-4e5f6a7b", "type": "GoalDecision", "name": "20261202T090000-4e5f6a7b", "how": "human", "status": "accepted", "date": "2026-12-02", "choice": "Retry three times.", "reason": "The gateway times out."},
+    {"id": "Goal:billing#12", "type": "Goal", "name": "Retry invoice delivery", "state": "closed"},
+    {"id": "Goal:billing#13", "type": "Goal", "name": "Report failed invoices", "state": "open"},
+    {"id": "File:billing/src/billing/client.py", "type": "File", "name": "client.py"},
+    {"id": "File:billing/tests/test_client.py", "type": "File", "name": "test_client.py"},
+    {"id": "Function:billing/client.send", "type": "Function", "name": "client.send"},
+    {"id": "Function:billing/client.retry", "type": "Function", "name": "client.retry"},
+    {"id": "Feature:invoicing", "type": "Feature", "name": "invoicing"}
+  ],
+  "edges": [
+    {"type": "supersedes", "from": "ADR:billing/2026-11-01-stream", "to": "ADR:billing/2026-10-01-queue", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]},
+    {"type": "supersedes", "from": "PDR:billing/2026-12-01-no-card-data", "to": "PDR:billing/2026-09-01-card-data", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]},
+    {"type": "supersedes", "from": "GoalDecision:billing/20261202T090000-4e5f6a7b", "to": "GoalDecision:billing/20261201T090000-0a1b2c3d", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]},
+    {"type": "decided_in", "from": "GoalDecision:billing/20261202T090000-4e5f6a7b", "to": "Goal:billing#12", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]},
+    {"type": "planned", "from": "Goal:billing#12", "to": "File:billing/src/billing/client.py", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]},
+    {"type": "changed", "from": "Goal:billing#12", "to": "File:billing/src/billing/client.py", "evidence": [{"source": "static", "file": "src/billing/client.py", "line": 1, "commit": "0123456789abcdef0123456789abcdef01234567", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "resolved"}]},
+    {"type": "reused", "from": "Goal:billing#12", "to": "Function:billing/client.send", "evidence": [{"source": "static", "file": "src/billing/client.py", "line": 1, "commit": "0123456789abcdef0123456789abcdef01234567", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "resolved"}]},
+    {"type": "part_of", "from": "Goal:billing#12", "to": "Feature:invoicing", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]},
+    {"type": "blocked_by", "from": "Goal:billing#13", "to": "Goal:billing#12", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]},
+    {"type": "imports", "from": "File:billing/tests/test_client.py", "to": "File:billing/src/billing/client.py", "evidence": [{"source": "static", "file": "src/billing/client.py", "line": 7, "blob": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]},
+    {"type": "contains", "from": "File:billing/src/billing/client.py", "to": "Function:billing/client.retry", "evidence": [{"source": "static", "file": "src/billing/client.py", "line": 1, "commit": "0123456789abcdef0123456789abcdef01234567", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "resolved"}]},
+    {"type": "tested_by", "from": "Function:billing/client.send", "to": "File:billing/tests/test_client.py", "evidence": [{"source": "static", "file": "src/billing/client.py", "line": 1, "commit": "0123456789abcdef0123456789abcdef01234567", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "resolved"}]},
+    {"type": "governs", "from": "PDR:billing/2026-12-01-no-card-data", "to": "Feature:invoicing", "evidence": [{"source": "doc", "file": "docs/product/decisions/2026-12-01-no-card-data.md", "line": 3, "commit": "0123456789abcdef0123456789abcdef01234567", "extracted_at": "2026-12-22T09:30:00Z", "confidence": "exact"}]}
+  ]
+}
