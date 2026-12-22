@@ -142,7 +142,7 @@ When the revised plan returns, **give every finding an explicit disposition**. E
 - **Partially accept** — the concern is real but the suggested fix isn't. Adapt it; cite both the
   concern and why the adjusted approach is better.
 
-**The review can also be wrong.** It is a hypothesis, as the plan was in §1: a finding that claims a file or function doesn't exist is checked against the filesystem before it is accepted.
+**The review can also be wrong.** It is a hypothesis too: a finding that claims a file or function doesn't exist is checked against the filesystem before it is accepted.
 
 **Structural over patchwork**, except in a legacy file without `intent: yes`, where the seam patch is the scope. If a finding proposes a one-site patch where a shared fix is feasible, reject the approach and propose the structural one; if patchwork is right, track the structural fix.
 

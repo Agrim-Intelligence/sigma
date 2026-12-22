@@ -56,6 +56,12 @@ def _components(tmp_path, path, added, removed=()):
     ("Gemfile", "gem 'bunny'", "rabbitmq"),
     ("requirements.txt", "redis;python_version>'3'", "redis"),
     ("requirements.txt", "redis(>=5)", "redis"),
+    ("requirements/prod.txt", "Kafka_Python==2.0", "kafka"),               # a `requirements/` folder, folded too
+    ("svc/requirements/base.txt", "pika", "rabbitmq"),
+    ("constraints.txt", "Kafka_Python==2.0", "kafka"),
+    ("ci/constraints-py312.txt", "pika==1.3", "rabbitmq"),
+    ("api.Dockerfile", "FROM redis:7", "redis"),
+    ("deploy/worker.dockerfile", "FROM rabbitmq:3", "rabbitmq"),
     ("Dockerfile", "FROM --platform=linux/amd64 redis:7 AS cache", "redis"),
     ("deploy/Dockerfile.queue", "from docker.io/library/rabbitmq@sha256:abc", "rabbitmq"),
     ("docker-compose.yml", "    image: \"postgres:16\"", "postgresql"),
@@ -91,6 +97,8 @@ def test_each_ecosystem_spelling_hits_with_file_and_line(tmp_path, path, line, c
     ("Chart.yaml", "name: redis"),                          # the chart's own name
     ("Chart.yaml", "    repository: https://charts.example.com/redis"),
     ("src/app.py", "import pika"),
+    ("deploy/prod.txt", "pika"),                            # .txt counts only directly in `requirements/`
+    ("requirements/README.md", "pika"),
     ("docs/requirements.txt", "pika"),
     (".sdlc/requirements.txt", "pika"),
 ])
@@ -217,6 +225,23 @@ def test_a_users_diff_settings_do_not_hide_a_hit(tmp_path, config):
     _git(repo, "config", config, "true")
     out, err = _risk(repo)
     assert [h["file"] for h in out["hits"]] == ["requirements.txt"], (out, err)
+
+
+@pytest.mark.parametrize("attribute", ["-diff", "binary"])
+def test_a_diff_attribute_does_not_hide_a_hit_from_risk_detect(tmp_path, attribute):
+    repo = _repo(tmp_path)
+    (repo / ".gitattributes").write_text("requirements.txt %s\n" % attribute)
+    (repo / "requirements.txt").write_text("flask\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "flask")
+    _git(repo, "checkout", "-qb", "g")
+    (repo / "requirements.txt").write_text("flask\npika\n")
+    hit = {"category": "new-infra", "file": "requirements.txt", "line": 2, "pattern_id": "rabbitmq"}
+    assert _risk(repo)[0]["hits"] == [hit]                                # unstaged
+    _git(repo, "add", "-A")
+    assert _risk(repo)[0]["hits"] == [hit]                                # staged
+    _git(repo, "commit", "-qm", "add")
+    assert _risk(repo, "--base", "main")[0]["hits"] == [hit]              # committed
 
 
 def _bin_with(tmp_path, *tools, python=None):

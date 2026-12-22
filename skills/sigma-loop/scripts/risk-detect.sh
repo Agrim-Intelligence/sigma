@@ -187,7 +187,8 @@ done < <( {
 # (valid JSON, findable location, not the raw path).
 emit_combined_diff() {
   # A user's external diff driver, textconv or prefix config must not change what the readers parse.
-  local plain=(--no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ -U0)
+  # --text: a `-diff`/`binary` attribute or a NUL byte would replace the added lines with "Binary files differ".
+  local plain=(--no-ext-diff --no-textconv --no-color --text --src-prefix=a/ --dst-prefix=b/ -U0)
   git -C "$PROJECT_DIR" diff "${plain[@]}" "${EXCL[@]}" 2>/dev/null
   git -C "$PROJECT_DIR" diff --cached "${plain[@]}" "${EXCL[@]}" 2>/dev/null
   [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" diff "${plain[@]}" "$BASE_RANGE" "${EXCL[@]}" 2>/dev/null

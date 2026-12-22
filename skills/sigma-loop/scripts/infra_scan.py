@@ -6,7 +6,7 @@
     python3 skills/sigma-loop/scripts/infra_scan.py check --base <ref> [--head <ref>] [--body <file>]
 
 `infra-components.json` lists brokers, datastores, caches, queues, identity providers and observability backends.
-Package names match added lines of manifests only; image names match `FROM`, `image:`, `repository:` and Helm chart
+Package names match added lines of manifests only (a `.txt` directly in a `requirements/` folder is one); image names match `FROM`, `image:`, `repository:` and Helm chart
 dependency names. `docs/**` and `.sdlc/**` are not scanned. A name also removed in the same file is a version change.
 Output never carries line text. `.sdlc/config.json` `architecture.new_infra: {"extend": [], "exclude": []}` of the
 owning checkout adjusts the list.
@@ -45,10 +45,10 @@ CannotTell = decisions.CannotTell
 CATEGORY = "new-infra"
 END_MARKER = "# risk-detect:end"
 NOT_SCANNED = ("docs/", ".sdlc/")
-_PYTHON = ("requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
+_PYTHON = ("requirements*.txt", "constraints*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
 _MANIFESTS = _PYTHON + ("package.json", "go.mod", "Cargo.toml", "pom.xml", "*.gradle*", "Gemfile", "*.csproj")
 _CHART = "Chart.yaml"
-_IMAGE_FILES = ("Dockerfile*", "docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml",
+_IMAGE_FILES = ("Dockerfile*", "*.Dockerfile", "*.dockerfile", "docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml",
                 _CHART, "values*.yaml", "values*.yml")
 _COMMENT = ("#", "//", "<!--", "/*", "*", ";")
 _TOKEN = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._/+-]*")
@@ -56,7 +56,8 @@ _FROM = re.compile(r"(?i)^\s*FROM\s+(?:--\S+\s+)*([^\s#]+)")
 _IMAGE = re.compile(r"^\s*(?:-\s+)?(?:image|repository):\s*[\"']?([^\s\"'#]+)")
 _CHART_NAME = re.compile(r"^(?:\s*-\s+|\s+)name:\s*[\"']?([^\s\"'#]+)")     # a list item or indented: a dependency
 _HUNK = re.compile(r"^@@ -\S+ \+([0-9]+)")
-_DIFF = ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color",
+# `--text`: a `-diff`/`binary` attribute or a NUL byte would replace the added lines with "Binary files differ".
+_DIFF = ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--text",
          "--src-prefix=a/", "--dst-prefix=b/"]
 USAGE = ("usage: infra_scan.py detect [--sdlc D] [--repo-root R] | "
          "check --base <ref> [--head <ref>] [--body <file>] [--sdlc D] [--repo-root R]")
@@ -66,15 +67,25 @@ def _named(base, patterns):
     return any(fnmatch.fnmatchcase(base, p) for p in patterns)
 
 
+def _is_python(path):
+    base = posixpath.basename(path)
+    return _named(base, _PYTHON) or (base.endswith(".txt") and posixpath.basename(posixpath.dirname(path))
+                                     == "requirements")
+
+
+def _is_manifest(path):
+    return _is_python(path) or _named(posixpath.basename(path), _MANIFESTS)
+
+
 def scannable(path):
     """Whether this file can carry a hit at all."""
     base = posixpath.basename(path)
-    return not path.startswith(NOT_SCANNED) and (_named(base, _MANIFESTS) or _named(base, _IMAGE_FILES))
+    return not path.startswith(NOT_SCANNED) and (_is_manifest(path) or _named(base, _IMAGE_FILES))
 
 
-def _fold(base, name):
+def _fold(path, name):
     name = name.casefold()
-    if _named(base, _PYTHON):
+    if _is_python(path):
         name = re.sub(r"[_.]+", "-", name)
     return name
 
@@ -110,9 +121,9 @@ def _matches(path, line, catalog):
     """The (listed name, component) pairs one diff line names."""
     base = posixpath.basename(path)
     found = []
-    if _named(base, _MANIFESTS):
-        tokens = {_fold(base, t) for t in _package_tokens(base, line)}
-        found += [(_fold(base, n), e["component"]) for e in catalog for n in e["names"] if _fold(base, n) in tokens]
+    if _is_manifest(path):
+        tokens = {_fold(path, t) for t in _package_tokens(base, line)}
+        found += [(_fold(path, n), e["component"]) for e in catalog for n in e["names"] if _fold(path, n) in tokens]
     if _named(base, _IMAGE_FILES):
         images = {n.casefold() for n in _image_names(base, line)}
         found += [(n.casefold(), e["component"]) for e in catalog for n in e["images"] if n.casefold() in images]

@@ -148,6 +148,15 @@ def test_the_ac5_control_pika_beside_an_adopt_kafka_row_exits_exactly_1(tmp_path
     assert out == "requirements.txt:2 rabbitmq: no accepted ADR applies_to it\n", out
 
 
+@pytest.mark.parametrize("attribute", ["-diff", "binary"])
+def test_a_diff_attribute_does_not_hide_a_hit_from_check(world, attribute):
+    _apply(world.tree, {".gitattributes": "requirements.txt %s\n" % attribute})
+    world.pika("add pika behind an attribute")
+    rc, out, err = world.check()
+    assert rc == 1, (rc, out, err)
+    assert out.startswith("requirements.txt:2 rabbitmq:"), out
+
+
 def test_coverage_needs_one_accepted_id_in_the_body_that_applies_to_the_component(world):
     world.pika("add pika")
     assert world.check("See %s." % RABBIT)[0] == 0
