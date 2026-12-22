@@ -603,6 +603,25 @@ def test_widening_an_endpoint_set_silences_its_fixture(tmp_path, etype, side, sr
     assert green.returncode == 0, green.stdout + green.stderr
 
 
+def test_non_string_supersedes_target_is_a_finding_not_a_crash(tmp_path):
+    for bad in (["ADR:billing/x"], {"a": 1}):
+        d = valid11()
+        edge(d, "supersedes", ADR_NEW, bad)
+        one_finding_both_ways(tmp_path, d, "edges[%d]" % (len(d["edges"]) - 1), '"to": must be a string')
+        assert "Traceback" not in check(tmp_path, d).stderr
+
+
+def test_superseded_finding_names_the_first_supersedes_edge(tmp_path):
+    d = valid11()
+    i, n = node(d, ADR_OLD)
+    n["status"] = "accepted"
+    first = [j for j, e in enumerate(d["edges"]) if e["type"] == "supersedes" and e["to"] == ADR_OLD]
+    assert len(first) == 1, first
+    edge(d, "supersedes", ADR_NEW, ADR_OLD)
+    assert first[0] != len(d["edges"]) - 1
+    one_finding_both_ways(tmp_path, d, "nodes[%d]" % i, "because edges[%d] supersedes it" % first[0])
+
+
 def test_non_string_edge_type_is_a_finding_not_a_crash(tmp_path):
     for bad in (["supersedes"], {"a": 1}, 5, None):
         d = valid11()
@@ -847,6 +866,9 @@ def test_premise_eligible_intent_rule():
     others = [e for e in EDGE_TYPES_1_0 + list(NEW_EDGE_TYPES) if e not in INTENT_EDGES]
     for etype in others + [None, ["governs"], 5]:
         assert m.premise_eligible({"type": etype, "evidence": [doc]}) is False, etype
+    # an intent edge does not make `model` evidence premise-eligible
+    for etype in INTENT_EDGES:
+        assert m.premise_eligible({"type": etype, "evidence": [{"source": "model"}]}) is False, etype
     # only `doc` is limited to intent edges
     for source in ("contract", "static", "trace", "human"):
         assert m.premise_eligible({"type": "calls", "evidence": [{"source": source}]}) is True, source
