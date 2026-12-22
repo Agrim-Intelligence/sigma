@@ -908,3 +908,122 @@ def test_docs_state_v11_rules():
                    "intent edges are `governs`, `supersedes`, `decided_in` and `planned`",
                    "`blob`", "40 or 64 lowercase hex", "a 1.0 reader", "`status` is `superseded`"):
         assert needle in flat, needle
+
+
+# ---------------------------------------------------------------- clause guards (mutation sweep)
+@pytest.mark.parametrize("bad", [[], {}, ["ADR"]])
+def test_non_string_node_type_is_a_finding_not_a_crash(tmp_path, bad):
+    d = valid11()
+    d["nodes"].append({"id": "ADR:x", "type": bad, "name": "x"})
+    r = check(tmp_path, d)
+    one_finding(r, "unknown node type")
+    assert "Traceback" not in r.stderr
+
+
+def test_blob_finding_echo_is_bounded(tmp_path):
+    d = valid11()
+    d["edges"][0]["evidence"][0].update(blob="Q" * 500, file="a.py")
+    r = check(tmp_path, d)
+    one_finding(r, '"blob"', "Q" * 80)
+    assert "Q" * 81 not in r.stdout
+
+
+def test_supersession_finding_echo_of_node_id_is_bounded(tmp_path):
+    d = valid11()
+    d["nodes"].append({"id": "ADR:" + "Q" * 500, "type": "ADR", "name": "x", "status": "superseded"})
+    r = check(tmp_path, d)
+    one_finding(r, "no supersedes edge", "Q" * 76)
+    assert "Q" * 81 not in r.stdout
+
+
+def test_status_on_a_type_that_cannot_be_superseded_is_not_judged(tmp_path):
+    d = valid11()
+    d["nodes"].append({"id": "Team:x", "type": "Team", "name": "x", "status": "superseded"})
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_unknown_source_on_url_version_entry_is_one_finding(tmp_path):
+    d = valid()
+    d["edges"][1]["evidence"][0]["source"] = "oracle"
+    one_finding(check(tmp_path, d), "edges[1].evidence[0]", '"source"')
+
+
+def test_attributes_are_checked_on_a_node_with_a_malformed_id(tmp_path):
+    d = valid11()
+    d["nodes"].append({"id": "nonsense", "type": "ADR", "name": "x", "status": "Accepted"})
+    r = check(tmp_path, d)
+    assert r.returncode == 1 and "findings: 2" in r.stdout, r.stdout + r.stderr
+    where = "nodes[%d]:" % (len(d["nodes"]) - 1)
+    assert where + ' "id":' in r.stdout and where + ' "status": must be one of' in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("etype,src,dst,tail", [
+    ("supersedes", ADR_NEW, PDR_OLD, "(from: ADR, PDR, GoalDecision; to: ADR, PDR, GoalDecision; same type)"),
+    ("reused", ADR_NEW, GOAL, "(from: Goal; to: Function, File)"),
+])
+def test_endpoint_finding_lists_the_allowed_ends(tmp_path, etype, src, dst, tail):
+    d = valid11()
+    edge(d, etype, src, dst)
+    r = check(tmp_path, d)
+    one_finding(r, "endpoints:")
+    assert [ln for ln in r.stdout.splitlines() if "endpoints:" in ln][0].endswith(tail), r.stdout
+
+
+@pytest.mark.parametrize("source", ["human", "trace"])
+def test_optional_file_is_still_checked(tmp_path, source):
+    d = valid()
+    d["edges"][0]["evidence"][0].update(source=source, file="/etc/passwd")
+    one_finding(check(tmp_path, d), "edges[0].evidence[0]", '"file": must be repository-relative')
+
+
+@pytest.mark.parametrize("commit", [5, None, "a" * 39, "a" * 41, "a" * 40 + "\n", "Z" * 40],
+                         ids=["int", "null", "short", "long", "newline", "not-hex"])
+def test_commit_clauses(tmp_path, commit):
+    d = valid()
+    d["edges"][0]["evidence"][0]["commit"] = commit
+    r = check(tmp_path, d)
+    one_finding(r, "edges[0].evidence[0]", '"commit": must be 40 lowercase hex')
+    assert "Traceback" not in r.stderr
+
+
+@pytest.mark.parametrize("gone,present", [("version", "url present: True, version present: False"),
+                                          ("url", "url present: False, version present: True")])
+def test_url_anchorable_finding_says_what_is_present(tmp_path, gone, present):
+    d = valid()
+    del d["edges"][1]["evidence"][0][gone]
+    one_finding(check(tmp_path, d), "needs commit, blob, or url with version (%s)" % present)
+
+
+@pytest.mark.parametrize("nid,attribute,value,message", [
+    (ADR_NEW, "statement", "", "must be a string of 1 to 2000 characters"),
+    (ADR_NEW, "rejected_options", "x", "must be a list of at most 20 strings of 1 to 2000 characters"),
+    (ADR_NEW, "status", "x", "must be one of proposed, accepted, superseded, deprecated"),
+    (ADR_NEW, "date", "2026/01/01", "must be YYYY-MM-DD"),
+    (ADR_NEW, "date", "abcd-ef-gh", "must be YYYY-MM-DD"),
+])
+def test_attribute_finding_text(tmp_path, nid, attribute, value, message):
+    d = valid11()
+    i, n = node(d, nid)
+    n[attribute] = value
+    one_finding(check(tmp_path, d), 'nodes[%d]: "%s": %s (got ' % (i, attribute, message))
+
+
+def test_an_attribute_kind_the_reader_does_not_know_is_refused():
+    assert load_module()._attribute_problem("x", {"kind": "bogus"}, {}) == "has no rule this reader knows"
+
+
+@pytest.mark.parametrize("nid", [5, ["ADR:x"], None], ids=["int", "list", "null"])
+def test_non_string_decision_id_is_a_finding_not_a_crash(tmp_path, nid):
+    d = valid11()
+    d["nodes"].append({"id": nid, "type": "ADR", "name": "x", "status": "superseded"})
+    r = check(tmp_path, d)
+    one_finding(r, '"id"')
+    assert "Traceback" not in r.stderr
+
+
+def test_a_dangling_from_endpoint_is_counted(tmp_path):
+    d = valid11()
+    edge(d, "imports", "File:elsewhere", OF_TYPE["File"])
+    r = check(tmp_path, d)
+    assert r.returncode == 0 and "1 dangling endpoints" in r.stdout, r.stdout + r.stderr

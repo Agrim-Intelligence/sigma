@@ -36,3 +36,12 @@
 {"actor": "agent", "goal": "1981", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-22T22:13:47.080Z"}
 {"actor": "loop", "agent_id": "a92b49e4fb36b51da", "cost": "unavailable", "goal": "1981", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-22T22:15:32.499Z", "verified": "transcript"}
 {"actor": "agent", "goal": "1981", "kind": "agent_done", "phase": "implement", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-22T22:15:32.782Z"}
+{"actor": "loop", "goal": "1981", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-22T22:15:41.030Z"}
+{"actor": "agent", "goal": "1981", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-22T22:15:41.291Z"}
+{"actor": "loop", "agent_id": "ab6f34ae2415685b7", "goal": "1981", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-22T22:23:44.628Z", "verdict": "send-back", "verified": "transcript"}
+{"actor": "loop", "agent_id": "ab6f34ae2415685b7", "cost": "unavailable", "goal": "1981", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-22T22:23:44.897Z", "verified": "transcript"}
+{"actor": "agent", "goal": "1981", "kind": "agent_done", "phase": "review", "result": "send-back", "role": "phase", "thread": "main", "ts": "2026-12-22T22:23:45.221Z"}
+{"actor": "loop", "goal": "1981", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-22T22:23:45.512Z"}
+{"actor": "agent", "goal": "1981", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-22T22:23:45.766Z"}
+{"actor": "loop", "agent_id": "ae94c58b6b0bdfb5e", "cost": "unavailable", "goal": "1981", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-22T23:12:01.611Z", "verified": "transcript"}
+{"actor": "agent", "goal": "1981", "kind": "agent_done", "phase": "implement", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-22T23:12:01.902Z"}
