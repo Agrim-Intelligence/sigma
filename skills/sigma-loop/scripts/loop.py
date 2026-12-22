@@ -8,7 +8,7 @@ is enforced by /sigma-loop SKILL.md prose. Claim and outcome are mirrored to the
 (ledger.py) when `ledger.enabled` is on — every such call is fail-open, so a ledger problem can never
 stop a run."""
 import os, sys, pathlib, importlib.util, time, subprocess, inspect, json, re, tempfile, hashlib, uuid, atexit, signal, shlex
-import contextlib, calendar
+import contextlib, calendar, functools
 import errno
 import datetime as _datetime
 
@@ -340,6 +340,16 @@ ENFORCEMENT_GATES = (
                   "single local goal also holds), instead of claiming it and parking",
      "condition": "any `mode` other than `off` reads as on, including an absent key or a typo "
                   "(`_dependency_gate_mode`)"},
+    {"control": "Overlap hold: pick and start plan", "function": "_contention_pick_hold",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("contention.mode",),
+     "settings": ("contention.share", "contention.shared_files"),
+     "mechanism": "leaves a goal unclaimed (no label, no lock, no comment) while its dossier's planned files or "
+                  "contracts overlap work in flight, and refuses `phase_report.py start <goal> plan` (exit 2) when an "
+                  "overlapping goal is cleared or ahead in order",
+     "condition": "holds only when `contention.mode` is written `on`; the shadow default (and any typo) logs the "
+                  "would-be hold and `off` does nothing; a goal with no `## Footprint` list is never held; a host "
+                  "that skips `phase_report.py start` gets the pick hold only; an unreadable input never stops a "
+                  "pick or a phase"},
     {"control": "Per-run budget: wall-clock and token ceilings", "function": "_budget_resource_reason",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("budget.max_minutes",),
      "settings": ("budget.max_tokens", "budget.max_codex_raw_tokens"),
@@ -1934,6 +1944,18 @@ def _reread_labels(source, goal):
     return {str((l.get("name") if isinstance(l, dict) else l) or "").lower() for l in (data.get("labels") or [])}
 
 
+def _goal_in_progress(source, goal, names):
+    """#544: was `goal` already claimed before this pick (a resume, not a new claim)? Local goal files
+    carry it in their status; on GitHub the fresh label read does."""
+    if str(goal).endswith(".md"):
+        try:
+            return state.goal_status(goal) == "in_progress"
+        except OSError:
+            return False
+    label = getattr(source, "in_progress_label", None)
+    return bool(label and names and label.lower() in names)
+
+
 def _claimable_now(source, goal, names):
     """#2022: may the chosen goal still be claimed, per a FRESH read of its labels? It must carry the goal
     label and none of in-progress / blocked / parked. `names` None (no fresh read) leaves the list's verdict."""
@@ -2563,6 +2585,30 @@ def _stuck_root_lines(sdlc_dir, config, subjects):
 _ARMS_CLAIM = ("note", "verify", "agent-start")
 
 
+@functools.lru_cache(maxsize=None)
+def _footprint():
+    """#544: one `footprint` per process, so the modules it loads are loaded once, not once per candidate."""
+    return _load("footprint")
+
+
+def _contention_pick_hold(sdlc_dir, source, goal, config, cache, session_goals):
+    """#544: (rival, shared item, hint) when `goal` overlaps work in flight and `contention.mode` is `on`,
+    else None. Writes nothing to the source; the rule set lives in `footprint.py`."""
+    try:
+        return _footprint().pick_hold(sdlc_dir, config, source, goal, cache, session_goals)
+    except Exception as exc:                        # noqa: BLE001 - never stops a pick
+        print("loop.py: contention not checked for %s: %s" % (goal, exc), file=sys.stderr)
+        return None
+
+
+def _contention_on_claim(sdlc_dir, source, goal, config, resume):
+    """#544: a new claim forgets the previous claim's footprint state."""
+    try:
+        _footprint().on_claim(sdlc_dir, config, source, goal, resume=resume)
+    except Exception as exc:                        # noqa: BLE001
+        print("loop.py: contention record not reset for %s: %s" % (goal, exc), file=sys.stderr)
+
+
 def _claim(sdlc_dir, source, goal, config, session_pid=None, why=None, mark=True):
     """The claim, in ONE place (#1962). Extracted verbatim from `_next()` so that `next`, the
     `claim` verb and `_ensure_claimed` cannot drift into three subtly different claims.
@@ -3130,6 +3176,8 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
     if batch is not None and "dag_pick" in batch["map"]:
         gate["dag_pick"] = batch["map"]["dag_pick"]            # #1621: the batch's one map load
     held = []       # ...and the goals it declined to claim, for the summary on the DONE path
+    contended = []  # #544: the goals passed over for overlapping work in flight
+    contention = batch["map"].setdefault("contention", {}) if batch is not None else {}
     while True:
         rec.mark("pending_fetch")
         goal = source.next_pending(skip=skip)
@@ -3168,7 +3216,10 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
             # own diagnostic probe, so reading first keeps this call's own verdict authoritative
             # rather than depending on that save/restore happening to run first).
             degraded = getattr(source, "read_degraded", lambda: False)()
-            if not degraded and not held:
+            if contended:
+                print("loop.py: nothing pickable — %d goal(s) overlap work in flight (%s); nothing was "
+                      "written to them" % (len(contended), ", ".join(contended)), file=sys.stderr)
+            if not degraded and not held and not contended:
                 _note_unlabelled_backlog(source)          # #230: stderr; stdout stays bare DONE
             # #1661: and WHICH kind of empty, when this run was confined to one unit. Before
             # `_emit_run_stop_once` only because `pending_outside_feature` puts the degraded-read
@@ -3204,6 +3255,18 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
             held.append((subject, hold))
             skip.add(goal)
             _label_pull_holds(sdlc_dir, source, config, goal, hold)   # #1579: --label only
+            continue
+        clash = _contention_pick_hold(sdlc_dir, source, goal, config, contention,
+                                      _session_in_flight_goals(sdlc_dir, config))
+        if clash:                                # #544: same no-write skip as the dependency hold
+            rival, item, hint = clash
+            why = "held: shares %s with %s%s" % (item, "#" + rival if rival.isdigit() else rival, hint)
+            if land is not None:
+                return _land_not_taken(source, why)
+            print("loop.py: not claiming %s — %s. Left untouched (no claim); taking the next candidate"
+                  % (goal, why), file=sys.stderr)
+            contended.append("%s: %s" % (goal, why))
+            skip.add(goal)
             continue
         holder_actor, holder_writer = lease.get(str(goal), (None, None))
         # #1197 (corrected post-#1237-review): `live_worker_check` is lazy — `claim_belongs_to_me`
@@ -3365,7 +3428,9 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
         # `_ensure_claimed` share ONE implementation. Behaviour here is unchanged --
         # `test_next_still_emits_claimed_through_the_extracted_helper` is the characterisation lock.
         rec.mark("claim_writes")
+        resume = _goal_in_progress(source, goal, fresh)
         _claim(sdlc_dir, source, goal, config, session_pid=session_pid)
+        _contention_on_claim(sdlc_dir, source, goal, config, resume)
         # #1472: the claim is durable and nothing has been BUILT yet — the one moment where learning
         # that a cross-repo unit cannot land in one of its repos still costs nothing. See
         # `_check_cross_repo_at_pick` for why it is advisory rather than a gate.
@@ -3449,11 +3514,10 @@ def next_batch(sdlc_dir, source, config, max_concurrent=None, extra_skip=(), ses
     calling `_next()` once — so a caller can always call this the SAME way regardless of whether
     goal-level parallelism is configured on, rather than needing two separate code paths.
 
-    Unlike `slices.py`'s `schedule()`/`conflicts()`, goals need NO file-level conflict detection:
-    each goal gets its OWN worktree+branch+PR (`work.py start()`), so two goals touching
-    overlapping files is, at worst, a routine PR-rebase later (the established CHANGELOG-cascade
-    pattern this whole plugin's own history already handles routinely) — not the
-    silently-lost-edit risk `conflicts()` exists to prevent for slices sharing ONE worktree.
+    Unlike `slices.py`'s `schedule()`/`conflicts()`, this batch needs no file-level conflict check of its
+    own: each goal gets its OWN worktree+branch+PR (`work.py start()`), so overlapping files are at
+    worst a PR-rebase, not the silently-lost edit `conflicts()` prevents for slices sharing ONE
+    worktree. #544's opt-in `contention` hold (`footprint.py`) acts per candidate inside `_next()`.
 
     Returns a list of `(kind, goal)` tuples: zero or more `("goal", <goal>)` entries, followed by
     exactly one terminal `("DONE", <reason-or-None>)`, `("BUDGET", <reason>)`, or `("HANDOFF",
@@ -8274,7 +8338,7 @@ USAGE = ("usage: loop.py start <dir> [--session-pid PID] | start-run <dir> [--se
          "record <dir> <goal> done|review|parked|failed [reason] | reconcile-merges <dir> | "
          "record <dir> <goal> parked \"<text>\" --qkind <kind> | "
          "agent-beat <dir> <goal> | "
-         "release <dir> <goal> [reason] | "
+         "release <dir> <goal> [reason] [--note T] | "
          "spend <dir> <tokens> [goal] [--k v ...] | emit <dir> <goal> <kind> [--k v ...] | "
          "log <dir> <goal> <kind> [--thread T] [--k v ...] | "
          "escalate <dir> <goal> <tier> --after plan-review|code-review|pr-review | "
@@ -9338,7 +9402,8 @@ def _dispatch(argv):
         # there is no flag `release` recognises today, but the guard costs nothing and stays
         # consistent should one ever be added.
         reason = argv[4] if len(argv) > 4 and not argv[4].startswith("--") else ""
-        released = _release(argv[2], sources.get_source(argv[2], config), argv[3], reason)
+        note = argv[argv.index("--note") + 1] if "--note" in argv[4:-1] else None
+        released = _release(argv[2], sources.get_source(argv[2], config), argv[3], reason, note=note)
         # #1107 review, Finding 3: a no-op (goal/issue already done/parked/failed) is not an ERROR
         # -- exit 0 either way, unlike `record done`'s REFUSED/exit-4 convention. A future automated
         # staleness sweep (issue #841's own named follow-up) will call this over MANY goals; treating

@@ -149,8 +149,8 @@ that never got a free slot this run, or one you deliberately leave out of a refi
 cleaned up on its own: release its stale claim explicitly with `python3
 "${CLAUDE_SKILL_DIR}/scripts/loop.py" release .sdlc "$goal" "<why>"`, the sanctioned counterpart
 to `mark_in_progress` (leaves an audit comment,
-never touches budget). Goals carry no file-conflict graph — each has its own worktree and PR, so overlap
-surfaces as a plain PR-rebase. With multiple slots
+never touches budget). With `contention.mode: "on"`, `next` holds overlapping goals; else overlap is
+a plain PR-rebase. With multiple slots
 live, it is the ORCHESTRATING pass — the one calling `next`/`next-batch` for refills — that sees any
 **LEDGER INBOX** block (SKILL.md step 6), not a subagent mid-goal; handle it there, between refills,
 the same way you would between goals in the single-goal path.

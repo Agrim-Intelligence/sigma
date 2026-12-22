@@ -445,7 +445,7 @@ def test_to_gh_shape_fields():
     assert out == {"state": "CLOSED", "stateReason": "NOT_PLANNED", "author": {"login": "alice"},
                    "closedAt": "2026-01-02T00:00:00Z", "body": "B", "labels": [{"name": "sdlc:goal"}],
                    "assignees": [{"login": "bob"}],
-                   "comments": [{"id": "IC_1", "author": {"login": "u1"}, "body": "c1",
+                   "comments": [{"id": "IC_1", "databaseId": 1001, "author": {"login": "u1"}, "body": "c1",
                                  "createdAt": "2026-01-01T00:00:01Z", "authorAssociation": "OWNER"}]}
     assert g.to_gh_shape(_rest_issue(), ["state"]) == {"state": "OPEN"}
     assert g.to_gh_shape(_rest_issue(), ["stateReason"]) == {"stateReason": None}

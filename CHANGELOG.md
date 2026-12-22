@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **Hold goals whose files or contracts overlap work in flight (#544, part 1)**: research dossiers can end with a `## Footprint` section (`blast_radius:`, `contracts:`). The new `contention` config ships in `shadow`: it logs would-be holds and holds nothing. With `mode: "on"` the pick skips an overlapping goal without writing to it, `phase_report.py start plan` refuses, and `work.py merge` holds the later PR using the files the branch really changed. `contention.share: "comment"` (off by default) shares footprints between machines through one issue comment. New: `footprint.py report|baseline|allow`, a `/sigma-doctor` row, `loop.py release --note`. Not measured: two real machines, a live GitHub run, Cursor and Codex. Ledger transport and a trial merge are not in this change.
+
 ## 1.0.44 — 2026-12-18 — provable plan-review verdicts, a Claude Code breaker route for sealed tests, and fixes
 
 Sealed tests can now start on a Claude Code host, and on a `process` or `command` reviewer route the plan-review verdict is read from the reviewer's own run.

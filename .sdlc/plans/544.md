@@ -89,8 +89,8 @@ Each mutation is applied alone and the named test must go red.
 | M18 | `off` clause removed | `test_off_does_nothing` |
 | M19 | PATCH by node id | `test_comment_edit_uses_numeric_id` |
 | M20 | dossier looked up by exact name | `test_slugged_dossier_is_read` |
-| M21a / b / c | diff paths through `_norm` / parser rejection / 200 cap | `test_bracket_path_is_literal` / `test_diff_path_with_space` / `test_diff_over_200_files` |
-| M22a / b | `cleared` downgraded in a claim / not reset on a new claim | `test_cleared_never_downgraded` / `test_new_claim_resets` |
+| M21a / b / c | diff paths through `_norm` / parser rejection / 200 cap | `test_bracket_path_is_literal` / `test_diff_path_with_space_round_trips` / `test_diff_paths_are_literal[over200]` |
+| M22a / b | `cleared` downgraded in a claim / not reset on a new claim | `test_cleared_never_downgraded` / `test_a_new_claim_resets_and_a_resume_does_not` |
 | M23a / b | record-less rival treated as cleared or ordered first; no-declared-list goal enters the diff check | `test_recordless_rival_is_last` / `test_no_list_never_merge_held` |
 | M24 | `contended` left out of the not-held condition | `test_contended_is_not_unlabelled_backlog` |
 
@@ -115,8 +115,27 @@ Hosts that skip `phase_report.py start` get the pick hold and merge recheck only
 - RU-7: new parser in `footprint.py`; no machine-read footprint exists.
 
 ## Tests
-- `tests/test_footprint.py`
-- `tests/test_footprint_hold.py`
+- `tests/test_footprint_hold.py::test_overlap_holds_with_zero_writes`
+- `tests/test_footprint_hold.py::test_claimed_after_rival_finishes`
+- `tests/test_footprint_hold.py::test_baseline_counts_conflict_parks`
+- `tests/test_footprint_hold.py::test_same_contract_holds`
+- `tests/test_footprint_hold.py::test_start_plan_refuses`
+- `tests/test_footprint_hold.py::test_merge_holds_later`
+- `tests/test_footprint_hold.py::test_merge_holds_without_start_plan`
+- `tests/test_footprint_hold.py::test_merge_uses_actual_diff`
+- `tests/test_footprint_hold.py::test_shadow_claims_and_logs`
+- `tests/test_footprint_hold.py::test_candidate_without_list_is_claimed` pin: a goal with no footprint is already claimed on the base (AC-3 keeps that behaviour)
+- `tests/test_footprint_hold.py::test_only_shared_files_no_hold`
+- `tests/test_footprint_hold.py::test_comment_posts_once_then_edits`
+
+## Red record
+Changed after Implement (needs re-review): `## Tests` names behaviour tests instead of the two whole files.
+`footprint.py` was written before its tests, so no red was recorded then. The red is recorded afterwards, with the final
+test bytes, against the base sources plus a no-op stand-in module as `footprint.py` (public functions return None or
+empty). `test_comment_posts_once_then_edits` is the two-machine comment-sharing hold test; against the stand-in it fails
+at the first post, before it reaches its hold line.
+The pure-rule tests in `tests/test_footprint.py` and every test in `tests/test_footprint_hold.py` that is not listed
+above have no red-before-green proof. They run in the full verify.
 
 ## Test map
 - AC-1: `tests/test_footprint_hold.py::test_overlap_holds_with_zero_writes`

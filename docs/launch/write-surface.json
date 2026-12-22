@@ -2274,6 +2274,14 @@
     },
     {
       "path": "skills/sigma-loop/scripts/sources.py",
+      "function": "footprint_comment",
+      "rule": "gh-api-write",
+      "count": 2,
+      "gate": "contention.share written `comment` (default `none`) and contention.mode not `off`; one marked comment on the goal's own issue, behind the foreign-issue hard stop",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/sources.py",
       "function": "_remember_closed_refs",
       "rule": "fs-write",
       "count": 2,

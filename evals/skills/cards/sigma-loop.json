@@ -642,6 +642,10 @@
       "role": "gesture"
     },
     {
+      "path": "skills/sigma-loop/scripts/footprint.py",
+      "role": "gesture"
+    },
+    {
       "path": "skills/sigma-loop/scripts/resource_guard.py",
       "role": "gesture"
     },

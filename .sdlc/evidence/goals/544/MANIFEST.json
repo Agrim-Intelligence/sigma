@@ -1,14 +1,24 @@
 {
   "files": {
+    "before-run.jsonl": {
+      "bytes": 1540,
+      "lines": 1,
+      "sha256": "bc7b7b01767aa200970205b16a077675166c2ec94b0396f1fc24260b03b05742"
+    },
     "phase-log.jsonl": {
-      "bytes": 4544,
-      "lines": 25,
-      "sha256": "9e38c34495bcb95b44ab2b8c22ebb5050f90690283794611991016117d940087"
+      "bytes": 11589,
+      "lines": 63,
+      "sha256": "7f09ce743b769ae87b84f317115f850e33a34ef2edca505652e8569b1466e995"
     },
     "plan.md": {
-      "bytes": 22180,
-      "lines": 129,
-      "sha256": "292374c83919bd267e7f78f1c0c0e27efd85a335e84ccd9e64c575c7b3545512"
+      "bytes": 23757,
+      "lines": 148,
+      "sha256": "a39e46c7061169b21d17c190c7ffd67c69cef39697400be51dcec0a2ccd55efd"
+    },
+    "witness.jsonl": {
+      "bytes": 4274,
+      "lines": 11,
+      "sha256": "b15f23eb922b4c24f12aa23470deacad10ef5e069417a29abf9884bcdd933627"
     }
   },
   "goal": "544"
