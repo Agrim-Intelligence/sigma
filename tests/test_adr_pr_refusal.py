@@ -18,6 +18,7 @@ TAIL = "Unattended: run `git fetch origin`, then park the goal; do not retry."
 
 
 def _load(name):
+    assert (LOOP / (name + ".py")).is_file(), "missing module: %s" % (LOOP / (name + ".py"))
     spec = importlib.util.spec_from_file_location(name + "_665", LOOP / (name + ".py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -101,6 +102,7 @@ def _world(tmp_path, main=None, feature=None, branch=None, base="main", config=N
 
 
 def _refusal(sdlc, run=None):
+    assert hasattr(work, "_adr_record_refusal"), "missing function: work._adr_record_refusal"
     return work._adr_record_refusal(sdlc, work._record(sdlc, GOAL), run or _runner())
 
 

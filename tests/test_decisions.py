@@ -16,8 +16,8 @@ FOLDER = "docs/architecture/decisions"
 KAFKA, REDIS = "2026-01-02-use-kafka", "2026-01-03-use-redis"
 
 
-@pytest.fixture
-def decisions():
+def _decisions():
+    assert SCRIPT.is_file(), "missing module: %s" % SCRIPT
     spec = importlib.util.spec_from_file_location("decisions_665", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -64,7 +64,8 @@ def _config(repo, system_root):
     (repo / ".sdlc" / "config.json").write_text(json.dumps({"architecture": {"system_root": system_root}}))
 
 
-def test_only_the_default_branch_copy_binds(tmp_path, decisions):
+def test_only_the_default_branch_copy_binds(tmp_path):
+    decisions = _decisions()
     repo = _world(tmp_path, {})
     _git(repo, "checkout", "-qb", "sdlc/1")
     _commit(repo, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
@@ -77,7 +78,8 @@ def test_only_the_default_branch_copy_binds(tmp_path, decisions):
     assert [(r["id"], r["applies_to"]) for r in _bound(decisions, repo).records] == [(KAFKA, ["kafka"])]
 
 
-def test_status_is_unquoted_and_case_folded_and_anything_else_never_binds(tmp_path, decisions):
+def test_status_is_unquoted_and_case_folded_and_anything_else_never_binds(tmp_path):
+    decisions = _decisions()
     files = {"2026-01-0%d-r.md" % n: _text(status) for n, status in enumerate(
         ('"Accepted"', "' ACCEPTED '", "final", "proposed", "superseded", "deprecated", '""'), 1)}
     files["2026-02-01-bom.md"] = "\ufeff" + _text()
@@ -91,13 +93,16 @@ def test_status_is_unquoted_and_case_folded_and_anything_else_never_binds(tmp_pa
 
 @pytest.mark.parametrize("applies_to, items", [
     ("everything", ["everything"]), ("kafka, redis", ["kafka", "redis"]), ('["kafka", \'redis\']', ["kafka", "redis"]),
-    ("\n  - kafka\n\n  # why\n  - \"redis\"\nrevisit_when: later\n- not-an-item", ["kafka", "redis"])])
-def test_applies_to_forms_read_from_the_default_branch(tmp_path, decisions, applies_to, items):
+    pytest.param("\n  - kafka\n\n  # why\n  - \"redis\"\nrevisit_when: later\n- not-an-item", ["kafka", "redis"],
+                 id="block-list")])
+def test_applies_to_forms_read_from_the_default_branch(tmp_path, applies_to, items):
+    decisions = _decisions()
     repo = _world(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text(applies_to=applies_to)})
     assert [r["applies_to"] for r in _bound(decisions, repo).records] == [items]
 
 
-def test_an_absent_folder_is_empty_and_an_unreadable_ref_is_cannot_tell(tmp_path, decisions):
+def test_an_absent_folder_is_empty_and_an_unreadable_ref_is_cannot_tell(tmp_path):
+    decisions = _decisions()
     repo = _world(tmp_path, {})
     assert _bound(decisions, repo).records == []
     with pytest.raises(decisions.CannotTell):
@@ -106,7 +111,8 @@ def test_an_absent_folder_is_empty_and_an_unreadable_ref_is_cannot_tell(tmp_path
         decisions.binding(str(tmp_path / "no-repo"), str(repo / ".sdlc"), "origin", "main")
 
 
-def test_an_oversize_record_and_an_invalid_root_are_cannot_tell(tmp_path, decisions):
+def test_an_oversize_record_and_an_invalid_root_are_cannot_tell(tmp_path):
+    decisions = _decisions()
     repo = _world(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text() + "x" * (1024 * 1024)})
     with pytest.raises(decisions.CannotTell, match="read cap"):
         _bound(decisions, repo)
@@ -115,14 +121,16 @@ def test_an_oversize_record_and_an_invalid_root_are_cannot_tell(tmp_path, decisi
         _bound(decisions, repo)
 
 
-def test_a_configured_folder_is_read(tmp_path, decisions):
+def test_a_configured_folder_is_read(tmp_path):
+    decisions = _decisions()
     repo = _world(tmp_path, {"arch/decisions/%s.md" % KAFKA: _text()})
     assert _bound(decisions, repo).records == []
     _config(repo, "./arch/")
     assert [r["id"] for r in _bound(decisions, repo).records] == [KAFKA]
 
 
-def test_a_url_system_root_is_empty_with_a_note_and_no_git_call(tmp_path, decisions, monkeypatch):
+def test_a_url_system_root_is_empty_with_a_note_and_no_git_call(tmp_path, monkeypatch):
+    decisions = _decisions()
     repo = _world(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
     assert _bound(decisions, repo).records
     _config(repo, "https://example.com/org/arch")

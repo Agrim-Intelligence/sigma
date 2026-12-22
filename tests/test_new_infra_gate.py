@@ -278,6 +278,7 @@ def test_a_url_system_root_is_said_to_be_not_judged(tmp_path, monkeypatch):
 
 def _clause():
     text = REVIEW.read_text(encoding="utf-8")
+    assert "For `new-infra`" in text, "missing clause: %s has no 'For `new-infra`' text" % REVIEW
     start = text.index("For `new-infra`")
     return text[start:text.index("\n- ", start) if "\n- " in text[start:] else text.index("\n## ", start)]
 

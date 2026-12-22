@@ -59,10 +59,11 @@ def _components(tmp_path, path, added, removed=()):
     ("Dockerfile", "FROM --platform=linux/amd64 redis:7 AS cache", "redis"),
     ("deploy/Dockerfile.queue", "from docker.io/library/rabbitmq@sha256:abc", "rabbitmq"),
     ("docker-compose.yml", "    image: \"postgres:16\"", "postgresql"),
-    ("compose.prod.yaml", "  - image: localhost:5000/confluentinc/cp-kafka:7", "kafka"),
+    pytest.param("compose.prod.yaml", "  - image: localhost:5000/confluentinc/cp-kafka:7", "kafka",
+                 id="compose-list-item-image"),
     ("values.yaml", "  repository: bitnami/redis", "redis"),
     ("values-prod.yml", "    image: datadog/agent:7", "datadog"),
-    ("charts/a/Chart.yaml", "  - name: redis", "redis"),
+    pytest.param("charts/a/Chart.yaml", "  - name: redis", "redis", id="chart-dependency-item"),
     ("Chart.yaml", "- name: postgresql", "postgresql"),                    # an unindented dependency list
     ("Chart.yaml", "    name: kafka", "kafka"),
 ])

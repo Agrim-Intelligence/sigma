@@ -148,8 +148,9 @@ def test_a_record_with_bad_frontmatter_is_a_finding(tmp_path, text, message):
     assert out.startswith("%s:1: [adr-frontmatter] " % (folder / "decisions" / GOOD)) and message in out, out
 
 
-@pytest.mark.parametrize("applies_to", ["everything", "kafka, redis", "[kafka, redis]", "\n  - kafka\n  - redis",
-                                        "\n- kafka"])
+@pytest.mark.parametrize("applies_to", [
+    "everything", "kafka, redis", "[kafka, redis]", pytest.param("\n  - kafka\n  - redis", id="indented-block-list"),
+    "\n- kafka"])
 def test_every_applies_to_form_passes_and_the_optional_fields_may_be_absent(tmp_path, applies_to):
     folder = _system(tmp_path, {GOOD: _record(applies_to=applies_to)})
     assert _lint(tmp_path, folder)[:2] == (0, "")
