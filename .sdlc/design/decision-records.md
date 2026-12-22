@@ -7,8 +7,9 @@ the appendices. Short of time? Read sections 1, 6 and 12.
 ## 1. Recommendation
 
 **Keep decisions as small files in git, make code check that every goal answered the ones that apply,
-and add a contention check at four points in a goal's life. Do not put any of this in the knowledge
-graph; let the graph read these files later.**
+and add a contention check at four points in a goal's life. The knowledge graph reads these files. When it
+is on it may suggest further decisions, but it never removes one and no check depends on it
+([knowledge-graph.md](knowledge-graph.md)).**
 
 1. **Three records.** Architecture decisions (ADR) and product decisions (PDR) are Markdown files on
    the default branch and bind every goal once a person accepts them. Decisions taken while a goal runs
@@ -83,7 +84,8 @@ contract?" and "which goals share one?" An index answers those.
 
 It is rebuilt from source when missing or stale and never edited by hand. Issue 1981
 already plans an intent layer with ADR nodes; add a PDR node there when that goal is built. **No gate may
-read the graph.**
+read the graph.** When the graph is on, it may add suggestions under their own heading in the brief. It never removes
+a decision from the required list. See [knowledge-graph.md](knowledge-graph.md).
 
 ## 4. The three records
 
