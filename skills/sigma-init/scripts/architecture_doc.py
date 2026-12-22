@@ -28,8 +28,15 @@ EXIT CODES: 0 clean; 1 findings, one per stdout line as `<file>:<line>: [<code>]
 unreadable, larger than READ_CAP, not a regular file, or a symlink that leaves the directory.
 Finding codes (closed set): missing-file, missing-heading, duplicate-heading, missing-diagram,
 unsupported-keyword, no-keyword, unbalanced-bracket, unbalanced-subgraph, node-no-technology,
-container-no-inventory, line-too-long, unclosed-fence, system-root. `lint` with no <dir> exits 2
-when `architecture.system_root` is a repository URL (there is no local folder to read).
+container-no-inventory, line-too-long, unclosed-fence, system-root, adr-name, adr-frontmatter.
+`lint` with no <dir> exits 2 when `architecture.system_root` is a repository URL (there is no local
+folder to read).
+
+DECISION RECORDS (#665). Every entry of `<dir>/decisions/` but `README.md` and dot files must be a
+regular file named `YYYY-MM-DD-<slug>.md` (adr-name) with the frontmatter `docs/architecture-doc.md`
+describes (adr-frontmatter); `decisions.py` in sigma-loop holds that rule. A `decisions` entry that is
+not a directory, cannot be listed or leaves `<dir>`, or an unreadable or oversize record, is exit 2.
+Cost: one directory listing and one capped read per record.
 
 WHAT IS CHECKED (structural only; this is not a Mermaid parser and a block that passes can still
 fail to render in some host):
@@ -114,6 +121,7 @@ and UNC values are refused by shape only, not measured on Windows), and any cold
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -926,6 +934,68 @@ def _not_a_directory(target: str) -> bool:
     return os.path.exists(target) and not os.path.isdir(target)
 
 
+def _decisions_module():
+    """The record parser and name rule (#665), loaded by sibling path only when a `decisions` entry exists."""
+    path = Path(__file__).resolve().parents[2] / "sigma-loop" / "scripts" / "decisions.py"
+    spec = importlib.util.spec_from_file_location("decisions", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _record_findings(decisions, path: str, folder: str) -> list:
+    """One well-named record's frontmatter. A byte-order mark is kept, because the binding reader keeps it."""
+    text = _read_bounded(path, folder)
+    with open(path, "rb") as fh:
+        if fh.read(3) == b"\xef\xbb\xbf":
+            text = "\ufeff" + text
+    found = decisions.record(path, text)
+    problems = []
+    if not decisions.frontmatter.parse(text):
+        problems.append("no frontmatter")
+    else:
+        if found["status"] is None:
+            problems.append("status must be one of %s" % ", ".join(decisions.STATUSES))
+        if not found["statement"]:
+            problems.append("statement is missing or empty")
+        if not found["applies_to"]:
+            problems.append("applies_to is missing or empty")
+        for key in ("must_not", "revisit_when"):
+            if found[key] == "":
+                problems.append("%s is empty or a block scalar (write it on one line, or leave the key out)" % key)
+    return [(path, 1, "adr-frontmatter", problem) for problem in problems]
+
+
+def _check_decisions(target: str) -> list:
+    """Every non-dot entry of `<target>/decisions/` but README.md: a regular file with a record name and frontmatter.
+    A folder or record that cannot be read safely is a Refusal (exit 2). Linear in the number of records."""
+    folder = os.path.join(target, "decisions")
+    if not os.path.lexists(folder):
+        return []
+    if not os.path.realpath(folder).startswith(os.path.realpath(target) + os.sep):
+        raise Refusal("%s: symlink leaves the directory (%s)" % (folder, os.path.realpath(folder)))
+    if not os.path.isdir(folder):
+        raise Refusal("%s: not a directory" % folder)
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError as exc:
+        raise Refusal("%s: unreadable (%s)" % (folder, exc.strerror or exc))
+    decisions = _decisions_module()
+    findings = []
+    for name in names:
+        if name.startswith(".") or name == "README.md":
+            continue
+        path = os.path.join(folder, name)
+        if not decisions.is_record_name(name):
+            findings.append((path, 0, "adr-name", "a decision record is named YYYY-MM-DD-<slug>.md: a real date and "
+                             "a lowercase slug"))
+        elif not stat.S_ISREG(os.lstat(path).st_mode):
+            findings.append((path, 0, "adr-name", "a decision record is a regular file"))
+        else:
+            findings += _record_findings(decisions, path, folder)
+    return findings
+
+
 def _lint(opts: dict) -> int:
     sdlc_dir, repo_root = _locations(opts)
     config_path = os.path.join(sdlc_dir, "config.json")
@@ -967,6 +1037,12 @@ def _lint(opts: dict) -> int:
             print("architecture_doc: %s" % exc, file=sys.stderr)
             return 2
         findings += [(doc_path,) + f for f in lint_text(text)]
+    if os.path.isdir(target):
+        try:
+            findings += _check_decisions(target)
+        except Refusal as exc:
+            print("architecture_doc: %s" % exc, file=sys.stderr)
+            return 2
     _emit(findings)
     return 1 if findings else 0
 

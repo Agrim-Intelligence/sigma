@@ -143,6 +143,16 @@ ENFORCEMENT_GATES = (
                   "pre-check, but the other writers of `sdlc:goal` (triage, auto_unpark, blockers, unpark, "
                   "reconcile) do not run it, so `require` is enforced at start for them, not at the label write; "
                   "it never reads or loosens the append-only acceptance guard"},
+    {"control": "Accepted decision records change only through a person", "function": "_adr_record_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
+     "settings": ("architecture.system_root",),
+     "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) when the branch accepts a decision record under "
+                  "`<architecture.system_root>/decisions/`, or changes, supersedes, deprecates, deletes or renames an "
+                  "accepted one, judged against the PR base and the default branch; `proposed` drafts pass; a record "
+                  "that cannot be judged is refused",
+     "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
+                  "`system_root` is read from the local config; a repository-URL `system_root` is not checked and "
+                  "says so; the default-branch copy is as fresh as the last fetch"},
     {"control": "Acceptance criteria are append-only", "function": "_acceptance_append_only_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",), "settings": (),
      "mechanism": "refuses `work.py commit`, `work.py pr`, `merge()` and the `work.py rebase` force-push (exit 4 "
@@ -5476,6 +5486,41 @@ def _pr_repo(config, rec, run):
     return slug, ""
 
 
+def _adr_record_refusal(sdlc_dir, rec, run):
+    """#665: None or the refusal for a branch that accepts a decision record, or changes, supersedes, deprecates, deletes
+    or renames an accepted one (`decisions.change_refusals`); proposed drafts pass. Acceptance is a person's act: that
+    PR is opened outside `work.py pr`. A branch that touches no record costs one `git diff`. Cannot tell is refused."""
+    decisions = _load("decisions")
+    path, remote, base = rec["worktree"], rec["remote"], rec["base"]
+    tail = (f" (nothing pushed). Unattended: run `git fetch {remote}`, then park the goal; do not retry.")
+    try:
+        url, folder = decisions.records_folder(sdlc_dir, path)
+        if url:
+            print(f"work: decision records live at {url}: not checked", file=sys.stderr)
+            return None
+        listed = run(path, ["git", "diff", "--name-status", "--no-renames", "-z", f"{remote}/{base}...HEAD", "--",
+                            f"{folder}/"])
+        touched = (listed or "").split("\0")[1::2]          # status NUL path NUL, repeated
+        if not touched:
+            return None
+        default = _default_branch(path, run)
+        if not default:
+            raise decisions.CannotTell("could not read the default branch")
+        default_ref = f"refs/remotes/{remote}/{default}"
+        run(path, ["git", "rev-parse", "--verify", default_ref])     # an unknown rev reads as "not there" below
+        merge_base = run(path, ["git", "merge-base", f"{remote}/{base}", "HEAD"])
+        specs = [f"{rev}:{name}" for name in touched for rev in (merge_base, "HEAD", default_ref)]
+        blobs = decisions.read_blobs(path, specs)
+        refused = decisions.change_refusals(
+            [(name, *blobs[3 * i:3 * i + 3]) for i, name in enumerate(touched)])
+    except Exception as exc:                  # noqa: BLE001 - an unjudged record change is never pushed
+        return f"REFUSED: cannot tell whether this branch changes an accepted decision record: {exc}{tail}"
+    if not refused:
+        return None
+    return (f"REFUSED: this branch accepts or changes an accepted decision record: {'; '.join(refused)}; a person "
+            f"opens that PR, not `work.py pr`{tail}")
+
+
 def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
     """Push the branch and open (or re-find) its PR. Refuses on an unclean or empty branch — or one
     missing the plan or research dossier it is meant to be read against (#1548, #1801) — rather than
@@ -5594,6 +5639,9 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
     if sealed_refusal:
         return sealed_refusal
 
+    adr_refusal = _adr_record_refusal(sdlc_dir, rec, run)     # #665: before anything leaves this machine
+    if adr_refusal:
+        return adr_refusal
     refusal = (_hs_push_stop(sdlc_dir, config, rec, f"git push -u {remote} {rec['branch']}")
                or _hs_diff_stop(config, run, path, ["git", "diff", f"{remote}/{base}...HEAD"], ("tamper_oversight",)))
     if refusal:

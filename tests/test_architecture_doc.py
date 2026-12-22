@@ -922,7 +922,7 @@ def test_nonexistent_dir_and_missing_file_exit_1_naming_path(tmp_path):
 
 # ----------------------------------------------------------------------- safety and the py3.9 floor
 
-STDLIB_ALLOWED = {"__future__", "json", "os", "re", "stat", "sys", "pathlib", "typing"}
+STDLIB_ALLOWED = {"__future__", "importlib", "json", "os", "re", "stat", "sys", "pathlib", "typing"}
 BANNED_ATTRS = {"write_text", "write_bytes", "mkdir", "makedirs", "touch", "unlink", "rename", "rmdir",
                 "remove", "symlink_to", "chmod", "rmtree"}
 
