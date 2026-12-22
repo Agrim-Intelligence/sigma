@@ -433,11 +433,11 @@ def _agreement(tmp_path, monkeypatch, dossier_source, result, at_research=True):
     return out, seen
 
 
-def test_at_research_refuses_grep_when_the_graph_is_usable(tmp_path, monkeypatch):
+def test_at_research_accepts_grep_when_the_graph_is_usable(tmp_path, monkeypatch):
+    """#2487: the graph adds to the plain search, so a plain-search Source is never refused."""
     result = {"mode": "graph", "graph_commit": C40, "reason": "", "delta_files": ["a", "b", "c"]}
-    out, _ = _agreement(tmp_path, monkeypatch, "grep (knowledge graph disabled)", result)
-    assert out == (["Source: the dossier says grep but the knowledge graph is usable (graph@%s): search the graph, "
-                    "then the 3 changed files" % C40[:12]], [])
+    out, seen = _agreement(tmp_path, monkeypatch, "grep (knowledge graph disabled)", result)
+    assert out == ([], []) and len(seen) == 1
 
 
 def test_at_research_refuses_graph_when_the_graph_is_not_usable(tmp_path, monkeypatch):

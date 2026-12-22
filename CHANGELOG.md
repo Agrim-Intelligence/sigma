@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **Stop the graph from replacing a working search (#2487)**: with a usable knowledge graph, Research searches the graph and also runs a plain search, and a grep Source is no longer refused. /sigma-doctor now reports auto_refresh: true with scope: full, with the fix.
+
 ## 1.0.44 — 2026-12-18 — provable plan-review verdicts, a Claude Code breaker route for sealed tests, and fixes
 
 Sealed tests can now start on a Claude Code host, and on a `process` or `command` reviewer route the plan-review verdict is read from the reviewer's own run.

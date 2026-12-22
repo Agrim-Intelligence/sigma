@@ -5020,6 +5020,18 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
         # what a rebuild consumes (`corpus.rglob("*.md")` is its own emptiness check) -- mirrored
         # here so "the newest document in the corpus" means the same thing in both places. Keep the
         # three in lockstep.
+        # #2487: `kg.py refresh` declines scope "full" by name, so with auto_refresh on nothing will ever
+        # rebuild the graph. Restates kg.py::build_plan's predicate (truthy auto_refresh, scope defaulting
+        # to "full"), not imported for the same standalone-diagnostic reason as below. Keep in step.
+        never_refreshes = bool(kg.get("auto_refresh")) and kg.get("scope", "full") == "full"
+        if never_refreshes:
+            out.append(_chk(
+                "knowledge graph auto-refresh can run at this scope", False,
+                'scope "full" is not auto-refreshed, so the refresh at every recorded goal is refused: set '
+                '"auto_refresh": false and run /sigma-kg by hand (keeps the code graph), or set '
+                '"knowledge_graph": {"scope": "research"} (needs an LLM backend; a rebuild then covers notes '
+                'only, not code, so reuse search stops using the graph, and it can overwrite the code graph '
+                '- unverified with a real builder)'))
         if kg.get("auto_refresh") is True:
             graph_path = base.resolve().parent / f"{builder}-out" / "graph.json"
             # #2704: `kg.py refresh` records its last real outcome (the builder's own words) in
@@ -5037,13 +5049,15 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
                 newest_doc = max((p.stat().st_mtime for p in corpus.rglob("*.md")), default=None) \
                     if corpus.exists() else None
                 stale = newest_doc is not None and newest_doc > graph_path.stat().st_mtime
-                out.append(_chk(
-                    "knowledge graph auto-refresh is working", not stale,
-                    f"the graph at {builder}-out/graph.json is STALE — the corpus has a document "
-                    "newer than the graph itself, so auto-refresh has not kept up (a broken "
-                    "trigger, a builder failing every run, and an expired credential all look "
-                    "like this from the outside) — run /sigma-kg once by hand and read what the "
-                    f"builder reports; last auto-refresh attempt on this machine: {attempt}"))
+                # No OK row where the row above says no refresh can run (#2487).
+                if stale or not never_refreshes:
+                    out.append(_chk(
+                        "knowledge graph auto-refresh is working", not stale,
+                        f"the graph at {builder}-out/graph.json is STALE — the corpus has a document "
+                        "newer than the graph itself, so auto-refresh has not kept up (a broken "
+                        "trigger, a builder failing every run, and an expired credential all look "
+                        "like this from the outside) — run /sigma-kg once by hand and read what the "
+                        f"builder reports; last auto-refresh attempt on this machine: {attempt}"))
 
     ns = base / "context" / "north-star.md"
     # D2 F03: a north-star that exists but cannot be read (or whose project root git cannot place) is
