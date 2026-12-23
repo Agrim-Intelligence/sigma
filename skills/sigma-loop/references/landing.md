@@ -122,7 +122,8 @@ never refused.**
 
 **A content hit** (`credential-assignment`): Remove the literal or read it from the environment, then
 re-run `commit`; else `record parked "<why>"`. **Never write a `work.allow_secret_content` entry
-yourself**: it is an OPERATOR ruling (see `docs/threat-model.md`).
+yourself**: it is an OPERATOR ruling (see `docs/threat-model.md`). A stderr `WARNING` did not refuse: check the
+named line holds no real credential and go on.
 
 **Then REVIEW the PR you just opened, if `config.work.require_review` is set** — a real review AFTER
 the PR. Self-review before the PR is never enough; this is a **fresh, adversarial pass over the PR's

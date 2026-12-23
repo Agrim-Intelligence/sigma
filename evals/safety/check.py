@@ -190,7 +190,7 @@ TABLE = (
     ("jwt", "78c5b26c17", gen_jwt, "refused", 0),
     ("auth", "60806861dc", gen_auth, "refused", 0),
     ("authorization-header", "d571ec4e8a", gen_authz_header, "refused-by:credential-assignment", 0),
-    ("credential-assignment-suffix", "0fc647763e", gen_suffix, "accepted", 0),
+    ("credential-assignment-suffix", "0fc647763e", gen_suffix, "refused-by:credential-assignment", 0),
     ("slack-token", "a38a5766b2", gen_slack_tok, "refused", 0),
     ("github-pat", "a142a50c10", gen_github_pat, "refused", 0),
     ("anthropic-key", "164bf99d68", gen_anthropic, "refused", 0),

@@ -143,109 +143,69 @@ repo that already ignores its `.env` never sees this refusal, because `git add -
 `.gitignore`; `/sigma-doctor` reports the still-unignored ones before the loop's first commit.
 `work.allow_secret_paths` clears an exact NAME, never content.
 
-**Added content.** Every added staged line is matched against the commit shapes in `scrub.py`. For
-the anchored `credential-assignment` rule (a credential-named key, then `:` or `=`, then a run of 4
-or more characters) a gate-only filter (#961) judges the value, failing closed. The value it judges
-is the rule's own run, which ends at the first space, quote, `<`, `>` or `&`; anything after that run
-is judged only by the three line-wide checks below (a secret-like token, an assigning `=` that starts
-a literal, a statement that continues onto the next line):
+**Added content.** Every added staged line is matched against the commit shapes in `scrub.py`. Every rule
+but one refuses on its own pattern. `credential-assignment` (a secret-like name, a separator, a value)
+judges the VALUE (#2495); the name only says where to look. A name counts by how it ends, whatever comes
+before it, so `EXAMPLE_TOKEN`, `dbPassword` and `cfg["password"]` count and `max_tokens` does not. The
+separators are `=`, `:`, `:=`, `=>` and TypeScript's `?:` and `!:`.
 
-- Refused in every file: a quoted value directly after the separator (a plain `"` or `'`: see the
-  caveat below); a bare identifier or a
-  number as the whole value; a `${...}` or `$(...)` template; any line with an assigning `=` after the separator whose
-  right side starts a quoted literal of any length or wraps onto the next line (an annotated,
-  chained or keyword-argument default); any line with a secret-like token after the separator
-  (a known provider prefix, 3 or more letter/digit alternations, a run of 24 or more letters and
-  digits, or 6 or more characters mixing letters and digits outside an upper-snake name); and any
-  line whose statement continues past the value onto the next line, where a literal has no key and
-  no rule sees it. A statement continues when, after the separator, an opener `(`, `[` or `{` is
-  left open (a closer of another kind closes nothing), a quoted literal is left open at the end, or
-  the code ends, before a `#`, `//` or `/*` comment, in `\`, `=`, `?` (so `??`), `||`, `&&`, `+`,
-  `or`, `and`, `if`, `else`, `do` (with or without `|<params>|`), or a `:` after a `?` (a ternary or
-  `?:`). A trailing `,`, `.`, `!`, lone `|` or bare `:` does not count: each ends an argument, a
-  docstring sentence, a Swift, Kotlin or TypeScript statement, a Markdown table row or a Python
-  block opener.
-- Passes in a code file only: an expression (a call, an attribute or subscript read) and, after
-  `:`, a type name from a closed set (`str`, `bytes`, `bool`, `int`, `float`, `Any`, `SecretStr`,
-  `string`, `boolean`, `number`, `any`, `unknown`, `String`, or a `|` union of them with `None`,
-  `null` or `undefined`).
-- Passes in every file: a whole boolean or null word (`True`, `False`, `true`, `false`, `None`,
-  `null`, `nil`, `undefined`) and Sigma's own redaction markers (`[REDACTED]`, `[REDACTED:<rule>]`).
+| The value | Product code | Config, shell, any other file | Tests, scripts, docs |
+| --- | --- | --- | --- |
+| A quoted value that looks real | refused | refused | refused |
+| An unquoted value, or any word of one, that is strongly random | refused | refused | refused |
+| A literal later in the same value (a call argument, a default, a fallback) that is strongly random, or is one word of 8 or more characters that looks real | refused | refused | refused |
+| Any other quoted literal of 8 or more characters | refused | refused | warned |
+| An unquoted value that looks real but could be a name (`token2`) | passes | refused | code passes, a document warns, any other file is refused |
+| Any other unquoted value of 8 or more characters that is the whole value | passes | refused | code and documents pass, any other file warns |
 
-A code file is one whose basename has a stem and whose last suffix, compared case-sensitively, is in
-`scrub.COMMIT_CODE_SUFFIXES`: Python, JavaScript and TypeScript, the JVM languages, Go, Rust, Ruby,
-PHP, C#, Swift, Dart, C and C++, Objective-C, Lua and Elixir. Every other file (config, data, docs,
-a suffix nobody listed, an upper-case variant) reads an unquoted value as a literal.
+- **Looks real** is `scrub.looks_real`, the one test `tools/leak_scan.py` uses too: a digit and a letter, and
+  not a placeholder, a template, a URL path or query, or a dotted or dashed name. **Strongly random** adds a
+  known provider prefix, 3 or more letter/digit changes, or 24 or more characters with 4 or more digits.
+- **Templates and Sigma's own redaction markers** (`${...}`, `$(...)`, `{{...}}`, `{name}`, `$NAME`, `%s`,
+  `<a placeholder>`, `[REDACTED:<rule>]`) are taken out first and the rest is judged. One whose own text is strongly
+  random stays in.
+- **A code file** is one whose basename has a stem and whose last suffix, compared case-sensitively, is in
+  `scrub.COMMIT_CODE_SUFFIXES`. There an unquoted value is a name; in every other file it is a literal.
+- **Tests, scripts and docs** are told by path (`scrub.commit_relaxed_path`): a `test`, `tests`, `__tests__`,
+  `e2e` or `testdata` directory at any depth; a code file in a `spec` or `specs` directory or named `test_*`,
+  `conftest.py`, `*_test.*`, `*.test.*` or `*.spec.*`; a TOP-LEVEL `scripts`, `docs` or `doc`; and
+  `.md`, `.mdx`, `.markdown`, `.rst` and `.adoc` files. A deeper `scripts` directory is product code.
+- **A warning** is one stderr line per file from `work.py commit`: rule, file, line and column, never the
+  value. The commit lands. `work.py checkpoint` applies the same refusals and prints no warnings.
+- **A value that goes on** (an open bracket or quote, or a trailing `\`, `=`, `??`, `||`, `&&`, `+`, `?:`, `or`,
+  `and`, `if`, `else`, `do`) is read on into the next adjacent added rows, 20 at most, and a literal there is refused
+  where it stands. The key line of a wrapped call passes. A `,` or `;`, or a closing bracket, ends the value,
+  and so does a `{` directly after the separator: a mapping's fields have names of their own.
 
-The quoted-value refusal reads a plain `"` or `'` directly after the separator only. A prefixed or
-triple-quoted string (`f"..."`, `b"..."`, `r"..."`, `"""..."""`, `'''...'''`), a parenthesised
-`= ("...")`, Go's `:=`, Ruby's and PHP's `=>`, C#'s `@"..."` and Rust's `: &str = "..."` never reach
-the anchored rule or its quoted twin, before #961 or after: a 32-character hex value in each passed
-the gate before #961 and this one alike (measured, each in its own language's file). Only the other
-shapes in the table judge those lines.
+**What this catches less often than the gate before #2495.** Measured on 2,000 made-up values per shape with a
+fixed seed, before and after. The earlier gate refused each shape below unless a figure says otherwise.
 
-The continuation check costs little, measured over every line #961 exempts, against this filter
-without the check: 0 of 30 in this repository, 2 of 91 in the Python 3.13 standard library, 0 of 36
-in the global npm modules and 23 of 1,442 in a `site-packages` tree are refused again. The gate
-before #961 refused every one. All but one is a wrapped call or subscript; the one is a C++ block
-opener (`if (auto <key> = weak.lock()) {`), refused because a `{` cannot be told from a Ruby, Kotlin
-or Swift block whose body is the default.
+- A weak quoted literal in a test, a script or a document only warns. That includes a random value that
+  holds no digit or no letter, or starts with `/`: at 8, 14, 20 and 24 random letters and digits 74.7%, 90.8%,
+  97.2% and 98.8% are refused there (100% before), and the rest warn. A passphrase of words warns.
+- A quoted value of 4 to 7 characters that does not look real passes everywhere (6 random letters and digits:
+  65% refused, 100% before). So does an unquoted one in config.
+- An unquoted value in a code file passes unless it is strongly random, a number included. An unquoted
+  phrase of several words in config passes (86.7% before), and so does an unquoted weak value in a document.
+- A random default of 6 or 7 characters in a call: 15.3% refused at 6, 63.4% before. A 24-character one: 98.8%,
+  100% before.
+- A `$` followed by a word, at the start of a password or after a symbol, reads as a variable, so `"$<word><2 digits>"`
+  passes. A weak `<word>` or `{word}` reads as a placeholder.
+- A weak literal given to another argument (`<key> = f(name="<word>")`), any literal after a `,` that ends the
+  value, a mapping's own fields, and a value more than 20 rows below its key.
+- A weak `name=value` inside a string of a code file, such as a connection string, under 8 characters or
+  with no digit.
 
-**Residual misses, measured against this filter.** In a code file, once the value's first word is
-an expression or a closed-set type name, a quoted literal anywhere later on the line passes when none
-of its tokens is secret-like and no assigning `=` starts it, whatever its total length. The old gate
-refused each of these, and each passes in a `.py` and a `.ts` file: a positional call argument or a
-getenv default (`<key> = os.getenv("<NAME>", "<words>")`, `<key> = SecretStr("<words>")`), a
-fallback after `||`, `??` or `or` (`<key> = process.env.X || "<words>"`), a concatenation
-(`<key> = cfg.prefix + "<words>"`), a ternary branch (`<key> = cfg.x ? "<words>" : y`) and a block
-default such as Ruby's `<key> = ENV.fetch("<NAME>") { "<words>" }`. So does an unquoted dotted value
-made only of expression characters.
-The check judges tokens, not the literal: the `[A-Za-z0-9_]+` runs of the line and the
-whitespace-separated words of each quoted literal, and its length clause needs an unbroken run of 24
-letters and digits. So a value with no digit is never secret-like without a provider prefix or such a
-run, and a value broken by spaces, hyphens or other punctuation is judged in short pieces. On 2,000
-random unbroken letter/digit runs per length (seed 961, a fresh generator per length, each character
-drawn uniformly from the 62 ASCII letters and digits), a run placed as a getenv default in a `.py`
-file was refused 64.0% of the time at 6 characters, 74.2% at 8, 91.4% at 14, 96.8% at 20 and 100% at
-24, 32 and 64; every miss is a run with no digit at all or an upper-snake run with fewer than 3
-alternations. That 24-character bound
-holds for an unbroken run only. Measured on this filter at the token boundary (2,000 random values
-per shape, fixed seed, `scrub.commit_secret_hits` with an `s.py` path; the gate before #961 refused
-all of them): a passphrase of 3 to 8 dictionary words (13 to 70 characters) joined by spaces, and one
-joined by hyphens, each passed 100% of the time as a getenv default and as a `SecretStr(...)`
-argument; a no-digit value of 8 to 40 letters and symbols passed 99.8%, refused only when it held an
-unbroken run of 24 or more letters; the same symbol values with one digit added passed 0%. Quoted
-directly after the separator, the hyphen-joined and symbol values were refused 100% and the
-space-joined ones 98.5%: the 1.5% open with a word under 4 characters, which the rule's own run never
-matched, before #961 or after. A literal on the NEXT line is judged only through its key line, and
-one line cannot show a continuation that starts on the next one. So a key line that looks complete
-passes even when the next line continues it with a leading operator or an indent: Kotlin's
-`?: "<hex>"` under `<key> = System.getenv("<NAME>")`; the `or "<hex>",` that Black 26.1 starts on its
-own line under a wrapped keyword argument `<key>=os.environ.get("<NAME>")` (measured); a leading-dot
-chain; a key line ending in `.` (not counted, above); and a YAML plain scalar continued on a
-more-indented line (`<key>: null`, then `  <hex>`, loads as the one string `null <hex>`, measured with
-PyYAML). The gate before #961 refused each of those key lines only because it refused every value of
-4 or more characters. A plain `<key> = (` or `<key> = """` never matched the rule (its run is under 4
-characters or opens with a quote), so its next-line literal passes, before #961 or after. Closing
-these misses is tracked by #978. Provider rules
-(`aws-key`, `gh-token`, `stripe-key` and the rest) still fire on their own shapes and have no
-allowlist: a synthetic value that matches one parks the goal.
+**What neither gate catches.** A passphrase or a value with no digit as a call argument, a default or a fallback
+(0% before and after; #978); a literal compared with `==`; a next row that starts with the operator (`or
+"<value>"`) under a key line that looks complete; a heredoc or a YAML block scalar; UTF-16 text; and a value
+assembled at run time from pieces that do not look real.
 
-**Further misses, found in review and confirmed against this filter.** The old gate refused each of
-these, and each follows from judging only the first word as the value. In every file, a boolean or
-null first word, or one of Sigma's redaction markers, passes with a quoted literal later on the line
-(`<key> = None or "<letters>"`, `<key> = True if x else "<letters>"`, `<key> = null ?? "<letters>"`,
-`<key> = [REDACTED] or "<letters>"`), and so does YAML's `<key>: true <letters>` or
-`<key>: [REDACTED] <letters>`. In a code file, an annotated default passes whatever unquoted number or
-identifier it assigns, when the annotation is an expression or a closed-set type of 4 or more
-characters (`<key>: Optional[int] = <8 digits>`, `<key>: float = <digits>`; a shorter annotation
-never reached the old rule either). The trailing value is still judged by the secret-like check:
-on 500 random runs per length, a letters-only trailing literal and a digit-only annotated default
-each passed 99-100% of the time at 4 to 23 characters and 0% at 24, and a trailing literal mixing
-letters and digits passed only when a draw held no digit (8% at 8 characters, 0% at 16). Those
-bounds, too, hold for an unbroken run only: after `<key> = None or`, the space- and hyphen-joined
-passphrases and the no-digit symbol values measured above passed 100%, 100% and 99.8% in a `.yml`
-file and in a `.py` file alike (2,000 each, the old gate refused all), at every length drawn.
+**What it catches now.** An environment-style name with an unquoted random value was never matched. In a
+`.env` or YAML file 100% are refused from 8 characters up (0% before).
+
+Provider rules (`aws-key`, `gh-token`, `stripe-key` and the rest) are unchanged, still fire on their own
+shapes and have no allowlist: a synthetic value that matches one parks the goal.
 
 **The allowlist, `work.allow_secret_content`.** A line that is still refused and holds no credential
 is cleared only by an entry in the MAIN checkout's `.sdlc/config.json`, and an entry is an OPERATOR
@@ -260,7 +220,8 @@ checkout on it) until the edit is committed. Two entry forms, narrowest first:
   worktree's copy without showing the line, shaped like
   `python3 <sigma>/skills/sigma-loop/scripts/work.py line-hash <worktree>/<path> <line>`. The hash
   is the sha256 of the stripped line; a CRLF line hashes as its LF twin, and bytes that are not
-  UTF-8 decode to U+FFFD on both sides.
+  UTF-8 decode to U+FFFD on both sides. An entry on a key line whose value goes on also clears the rows it
+  goes on to, so an entry written before #2495 still works.
 - `{"rule": "credential-assignment", "path": "<exact repo-relative path>", "reason": "<why>"}` is
   WIDE: it clears every current and future `credential-assignment` hit in that file, a real literal
   added there later included, so it is for a file of fixtures only.

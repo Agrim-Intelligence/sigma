@@ -13,7 +13,7 @@ import string
 #: the gate's contract: the secret VALUE is group 1 when the rx has a group, else the whole match.
 #: `tools/leak_scan.py::_scrub_rules` IMPORTS this tuple (and Refuses when it is absent); it is never
 #: copied there, and `scrub()` applies it via `_SECRET_PATTERNS` below. The gate keeps its own
-#: post-filters (`_is_real_value`: a digit and a letter, not an identifier, not a placeholder) — a
+#: post-filters (`looks_real` below: a digit and a letter, not an identifier, not a placeholder) — a
 #: gate's false-positive budget differs from a redactor's.
 #:
 #: Two edits vs. the gate's original text (#2718 D2): `url-password`'s scheme is bounded
@@ -164,23 +164,57 @@ _SECRET_PATTERNS = tuple((rx, replacement) for _name, rx, replacement in _SECRET
 COMMIT_FIXTURE_VALUES = frozenset({"AKIAIOSFODNN7EXAMPLE"})  # leak-scan: allow aws-key public test fixture
 
 
-#: Gate-only exact values the anchored `credential-assignment` rule may carry without refusing: Sigma's
-#: OWN redaction markers -- `[REDACTED]`, what `scrub()` writes for that rule, and `[REDACTED:<name>]` for
-#: every rule in the table -- so a scrubbed transcript or fixture line can be committed. Exact and
-#: unquoted (trailing closers only): no structural `${...}` / `{{...}}` / `<...>` form. DELIBERATELY
-#: narrower than `tools/leak_scan.py`'s `_PLACEHOLDER_VALUE`, which this file cannot import: that is a
-#: publish gate, and a gate's false-positive budget differs from a redactor's and from each other's.
-COMMIT_PLACEHOLDER_VALUES = frozenset({"[REDACTED]"} | {"[REDACTED:%s]" % name
-                                                        for name, _rx, _repl in _SECRET_PATTERN_SPECS})
+# --- the gate-only judge for `credential-assignment` (#961, #2495) --------------------------------
+#
+# The two table entries of that name fire on the KEY: any 4+ characters after `token` or `password`. They
+# stay as they are, because `scrub()` and the scanners share them. The commit gate skips both and judges
+# the VALUE here. A finding carries a KIND, because the row is read before its path is known, and
+# `commit_verdict(kind, path)` turns the two into "stop", "warn" or "":
+#   random   a quoted value that `looks_real`, an unquoted one that is strongly random too, or a literal later
+#            in the same value that `_operand_random` accepts: stops in every file.
+#   literal  any other quoted literal of `WEAK_LENGTH`+ characters: stops in product files, warns in
+#            tests, scripts and docs.
+#   mixed    an unquoted value that `looks_real` but may be a name (`token2`), and
+#   word     any other unquoted value of `WEAK_LENGTH`+ characters that is the whole value: a literal in
+#            config, shell and unlisted files, a name in a code file.
+# What this lets through on purpose is listed in docs/threat-model.md.
+WEAK_LENGTH = 8
+#: Rows a value left open may run on for; past it the scan gives up rather than read a whole file as one value.
+CARRY_ROWS = 20
 
-#: The CLOSED set of suffixes whose files get the expression and type exemptions below (#961). Every
-#: other file -- config, data, docs, an unknown or missing suffix, a case variant such as `a.PY` -- reads
-#: an unquoted value as a literal, so it keeps every hit but a boolean/null word or a marker. Closed so
-#: that a file nobody listed fails closed; widening it is a deliberate one-line change a test pins.
+_PLACEHOLDER_VALUE = re.compile(r"(?i)(?:your[-_ ].*|.*[-_]here|changeme|change[-_]me|example|"
+                                r"placeholder|dummy|redacted|x{3,}|\*{3,}|\.{3,}|none|null)")
+_IDENTIFIER = re.compile(r"[A-Za-z]+\d{0,2}(?:[-_.][A-Za-z]+\d{0,2})+")
+
+
+def looks_real(value):
+    """The kit's ONE "is this a credential value?" test, shared with `tools/leak_scan.py`: a digit and a
+    letter, and not a placeholder, a template, a URL path or query, or a dotted or dashed name."""
+    value = value.strip().strip("\"'`,;").strip()
+    if not value or value.startswith(("<", "${", "$", "{{", "%", "/")) or re.search(r"[?&]", value):
+        return False  # a placeholder, a template, or a URL path/query -- not a credential
+    if _PLACEHOLDER_VALUE.fullmatch(value):
+        return False
+    return bool(re.search(r"\d", value) and re.search(r"[A-Za-z]", value)
+                and not _IDENTIFIER.fullmatch(value))
+
+
+#: The CLOSED set of suffixes whose unquoted values are names, not literals (#961). Every other file --
+#: config, data, an unknown or missing suffix, a case variant such as `a.PY` -- reads an unquoted value
+#: as a literal. Closed so that a file nobody listed fails closed; widening it is a deliberate one-line
+#: change a test pins. HCL is here because an unquoted HCL value is always a reference (#2495).
 COMMIT_CODE_SUFFIXES = frozenset((".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts",
                                   ".cts", ".vue", ".svelte", ".java", ".kt", ".kts", ".scala", ".groovy",
                                   ".gradle", ".go", ".rs", ".rb", ".php", ".cs", ".swift", ".dart", ".c",
-                                  ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".lua", ".ex", ".exs"))
+                                  ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".lua", ".ex", ".exs",
+                                  ".tf", ".hcl"))
+_DOC_SUFFIXES = (".md", ".mdx", ".markdown", ".rst", ".adoc")
+_PROSE_SUFFIXES = _DOC_SUFFIXES + (".html", ".htm")
+_TEST_DIRS = frozenset(("test", "tests", "__tests__", "e2e", "testdata"))
+_SPEC_DIRS = frozenset(("spec", "specs"))
+#: Top level only: deeper, a `scripts/` directory is often the shipped product.
+_RELAXED_ROOTS = frozenset(("scripts", "docs", "doc"))
+_TEST_BASENAME = re.compile(r"test_.*|conftest\.py|.*(?:_test|\.test|\.spec)\.[^.]+")
 
 
 def commit_code_path(path):
@@ -192,237 +226,324 @@ def commit_code_path(path):
     return bool(dot and stem) and "." + suffix in COMMIT_CODE_SUFFIXES
 
 
-# The gate-only value filter for the anchored `credential-assignment` rule (#961). That rule takes ANY
-# 4+ character run after a credential-named key, so a call, an env read, a type annotation and a
-# boolean were refused as credential values and green goals parked. The rule stays byte-identical
-# (`scrub()` and both scanners share it); this judges only the gate's own matches of it, in order, and
-# every check fails CLOSED -- an unrecognised shape keeps its hit:
-#   1. a quoted value directly after the separator always hits (read from the LINE: the rule's own
-#      optional quote hides it);
-#   2. a secret-like token anywhere after the separator keeps the hit (`_last_secret_like_end`);
-#   3. an assigning `=` after the separator whose right side starts a quoted literal or wraps keeps the
-#      hit (`_last_assigned_literal_start`): an annotated, chained or keyword-argument default;
-#   4. only then may the WHOLE value run be exempt: a boolean/null word or a marker in every file, an
-#      expression or (after `:`) a closed-set type in a code file only. Numbers and bare identifiers
-#      never are;
-#   5. an exempt value still hits when its statement continues onto the next line (`_continues`): the
-#      literal of a wrapped call, fallback or collection sits on a line with no key, which no rule sees.
-# Linear by construction: each whole-value pattern is a fullmatch whose adjacent runs share no
-# character, so a failed match cannot be re-split, and the three line scans run once per line, lazily.
-_ASSIGNMENT_SEPARATOR = re.compile(r"[\"']?\s*([:=])\s*([\"']?)")
-_CLOSERS = r"[,;:)}\]]*"
-_BOOLEAN_OR_NULL = re.compile(r"(?:True|False|true|false|None|null|nil|undefined)" + _CLOSERS)
-_PLACEHOLDER = re.compile("(?:%s)" % "|".join(re.escape(v) for v in sorted(COMMIT_PLACEHOLDER_VALUES))
-                          + _CLOSERS)
-#: An identifier head that starts a call, a subscript or an attribute read, then expression characters
-#: only, then an optional `}` tail. Every closer but `}` is already a body character, so the closers are
-#: folded in: a separate closer run after the body let a failed match try every split of a `)` run
-#: (6.9 s measured on one 32 KB line, against 1.3 ms folded).
-_EXPRESSION = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:[(\[]|\.[A-Za-z_])[A-Za-z0-9_.()\[\],;:?!=*+-]*"
-                         r"(?:\}[,;:)}\]]*)?")
-#: Exact names, never "a capitalised word": a YAML value such as `Summer` must stay refused.
-_TYPE_NAME = r"(?:str|bytes|bool|int|float|Any|SecretStr|string|boolean|number|any|unknown|String)"
-_TYPE = re.compile(_TYPE_NAME + r"(?:\|(?:" + _TYPE_NAME + r"|None|null|undefined))*" + _CLOSERS)
-#: An assigning `=` -- not part of `==`, `!=`, `<=`, `>=` or `=>` -- whose right side, after spaces and
-#: opening parentheses, STARTS a quoted literal of any length (optional b/r/u/f prefix, so a triple
-#: quote too) or wraps (the end of the line, or a lone continuation backslash). A carriage return ends
-#: the line too: rows split on `\n` alone, so a CRLF file's row keeps its `\r`, and `$` never matches
-#: before one (a wrapped CRLF line passed, #961 review). A lookahead, not `\s*$`: that rescans a space
-#: run from every position `[\s(]*` gives back, quadratic (0.8 s measured on one 16 KB run).
-_ASSIGNED_LITERAL = re.compile(r"(?<![=!<>])=(?![=>])[\s(]*(?:\\?(?=\r|$)|[bBrRuUfF]{0,2}[\"'`])")
-_WORD_SEGMENT = re.compile(r"[A-Za-z0-9_]+")
-#: A quoted literal, escape-aware, paired left to right from the start of the line. An unterminated one
-#: runs to the end of the line (fail closed), so an attempt at a quote never fails and never rescans.
-_QUOTED_LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)(?:"|\\?$)|\'((?:[^\'\\]|\\.)*)(?:\'|\\?$)'
-                             r'|`((?:[^`\\]|\\.)*)(?:`|\\?$)', re.DOTALL)
-#: Hyphenated provider prefixes (`sk-`, `glpat-`, `xoxb-`) split into segments the other clauses judge;
-#: `hf_`/`npm_` are absent because `hf_hub_download(` is ordinary code and their real tokens are long
-#: random runs the 24-run clause refuses.
+def commit_relaxed_path(path):
+    """True for a test, a script or a document, where a weak literal warns instead of stopping (#2495).
+    `None` or an empty path is a product file: fail closed."""
+    if not path:
+        return False
+    *dirs, name = str(path).split("/")
+    if name.endswith(_DOC_SUFFIXES) or not _TEST_DIRS.isdisjoint(dirs) or dirs and dirs[0] in _RELAXED_ROOTS:
+        return True
+    # `openapi.spec.yaml` and `spec/api.json` are product files: these two count for code only.
+    return commit_code_path(name) and bool(_TEST_BASENAME.fullmatch(name) or not _SPEC_DIRS.isdisjoint(dirs))
+
+
+def commit_verdict(kind, path):
+    """"stop", "warn" or "" for one finding's kind in one file. `None` as the kind is any other rule."""
+    if kind in (None, "random"):
+        return "stop"
+    relaxed = commit_relaxed_path(path)
+    if kind != "literal":
+        if commit_code_path(path):
+            return ""
+        if str(path or "").endswith(_PROSE_SUFFIXES):
+            return "warn" if kind == "mixed" and relaxed else ""
+        if kind == "mixed":
+            return "stop"
+    return "warn" if relaxed else "stop"
+
+
+#: The redactor's suffix names (`credential-assignment-suffix`) without a bare `auth`, and `authorization`.
+#: No left boundary, so `EXAMPLE_TOKEN` and `dbPassword` count; a name that goes on (`max_tokens`) does not.
+#: Each separator is refused when it is half of another operator: `==`, `=~`, `::`.
+_KEY = re.compile(r"(?i)(?:api[_-]?key|secret[_-]?key(?:[_-]?base)?|private[_-]?key|client[_-]?secret|"
+                  r"access[_-]?(?:token|key)|authorization|credentials?|token|secret|password|passwd|pwd|"
+                  r"passphrase)(\\{0,4}[\"'])?(\])?[ \t]{0,64}(?:[?!](?=:))?(?::=|=>|=(?![=~>])|:(?![:=]))[ \t]*")
+_NAME_CHARS = re.compile(r"[A-Za-z0-9_.$-]*\Z")
+#: What a template substitutes, and Sigma's own redaction markers: removed before a value is judged.
+_TEMPLATE = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)|\{\{[^{}]*\}\}|\{[A-Za-z_][^{}\"']*\}|(?<![A-Za-z0-9])\$[A-Za-z_][A-Za-z0-9_]*"
+                       r"|%\([A-Za-z_]\w*\)[a-z]|%[sdrf]|<[A-Za-z][A-Za-z0-9_ .-]*>|\[REDACTED(?::[a-z-]+)?\]")
+_CONSTANT = re.compile(r"(?i)true|false|none|null|nil|undefined|yes|no")
 _SECRET_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk_live_", "sk_test_",
                     "rk_live_", "rk_test_", "AKIA", "ASIA", "AIza", "eyJ", "xox")
-_ALNUM_RUN = re.compile(r"[A-Za-z0-9]{24,}")
-_UPPER_SNAKE = re.compile(r"[A-Z][A-Z0-9_]*")
+_SEGMENT = re.compile(r"[A-Za-z0-9_+/=-]+")
 #: Each ASCII letter -> "a" and each ASCII digit -> "0": a token's letter/digit shape.
 _SHAPE = str.maketrans(string.ascii_letters + string.digits, "a" * 52 + "0" * 10)
-_HIT, _CODE_ONLY, _EXEMPT = "hit", "code-only", "exempt"
 
 
-def _secret_like(token):
-    """True when one token looks like a credential value: a known provider prefix; 3+ letter/digit
-    alternations between adjacent characters (a random run alternates constantly); a run of 24+ ASCII
-    letters and digits (an underscore breaks it, so a long snake_case name passes); or 6+ characters
-    holding a letter and a digit, unless the whole token is an upper-snake name (`HS256`, an env name)."""
-    if token.startswith(_SECRET_PREFIXES):
-        return True
-    shape = token.translate(_SHAPE)
-    if shape.count("a0") + shape.count("0a") >= 3:       # neither pair can overlap itself: exact count
-        return True
-    if len(token) >= 24 and _ALNUM_RUN.search(token):
-        return True
-    return len(token) >= 6 and "a" in shape and "0" in shape and not _UPPER_SNAKE.fullmatch(token)
+def _strongly_random(text):
+    """True when a run of `text` could not pass for a name: it `looks_real` and has a provider prefix, 3+
+    letter/digit changes, or 24+ characters with 4+ digits."""
+    for match in _SEGMENT.finditer(text):
+        run = match.group()
+        if not looks_real(run):
+            continue
+        shape = run.translate(_SHAPE)
+        if (run.startswith(_SECRET_PREFIXES) or shape.count("a0") + shape.count("0a") >= 3
+                or (len(run) >= 24 and shape.count("0") >= 4)):
+            return True
+    return False
 
 
-def _last_secret_like_end(text):
-    """The largest end offset of a secret-like token on the line, or -1, in ONE pass: every
-    `[A-Za-z0-9_]+` segment, then every whitespace-separated word of every quoted literal. A word in a
-    literal counts at the literal's END, so a literal that straddles a separator counts as after it."""
-    last = -1
-    for match in _WORD_SEGMENT.finditer(text):
-        if _secret_like(match.group()):
-            last = match.end()
-    for match in _QUOTED_LITERAL.finditer(text):
-        if match.end() > last:
-            body = match.group(1) or match.group(2) or match.group(3) or ""
-            if any(_secret_like(word) for word in body.split()):
-                last = match.end()
-    return last
+def _without_templates(text):
+    """`text` with every template form removed, except one whose own text is strongly random."""
+    return _TEMPLATE.sub(lambda m: m.group() if _strongly_random(m.group()) else "", text)
 
 
-def _last_assigned_literal_start(text):
-    """The largest start offset of an assigning `=` that assigns a quoted or wrapped literal, or -1.
-    One `finditer`: an attempt fails at once anywhere but an `=`, and an `=`'s `[\\s(]*` run stops at
-    the next `=`, so no two attempts rescan the same characters."""
-    last = -1
-    for match in _ASSIGNED_LITERAL.finditer(text):
-        last = match.start()
-    return last
+def _quoted_kind(body):
+    """The kind of a quoted literal that IS the value. A sentence is random only by one of its words."""
+    left = _without_templates(body)
+    if _strongly_random(left) or (len(left) >= 4 and not re.search(r"\s", left.strip()) and looks_real(left)):
+        return "random"
+    return "literal" if len(left.strip()) >= WEAK_LENGTH else None
 
 
-#: One token of the continuation scan: a quoted literal paired as `_QUOTED_LITERAL` pairs it, its group
-#: the closing quote (empty or a lone backslash when it runs to the end of the line unterminated); a
-#: comment start (`//`, `/*`, or `#` that opens the line or follows whitespace, so `this.#x` is code);
-#: a bracket; or a `?`. Every attempt fails at once on any other character, so one `finditer` is linear.
-_LINE_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*("|\\?$)|\'(?:[^\'\\]|\\.)*(\'|\\?$)|`(?:[^`\\]|\\.)*(`|\\?$)'
-                         r"|//|/\*|(?:^|(?<=\s))#|[(\[{)\]}?]", re.DOTALL)
-_OPENER_OF = {")": "(", "]": "[", "}": "{"}
-#: The operators that, ending a statement's code, carry the next line's operand into the value: a
-#: backslash continues the line; a trailing `=` assigns what follows (an annotated, chained or keyword
-#: default); `??`, `||`, `or` and `?:` return their right operand when the left is empty, and `&&` and
-#: `and` when it is set; `?`, `:` and `if`/`else` start a conditional branch; `+` concatenates; `do`,
-#: with or without `|params|`, opens a Ruby or Elixir block whose body is a default. A `:` counts only
-#: after a `?` (a ternary or `?:`): alone it ends a Python block opener or a label. Never `,`: the next
-#: line is then another argument or element, and an argument that holds the value leaves its own
-#: bracket open. Never `.`: it ends a docstring sentence (`- <key>: Optional[str].`, measured in
-#: site-packages) far more often than it continues a member chain, which formatters start on the next
-#: line. Never `!` (a postfix operator that ends a Swift, Kotlin or TypeScript statement), a lone `|` (a
-#: Markdown table's border) or an arithmetic, comparison or bitwise operator, whose result is computed,
-#: not the next line's literal. Every alternative is at most 52 characters, so a search that starts 64
-#: characters before the end is O(1).
-_TRAILING_OPERATOR = re.compile(r"(?:\\|=|\?|:|\+|\|\||&&"
-                                r"|(?<![\w.$])(?:or|and|if|else|do(?:[ \t]{0,8}\|[^|]{0,40}\|)?))\Z")
+def _operand_random(body):
+    """True for a quoted literal LATER in a value (a call's argument, a default, a fallback) that is no name,
+    path or pattern: strongly random, or one word of `WEAK_LENGTH`+ characters that `looks_real` and holds no
+    `/`, `:`, bracket, `\\`, `^` or `|`."""
+    left = _without_templates(body)
+    return _strongly_random(left) or bool(len(left) >= WEAK_LENGTH and not re.search(r"[\s/:\\\[\](){}<>^|]", left)
+                                          and looks_real(left))
 
 
-def _continuation_scan(text):
-    """`(last_open, open_quote, last_question, trailing)` for one line's code, in ONE pass: the offset
-    of the last opener no later closer of its kind closes, the start of a quoted literal left open at
-    the end, the last `?` outside literals, and the start of a `_TRAILING_OPERATOR` at the code's end
-    (-1 for each when absent). The code stops at a comment's start; trailing spaces and a CRLF row's
-    `\\r` are dropped. A closer of another kind is skipped, so a mismatch leaves the opener open."""
-    openers, open_quote, last_question, code_end = [], -1, -1, len(text)
-    for match in _LINE_TOKEN.finditer(text):
-        lexeme = match.group()
-        if lexeme[0] in "\"'`":
-            if (match.group(1) or match.group(2) or match.group(3) or "\\") == "\\":
-                open_quote = match.start()
-        elif lexeme[0] in "/#":
-            code_end = match.start()
-            break
-        elif lexeme == "?":
-            last_question = match.start()
-        elif lexeme in "([{":
-            openers.append((lexeme, match.start()))
-        elif openers and openers[-1][0] == _OPENER_OF[lexeme]:
-            openers.pop()
-    code = text[:code_end].rstrip()
-    trailing = _TRAILING_OPERATOR.search(code, max(0, len(code) - 64))
-    return (openers[-1][1] if openers else -1, open_quote, last_question,
-            trailing.start() if trailing else -1)
+#: An unquoted value: the anchored rule's own characters. Then, for `word`, nothing but closers and a comment.
+_RUN = re.compile(r"[^\s\"'`<>&]+")
+_ENDS = re.compile(r"[ \t\r]*(?:[#;].*|//.*)?\Z", re.DOTALL)
+_COMMENT_ROW = re.compile(r"[ \t]*(?:#|//|\*|--|;)")
 
 
-def _continues(text, start, line_scan):
-    """True when the statement whose value starts at `start` continues onto the next line: an opener
-    after `start` is left open, a quoted literal opened after it runs past the end, or its code ends in
-    a continuation operator (a `:` only after a `?` that follows `start`). Every offset lies before the
-    code's end, so a match inside a comment that starts before `start` continues nothing."""
-    if "continuation" not in line_scan:
-        line_scan["continuation"] = _continuation_scan(text)
-    last_open, open_quote, last_question, trailing = line_scan["continuation"]
-    if last_open >= start or open_quote >= start:
-        return True
-    return trailing >= start and (text[trailing] != ":" or last_question >= start)
+def _unquoted_kind(text, start, end, in_string, commented):
+    """The kind of the unquoted value at `start`, which the next key's start `end` bounds."""
+    match = _RUN.match(text, start, end)
+    if not match:
+        return None
+    left = _without_templates(match.group()).strip(",;:()[]{}")
+    if _strongly_random(left):
+        return "random"
+    whole = bool(_ENDS.match(text, match.end()))
+    if len(left) >= 4 and looks_real(left):
+        if in_string and len(left) >= WEAK_LENGTH and "(" not in left:
+            return "random"                 # text inside a string literal is no name, whatever the file
+        return "mixed" if whole or not commented else None
+    if (whole and len(left) >= WEAK_LENGTH and match.group()[0] not in "$/!*|%~.[{("
+            and not _CONSTANT.fullmatch(left)
+            and (left.lower().startswith("change") or not _PLACEHOLDER_VALUE.fullmatch(left))):
+        return "word"
+    return None
 
 
-def _anchored_verdict(text, match, line_scan):
-    """`_HIT`, `_CODE_ONLY` (cleared in a code file only) or `_EXEMPT` (cleared in every file) for one
-    match of the anchored rule. `line_scan` caches the three per-line scans, so a line with k anchored
-    matches costs one pass of each plus O(k), not k passes. An exempt value whose statement continues
-    onto the next line keeps its hit: the gate judges one line, and the next one has no key."""
-    sep = _ASSIGNMENT_SEPARATOR.match(text, match.end(1))
-    if not sep or sep.group(2) or sep.end() >= match.end():
-        return _HIT                     # quoted, or a match this cannot parse: refuse
-    if "secret" not in line_scan:
-        line_scan["secret"] = _last_secret_like_end(text)
-    if line_scan["secret"] > sep.end():
-        return _HIT
-    if "assigned" not in line_scan:
-        line_scan["assigned"] = _last_assigned_literal_start(text)
-    if line_scan["assigned"] >= sep.end():
-        return _HIT
-    value = text[sep.end():match.end()]
-    if _BOOLEAN_OR_NULL.fullmatch(value) or _PLACEHOLDER.fullmatch(value):
-        verdict = _EXEMPT
-    elif _EXPRESSION.fullmatch(value) or (sep.group(1) == ":" and _TYPE.fullmatch(value)):
-        verdict = _CODE_ONLY
+#: An opening quote where a value or an operand starts: any string prefix, a serialised `\"`, `"""` or `'''`.
+_OPEN_QUOTE = re.compile(r"(?:[bBrRuUfF]{1,2}(?=[\"'`])|@)?(\\{0,4}(?:\"{3}|'{3}|[\"'`]))")
+_BEFORE_LITERAL = re.compile(r"[ \t(]*")
+_BODY = {quote: re.compile(r"(?:[^%s\\]|\\.)*" % quote, re.DOTALL) for quote in "\"'`"}
+#: Every string of a row, each never failing (unterminated runs to the end) and an apostrophe inside a word
+#: opening none, so one `finditer` is linear.
+_STRINGS = re.compile(r'\\.|"(?:[^"\\]|\\.)*(?:"|\\?\Z)|(?<![A-Za-z0-9])[bBrRuUfF]{0,2}\'(?:[^\'\\]|\\.)*(?:\'|\\?\Z)'
+                      r"|`(?:[^`\\]|\\.)*(?:`|\\?\Z)", re.DOTALL)
+#: One token of the value scan. A word is one token, so an apostrophe inside it opens nothing.
+_TOKEN = re.compile(r"(?P<block>/\*.*?(?:\*/|\Z))|(?P<comment>//|(?:^|(?<=\s))#)|(?P<open>[(\[{])|(?P<close>[)\]}])"
+                    r"|(?P<end>[,;])|(?P<assign>(?<![=!<>:+*/%&|^-])=(?![=>~]))|(?P<ask>\?(?![?.:]))|(?P<space>\s+)"
+                    r"|(?P<word>[A-Za-z0-9_$]+(?:'[A-Za-z]+)*)|(?P<other>.)", re.DOTALL)
+#: The operators that, ending a row's code, carry the next row's operand into the value. A `:` counts only
+#: after a `?` (a ternary); alone it ends a Python block opener or a YAML key.
+_TRAILING_OPERATOR = re.compile(r"(?:\\|=|\?:?|:|\+|\|\||&&|(?<![\w.$])(?:or|and|if|else|do(?:[ \t]{0,8}\|[^|]{0,40}\|)?))\Z")
+_COMMENT_LEAD = re.compile(r"[ \t]*(?:#|//|\*)?")
+_KINDS = (None, "random", "literal", "mixed", "word")          # strictest first
+
+
+def _fixture(text):
+    """True when `text` holds one of the exact synthetic values this repository's own tests use."""
+    return any(re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(value), text)
+               for value in COMMIT_FIXTURE_VALUES if value in text)
+
+
+def _string_at(text, start, closing):
+    """`(body, end, closed)` of the string whose body starts at `start` and that `closing` ends."""
+    if len(closing) == 1:
+        end = _BODY[closing].match(text, start).end()
     else:
-        return _HIT
-    return _HIT if _continues(text, sep.end(), line_scan) else verdict
+        end = text.find(closing, start)
+        end = len(text) if end < 0 else end
+    closed = text.startswith(closing, end)
+    return text[start:end], end + (len(closing) if closed else 0), closed
+
+
+def _keys(text):
+    """`[(left, column, value_start, subscript)]` for each secret-like name with a separator: `left` is where
+    the whole name (its prefix and opening quote included) starts and `subscript` is 1 for `x["name"] =`."""
+    keys = []
+    for match in _KEY.finditer(text):
+        column = _NAME_CHARS.search(text, max(0, match.start() - 128), match.start()).start()
+        left = column - 1 if match.group(1) and text[column - 1:column] in ("'", '"') else column
+        keys.append((left, column, match.end(), bool(match.group(2))))
+    return keys
+
+
+class _Value:
+    """One value being read: `column` of its key, the bracket `depth` it started at, `direct` while the next
+    literal IS the value (only openers since the separator or an assigning `=`), `asked` after a `?`."""
+    __slots__ = ("column", "depth", "direct", "asked")
+
+    def __init__(self, column, depth):
+        self.column, self.depth, self.direct, self.asked = column, depth, True, False
+
+
+class CommitRows:
+    """The commit gate's reader for one diff: `findings(line, text)` per added row, in file order.
+
+    It keeps what one row cannot show: a value left open (a bracket, a quote, a trailing operator) goes on
+    in the next ADJACENT added row, so the literal of a wrapped call is judged where it stands (#2495).
+    `new_file()` starts afresh. Work is linear in the row: each key is judged once and one scan visits each
+    token once."""
+
+    def __init__(self):
+        self._line, self._left, self._commented = None, 0, False
+        self._stack, self._depth, self._quote = [], 0, None
+
+    def new_file(self):
+        """Forget what is open: the next row belongs to another file, or an operator's entry cleared this one."""
+        self._line, self._stack = None, []
+
+    @property
+    def is_open(self):
+        """True while the last row's value goes on in the next one."""
+        return bool(self._stack)
+
+    def findings(self, line, text):
+        """`[(rule, column, kind)]`, value-free, one per rule and column with its strictest kind. `kind` is
+        None for every rule but `credential-assignment`; `commit_verdict` turns it into an outcome."""
+        found = {}
+        for name, rx in COMMIT_SHAPE_RULES:
+            if name != "credential-assignment":
+                for match in rx.finditer(text):
+                    if not _fixture(match.group()):
+                        found[name, match.start() + 1] = None
+        for column, kind in self._values(line, text):
+            key = ("credential-assignment", column + 1)
+            if kind and (key not in found or _KINDS.index(kind) < _KINDS.index(found[key])):
+                found[key] = kind
+        return [(rule, column, kind) for (rule, column), kind in found.items()]
+
+    def _values(self, line, text):
+        if self._line is None or line != self._line + 1 or self._left <= 0:
+            self._stack, self._depth, self._quote = [], 0, None
+        self._line = line
+        keys = _keys(text)
+        if not keys and not self._stack:
+            return []
+        if not self._stack:
+            self._left, self._commented = CARRY_ROWS + 1, bool(_COMMENT_ROW.match(text))
+        self._left -= 1
+        return self._direct(text, keys) + self._scan(text, keys)
+
+    def _direct(self, text, keys):
+        """Every key's own value, wherever the key stands: in code, in a comment or inside a string."""
+        out, spans, inside = [], [m.span() for m in _STRINGS.finditer(text)] if keys else [], 0
+        for index, (_left, column, start, _subscript) in enumerate(keys):
+            bound = keys[index + 1][0] if index + 1 < len(keys) else len(text)
+            while inside < len(spans) and spans[inside][1] <= start:
+                inside += 1
+            in_string = inside < len(spans) and spans[inside][0] < column
+            opened = _OPEN_QUOTE.match(text, _BEFORE_LITERAL.match(text, start).end())
+            if opened and in_string and opened.end() == spans[inside][1]:
+                continue                    # the quote that closes the string the key is in: no value
+            if opened and opened.end() <= max(bound, start):
+                body, _end, _closed = _string_at(text, opened.end(), opened.group(1))
+                kind = None if _fixture(body) else _quoted_kind(body)
+                if kind == "literal" and self._commented and re.search(r"\s", body.strip()):
+                    kind = None             # a quoted phrase in a comment is prose
+            else:
+                kind = (None if _fixture(text[start:min(bound, start + 256)])
+                        else _unquoted_kind(text, start, bound, in_string, self._commented))
+            out.append((column, kind))
+        return out
+
+    def _scan(self, text, keys):
+        """The literals later in a value, on its own row or a following one, and what stays open."""
+        out, stack, depth, pos, index, ended = [], self._stack, self._depth, 0, 0, None
+        for value in stack:
+            value.column = None             # a literal on this row is reported where it stands
+        closing, self._quote = self._quote, None
+        if stack and not closing and self._commented:
+            pos = _COMMENT_LEAD.match(text).end()
+        while pos < len(text):
+            while index < len(keys) and keys[index][0] < pos:
+                index += 1                  # a key inside a string: `_direct` judged it
+            if index < len(keys) and pos == keys[index][0] and not closing:
+                _left, column, pos, subscript = keys[index]
+                depth -= subscript
+                stack.append(_Value(column, depth))
+                continue
+            opened = None if closing else _OPEN_QUOTE.match(text, pos)
+            if closing or opened:
+                closing = closing or opened.group(1)
+                body, end, closed = _string_at(text, opened.end() if opened else pos, closing)
+                top = stack[-1] if stack else None
+                if closed or top and (top.direct or not opened or len(closing) >= 3 or closing == "`"):
+                    if top and not _fixture(body):
+                        kind = _quoted_kind(body) if top.direct else None
+                        if kind != "random":
+                            kind = ("random" if _operand_random(body) else
+                                    kind if not self._commented else None)
+                        out.append((pos if top.column is None else top.column, kind))
+                    if not closed and not ended:
+                        self._stack, self._depth, self._quote = stack, depth, closing
+                        return out
+                    if top:
+                        top.direct = False
+                    pos, closing = end, None
+                    continue
+                closing = None              # a lone quote in prose opens nothing
+                pos = opened.end()
+                continue
+            token = _TOKEN.match(text, pos)
+            what, pos = token.lastgroup, token.end()
+            if not stack:
+                depth += (what == "open") - (what == "close")
+                continue
+            top = stack[-1]
+            if what == "open":
+                if token.group() == "{" and top.direct:
+                    stack.pop()             # an object or a mapping: its fields have names of their own
+                depth += 1
+            elif what == "close":
+                depth -= 1
+                while stack and stack[-1].depth > depth:
+                    stack.pop()
+            elif what == "end":
+                while stack and stack[-1].depth >= depth:
+                    stack.pop()
+            elif what == "assign":
+                top.direct = top.depth == depth
+            elif what == "comment" or what == "block" and not token.group().endswith("*/"):
+                ended = ended or (stack, depth, text[:token.start()])
+                stack = []
+            elif what in ("word", "other", "ask") and token.group() not in ("\\", "&"):
+                run = _SEGMENT.match(text, token.start()) if what == "word" else None
+                if run and _strongly_random(run.group()) and not _fixture(run.group()):
+                    out.append((token.start() if top.column is None else top.column, "random"))
+                top.direct, top.asked = False, top.asked or what == "ask"
+        stack, depth, code = ended or (stack, depth, text)
+        code = code.rstrip()
+        trailing = _TRAILING_OPERATOR.search(code, max(0, len(code) - 64))
+        self._stack = [v for v in stack if depth > v.depth
+                       or trailing and (trailing.group() != ":" or v.asked)]
+        self._depth = depth
+        return out
 
 
 def commit_secret_findings(text):
-    """Value-free `(rule, column, code_exempt)` findings for one added source line -- the commit gate's
-    own view, which knows no path. `code_exempt` marks an anchored `credential-assignment` hit that
-    only a CODE-file exemption clears; the caller, which knows the path, drops it for a code file
-    (`commit_secret_hits` below, or work.py per staged path).
-
-    Matches in the exact synthetic fixture list are excluded so the repository can maintain its
-    redaction controls. An identical `(rule, column)` is reported once (both same-named rules hit a
-    quoted literal at its key, which printed one location twice), keeping the stricter finding."""
-    findings, index, line_scan = [], {}, {}
-    for name, rx in COMMIT_SHAPE_RULES:
-        for match in rx.finditer(text):
-            # Assignment rules capture the key name before the credential value; checking every
-            # captured span makes the exemption apply to the documented value, never its context.
-            if any(re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(value),
-                             match.group(0)) for value in COMMIT_FIXTURE_VALUES):
-                continue
-            code_exempt = False
-            # The anchored rule is the one whose group 1 (the key) starts the match; the quoted
-            # SHAPE_RULES instance captures the VALUE in group 1, so it is never filtered here.
-            if name == "credential-assignment" and rx.groups and match.start(1) == match.start():
-                verdict = _anchored_verdict(text, match, line_scan)
-                if verdict == _EXEMPT:
-                    continue
-                code_exempt = verdict == _CODE_ONLY
-            key = (name, match.start() + 1)
-            if key in index:
-                if not code_exempt:
-                    findings[index[key]] = (name, key[1], False)
-                continue
-            index[key] = len(findings)
-            findings.append((name, key[1], code_exempt))
-    return findings
+    """`[(rule, column, kind)]` for ONE added line read on its own, value-free: `CommitRows` for a caller
+    that has no diff, so a literal on a following line is not seen."""
+    return CommitRows().findings(1, text)
 
 
 def commit_secret_hits(text, path=None):
-    """Return value-free `(rule, column)` hits for one added source line.
-
-    The commit gate must say why and where it refused without echoing a credential. `path` is git's raw
-    repo-relative path: a code file's expression and type values pass. A missing path is not a code
-    path, so a caller that cannot say which file the line came from gets only the boolean/null and
-    marker exemptions -- fail closed."""
-    code = commit_code_path(path)
-    return [(rule, column) for rule, column, code_exempt in commit_secret_findings(text)
-            if not (code_exempt and code)]
+    """`[(rule, column)]` that would stop a commit of one added source line, never echoing a value. `path` is
+    git's raw repo-relative path; a missing one is a product file that is not code: fail closed."""
+    return [(rule, column) for rule, column, kind in commit_secret_findings(text)
+            if commit_verdict(kind, path) == "stop"]
 
 
 def scrub(text):

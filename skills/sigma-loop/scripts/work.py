@@ -272,26 +272,14 @@ ENFORCEMENT_GATES = (
                   "file names cannot hide a row, and a diff it cannot account for refuses; every "
                   "staged file is read as text (cost is linear in staged bytes, and a compiled file "
                   "that hits is kept out of the repo, no hand commit); UTF-16 text is not matched; "
-                  "the anchored `credential-assignment` rule passes a whole boolean or null word and "
-                  "Sigma's own redaction markers in every file, and an expression or (after `:`) a "
-                  "closed-set type name only in a code file (a closed suffix set); a quoted value, a "
-                  "bare identifier or number as the whole value, any line with an assigning `=` after "
-                  "the separator that starts a quoted literal or wraps, any line with a "
-                  "secret-like token after the separator, and any line whose statement continues onto "
-                  "the next line after an otherwise passing value (an opener or a quoted literal left "
-                  "open after the separator, or code ending, before a comment, in a continuation "
-                  "operator such as a backslash, `=`, `??`, `?:`, a double pipe, `&&`, `+`, `or` or "
-                  "`and`) stay refused; only the first word is judged "
-                  "as the value and the secret-like check judges tokens, not a whole literal, so a "
-                  "number after a code-file annotation, and a quoted literal with no secret-like token "
-                  "at any length (a passphrase of joined words included) that no assigning `=` starts, "
-                  "anywhere later on the line after a leading boolean or null word or redaction "
-                  "marker, or in a code file "
-                  "after a leading expression or type name (a call argument, a getenv default, a "
-                  "fallback after a double pipe, `??` or `or`, a concatenation, a ternary branch, a "
-                  "block default), and a literal on the next line under a key line that looks "
-                  "complete (a leading operator there, which one line cannot show), "
-                  "can pass (residuals in `docs/threat-model.md`, tracked by #978); "
+                  "`credential-assignment` judges the value beside a secret-like name, prefixed names "
+                  "included: a value that looks random is refused in every file; any other quoted "
+                  "literal of 8 or more characters is refused in product code and config and is a "
+                  "stderr warning in tests, scripts and docs; in a file that is not a code file (a "
+                  "closed suffix set) an unquoted value is a literal too; a variable, a member read, "
+                  "a call, a template of variables, a type and prose pass; a value left open is read "
+                  "on into the next added rows, 20 at most (what it misses is in "
+                  "`docs/threat-model.md`; #978 tracks passphrases in calls and defaults); "
                   "diagnostics name only rule and file position, never a "
                   "matched value; `work.allow_secret_paths` lists exact repo-relative filename "
                   "exceptions; `work.allow_secret_content` is an operator ruling that clears only "
@@ -3952,7 +3940,9 @@ def _parse_added_rows(stream, keep):
 
     Streamed and filtered as it is read, so memory is bounded by the longest line plus what `keep`
     retains, not by the size of the patch (`--text` makes a staged binary a patch of its own bytes);
-    the credential scan keeps only its hits. Lines are split on `\n` alone."""
+    the credential scan keeps only its hits. Lines are split on `\n` alone. A `keep` with a `new_file`
+    method is told where each section starts, so nothing it remembers crosses into another file."""
+    new_file = getattr(keep, "new_file", None)
     def rows():
         for raw in stream:
             yield (raw[:-1] if raw.endswith(b"\n") else raw).decode("utf-8", "replace")
@@ -3960,6 +3950,8 @@ def _parse_added_rows(stream, keep):
     for row in it:
         if row.startswith("diff --git "):
             sections.append([])
+            if new_file:
+                new_file()
         elif row.startswith("Binary files ") or row.startswith("GIT binary patch"):
             raise RuntimeError("staged-diff scan failed")
         elif row.startswith("@@") and sections:
@@ -4024,41 +4016,70 @@ def _staged_added_rows(path, keep, rev=None):
     return found
 
 
-def _row_hits(line, text, line_hashes=frozenset()):
-    """`[(rule, line, column, code_exempt)]` for one added row, or None. Location only; the text is
-    not kept. A row whose stripped text hashes to an operator's `line_sha256` entry loses its
-    `credential-assignment` findings, and ONLY those: another rule on the same row still refuses. The
-    hash is computed only for a row with such a finding while hash entries exist."""
-    found = scrub_module.commit_secret_findings(text)
-    if (line_hashes and any(rule == _CONTENT_RULE for rule, _column, _exempt in found)
+def _row_hits(line, text, line_hashes=frozenset(), rows=None):
+    """`[(rule, line, column, kind)]` for one added row, or None. Location only; the text is not kept. `rows`
+    is the diff's `scrub.CommitRows`, which carries an unfinished value into the next row. A row whose
+    stripped text hashes to an operator's `line_sha256` entry loses its `credential-assignment` findings,
+    and ONLY those, with whatever its value goes on to hold: another rule on the same row still refuses.
+    The hash is computed only while hash entries exist, for a row with such a finding or an open value."""
+    rows = rows or scrub_module.CommitRows()
+    found = rows.findings(line, text)
+    if (line_hashes and (rows.is_open or any(rule == _CONTENT_RULE for rule, _column, _kind in found))
             and _line_sha256(text) in line_hashes):
         found = [hit for hit in found if hit[0] != _CONTENT_RULE]
-    return [(rule, line, column, code_exempt) for rule, column, code_exempt in found] or None
+        rows.new_file()
+    return [(rule, line, column, kind) for rule, column, kind in found] or None
 
 
-def _added_secret_hits(path, allowed=None, rev=None):
-    """`{path: [(rule, line, column)]}` for staged added lines, without retaining their text.
+class _RowReader:
+    """The two-argument `keep` callback of one content scan, with the state that spans its rows."""
+
+    def __init__(self, line_hashes):
+        self._line_hashes, self._rows = line_hashes, scrub_module.CommitRows()
+        self.new_file = self._rows.new_file
+
+    def __call__(self, line, text):
+        return _row_hits(line, text, self._line_hashes, self._rows)
+
+
+def _added_secret_scan(path, allowed=None, rev=None):
+    """`(hits, warnings)`, each `{path: [(rule, line, column)]}`, for staged added lines, without retaining
+    their text.
 
     `--unified=0` is deliberate: context/removal lines are already committed or are leaving the
     branch, while the commit boundary is responsible only for newly-added credential material.
     The returned metadata is location-only; a diagnostic can never accidentally interpolate a
     matched value.
 
-    `allowed` is `_allowed_secret_content`'s triple. Per path, a hit only a code-file exemption clears
-    is dropped when the path is a code file (`scrub.commit_code_path`, on git's raw name: rows are
-    attributed to paths only after the patch is parsed, so the path reaches the filter as this tag),
-    and `credential-assignment` hits are dropped for a path an operator's entry names exactly."""
+    `allowed` is `_allowed_secret_content`'s triple. What a finding means depends on the file (#2495):
+    `scrub.commit_verdict` stops it, warns of it or drops it, on git's raw name, which is known only after
+    the patch is parsed. `credential-assignment` findings are dropped for a path an operator's entry names
+    exactly."""
     paths, line_hashes, _ignored = allowed or (frozenset(), frozenset(), 0)
-    hits = {}
-    keep = lambda line, text: _row_hits(line, text, line_hashes)     # noqa: E731 - the shared 2-arg callback
+    outcomes = {"stop": {}, "warn": {}}
+    keep = _RowReader(line_hashes)
     rows = _staged_added_rows(path, keep, rev) if rev else _staged_added_rows(path, keep)
     for name, per_row in rows.items():
-        code, cleared = scrub_module.commit_code_path(name), name in paths
-        kept = [(rule, line, column) for found in per_row for rule, line, column, code_exempt in found
-                if not (code_exempt and code) and not (cleared and rule == _CONTENT_RULE)]
-        if kept:
-            hits.setdefault(name, []).extend(kept)
-    return hits
+        for rule, line, column, kind in (hit for found in per_row for hit in found):
+            verdict = "" if name in paths and rule == _CONTENT_RULE else scrub_module.commit_verdict(kind, name)
+            if verdict:
+                outcomes[verdict].setdefault(name, []).append((rule, line, column))
+    return outcomes["stop"], outcomes["warn"]
+
+
+def _added_secret_hits(path, allowed=None, rev=None):
+    """The hits of `_added_secret_scan`: what refuses a commit or a checkpoint push."""
+    return _added_secret_scan(path, allowed, rev)[0]
+
+
+def _warn_weak_content(warnings):
+    """One stderr line per file for the matches that do not refuse: a weak literal beside a secret-like name
+    in a test, a script or a document (#2495). Rule and location only, never a value."""
+    for raw, hits in warnings.items():
+        shown = _diagnostic_path(raw)
+        print("work.py commit: WARNING (not refused): %s. A value here may be a weak credential; no matched value "
+              "is shown." % ", ".join("%s at %s:%d:%d" % (rule, shown, line, column)
+                                      for rule, line, column in hits), file=sys.stderr)
 
 
 def _secret_refusal(path, staged, config, run):
@@ -4103,10 +4124,11 @@ def _secret_refusal(path, staged, config, run):
         # commit whose every hit is allowlisted makes exactly the calls a clean one does. A reader bug
         # lands in the same fail-closed refusal as a scanner failure.
         content_allowed = _allowed_secret_content(config)
-        content_hits = _added_secret_hits(path, content_allowed)
+        content_hits, content_warnings = _added_secret_scan(path, content_allowed)
     except Exception:                   # never render scanner failures: they can contain a secret
         return ("REFUSED — added staged content could not be scanned, so nothing was committed. "
                 "The index has not been reset; resolve the scanner failure and re-run `work.py commit`.")
+    _warn_weak_content(content_warnings)
     if not any(_is_offender(line, allowed) for line in staged.splitlines()) and not content_hits:
         return ""                       # the ordinary path: no extra git call, byte-identical
     rows = _staged_rows(path, run)
