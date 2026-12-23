@@ -200,6 +200,12 @@ def _metadata(path, function, rule):
         ("tools/readiness/seed_defects.py", "apply", "fs-write"):
             ("explicit apply command; manifest.json beside the patches, outside the clone; detached clean clone only",
              "medium"),
+        ("tools/sensitive_paths.py", "_patch", "gh-api-write"):
+            ("only the pull_request_target workflow, which runs the default branch's copy; one sticky comment on the "
+             "triggering pull request, edited when its body differs; no retry; a failure exits non-zero (#2503)", "medium"),
+        ("tools/sensitive_paths.py", "_post", "gh-api-write"):
+            ("only the pull_request_target workflow, which runs the default branch's copy; one sticky comment on the "
+             "triggering pull request, posted when a listed path is changed; no retry; a failure exits non-zero (#2503)", "medium"),
     }
     if site in known:
         return known[site]

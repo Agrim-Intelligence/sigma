@@ -446,3 +446,5 @@ LANDING HELPERS (#931): `merge_pr_pinned` and `create_pr_nondraft` are in the sc
 | tools/readiness/shared_paths.py | sample_run | fs-rmtree | 1 | explicit scan with samples; removes only the temporary directory it created | high |
 | tools/readiness/shared_paths.py | sample_run | fs-write | 1 | explicit scan with samples; fake HOME inside a fresh temporary directory | medium |
 | tools/readiness/write_surface.py | main | fs-write | 1 | ungated | medium |
+| tools/sensitive_paths.py | _patch | gh-api-write | 1 | only the pull_request_target workflow, which runs the default branch's copy; one sticky comment on the triggering pull request, edited when its body differs; no retry; a failure exits non-zero (#2503) | medium |
+| tools/sensitive_paths.py | _post | gh-api-write | 1 | only the pull_request_target workflow, which runs the default branch's copy; one sticky comment on the triggering pull request, posted when a listed path is changed; no retry; a failure exits non-zero (#2503) | medium |
