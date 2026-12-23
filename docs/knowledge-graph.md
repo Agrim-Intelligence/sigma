@@ -105,8 +105,8 @@ record's reuse table marks `reuse` or `extend` (`reused`). Every edge cites a fi
 git blob id and HEAD's commit time. Nothing runs it for you, and it does not need `knowledge_graph.enabled`.
 
 ```
-python3 skills/sigma-kg/scripts/graph.py build [DIR] [--out FILE]
-python3 skills/sigma-kg/scripts/graph.py status [DIR]
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build [DIR] [--out FILE]
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py status [DIR]
 ```
 
 `DIR` (default `.`) is any path in the checkout. `build` prints the counts and a sha256 of the fragment;
@@ -201,5 +201,5 @@ of one-name lines. Such a file can push one parse past the budget before the nex
 1000, which would cover those, because it would then skip this repository's largest file (773 KB) as too large,
 and so make the build partial, whenever less than about 740 MiB of the budget remained.
 
-With no network (`unshare -rn python3 skills/sigma-kg/scripts/graph.py build`) a cold build of the 1x clone
+With no network (`unshare -rn python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build`) a cold build of the 1x clone
 exited 0 with the same sha256.
