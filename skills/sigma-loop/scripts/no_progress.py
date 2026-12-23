@@ -60,16 +60,16 @@ def _normalise(text, root):
 
 
 def signature(output, rc, root, note=None):
-    """-> (signature, ids, excerpt). The signature is the exit code plus the sorted failing test ids when pytest's
+    """-> (signature, ids). The signature is the exit code plus the sorted failing test ids when pytest's
     summary can be trusted to list them all, else the exit code, the last lines of output (normalised) and the
-    planned-test `note`. (None, [], []) when there is neither an id nor a line of output."""
+    planned-test `note`. (None, []) when there is neither an id nor a line of output. No output line is returned: none may be published."""
     ids, why = _load("known_flakes").parse_failures(output)
     if why is None:
-        return _digest("ids", rc, sorted(ids)), sorted(ids), []
+        return _digest("ids", rc, sorted(ids)), sorted(ids)
     lines = [l.strip() for l in _normalise(output, root).splitlines() if l.strip()][-TAIL_LINES:]
     if not lines:
-        return None, [], []
-    return _digest("tail", rc, lines, _normalise(note or "", root)), [], lines[-3:]
+        return None, []
+    return _digest("tail", rc, lines, _normalise(note or "", root)), []
 
 
 def diff_key(files, head=None):
@@ -99,12 +99,12 @@ def _read(block):
 
 def advance(prev, sig, before, after, attempt):
     """-> (block, due). `sig` is what `signature` returned; `before`/`after` are this run's diff keys."""
-    value, ids, excerpt = sig
+    value, ids = sig
     old = _read(prev)
     same = bool(old and not old["parked"] and old["signature"] == value and old["after"] == before)
     count = old["count"] + 1 if same else 1
     attempts = (old["attempts"][-(THRESHOLD - 1):] if same else []) + [attempt]
-    block = {"v": 1, "signature": value, "ids": ids, "excerpt": excerpt, "after": after, "count": count,
+    block = {"v": 1, "signature": value, "ids": ids, "after": after, "count": count,
              "attempts": attempts, "parked": False}
     return block, count >= THRESHOLD
 
@@ -130,18 +130,19 @@ def _when(at):
         return "?"
 
 
-def detail(block, marker_re):
-    """The park text: signature, the failing ids (or the last output lines) and the three attempts. `marker_re`
-    matches the comment markers Sigma reads back; they are defused."""
+def detail(block, evidence, marker_re):
+    """The park text: signature, the failing ids and the three attempts. It becomes a public comment, so it carries no
+    output line; with no ids it names `evidence`, the repo-relative local file that keeps the output's end.
+    `marker_re` matches the comment markers Sigma reads back; they are defused."""
     scrub = _load("scrub").scrub
     lines = [OPENING, "", "Failure signature: %s" % block.get("signature")]
     ids = block.get("ids") or []
     if ids:
         lines.append("Failing tests:")
         lines += ["- " + _quoted(i, scrub) for i in ids[:MAX_IDS]]
-    elif block.get("excerpt"):
-        lines.append("Last output lines (normalised):")
-        lines += ["- " + _quoted(l, scrub) for l in block["excerpt"]]
+    else:
+        lines.append("No failing test ids were read. The end of the output is kept locally, not here: %s"
+                     % _quoted(evidence, scrub))
     lines.append("Attempts:")
     for number, attempt in enumerate(block.get("attempts") or [], 1):
         lines.append("- attempt %d: %s, head %s, diff %s, exit %s" % (

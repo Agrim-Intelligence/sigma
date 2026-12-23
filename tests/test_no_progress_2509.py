@@ -155,7 +155,19 @@ def test_park_record_shows_signature_and_attempts(p):
     for n, attempt in enumerate(block["attempts"], 1):
         assert "attempt %d:" % n in queue
         assert attempt["head"][:12] in queue
-    assert "AssertionError: x != y" in queue      # no test ids: an excerpt of the output
+    assert "No failing test ids were read" in queue
+    assert ".sdlc/state/verify/%s.json" % GOAL in queue
+
+
+def test_park_text_never_carries_output_lines(p):
+    """The park text is a public comment; output lines hold home paths and hostnames."""
+    p.set(out="host build-box-17.internal\nFileNotFoundError: /home/jdoe/secret-project/x\n")
+    assert reds(p, 3).returncode == 7
+    queue = p.queue()
+    assert "No progress" in queue
+    for piece in ("build-box-17", "jdoe", "secret-project", "FileNotFoundError"):
+        assert piece not in queue
+        assert piece not in json.dumps(p.block())
 
 
 def test_parked_stdout_is_one_line(p, monkeypatch, capsys):
@@ -258,6 +270,8 @@ def test_failed_park_keeps_count_and_retries(p, monkeypatch, capsys, mode):
     assert "--qkind failing_check" in err
     assert inproc(p) == 1
     assert len(parks) == 2 and p.count() == 4
+    attempts = p.block()["attempts"]
+    assert len(attempts) == 3 and attempts[-1]["at"] == max(a["at"] for a in attempts)
 
 
 # ---- what resets and what does not ------------------------------------------------------------------------------
@@ -290,6 +304,38 @@ def test_changed_diff_resets(p, edit):
     reds(p, 2)
     (p.root / ("a.txt" if edit == "tracked" else "new.txt")).write_text("changed\n")
     assert p.run().returncode == 1 and p.count() == 1
+
+
+@pytest.mark.parametrize("missing", ["before the run", "after the run"])
+def test_unreadable_head_without_base_drops_streak(p, monkeypatch, capsys, missing):
+    """One head read fails at a time: with both failing, either guard alone would hide the other's loss."""
+    reds(p, 2)
+    assert p.count() == 2
+    real, calls = loop._verified_tree, []
+
+    def tree(*args):
+        calls.append(1)
+        root, head, fell_back = real(*args)
+        unread = len(calls) == (1 if missing == "before the run" else 2)
+        return root, None if unread else head, fell_back
+
+    monkeypatch.setattr(loop, "_verified_tree", tree)
+    monkeypatch.chdir(p.root)
+    assert inproc(p) == 1 and len(calls) == 2
+    assert p.block() is None
+    assert "diff could not be read" in capsys.readouterr().err
+
+
+def test_different_planned_test_error_resets(p, monkeypatch):
+    """Same output, no ids: only the planned-test error differs."""
+    errors = ["planned test a is missing"]
+    observe = types.SimpleNamespace(observe=lambda *a, **k: {"passed": False, "error": errors[0]})
+    real = loop._load
+    monkeypatch.setattr(loop, "_load", lambda name: observe if name == "red_green" else real(name))
+    monkeypatch.chdir(p.root)
+    assert [inproc(p), inproc(p)] == [1, 1] and p.count() == 2
+    errors[0] = "planned test b is missing"
+    assert inproc(p) == 1 and p.count() == 1
 
 
 def test_commit_without_base_resets(p):
@@ -431,12 +477,44 @@ def test_corrupt_evidence_starts_over(p, damage):
     assert p.count() == 1
 
 
-def test_base_ref_mode(p):
+def _use_base_ref(p):
     base = git(p.root, "rev-parse", "HEAD")
     git(p.root, "update-ref", "refs/remotes/origin/main", base)
     work = p.sdlc / "state" / "work"
     work.mkdir(parents=True)
     (work / (GOAL + ".json")).write_text(json.dumps({"remote": "origin", "base": "main"}))
+    return base
+
+
+@pytest.mark.parametrize("edit", ["tracked", "untracked"])
+def test_changed_diff_resets_with_base_ref(p, edit):
+    _use_base_ref(p)
+    (p.root / "a.txt").write_text("my change\n")
+    reds(p, 2)
+    assert p.count() == 2 and p.block()["attempts"][0]["diff"].startswith("base:")
+    (p.root / ("a.txt" if edit == "tracked" else "new.txt")).write_text("changed\n")
+    assert p.run().returncode == 1 and p.count() == 1
+
+
+def test_edit_the_run_writes_back_resets_with_base_ref(p):
+    """Only the diff BEFORE the run shows this edit: the run restores the file, so the diff after it is unchanged."""
+    _use_base_ref(p)
+    p.set(write={"gen.txt": "from the run\n"})
+    reds(p, 2)
+    assert p.count() == 2
+    (p.root / "gen.txt").write_text("edited by the agent\n")
+    assert p.run().returncode == 1 and p.count() == 1
+
+
+def test_run_artifacts_do_not_reset_with_base_ref(p):
+    _use_base_ref(p)
+    p.set(append={"cov.txt": "another line\n"})
+    done = reds(p, 3)
+    assert done.returncode == 7, done.stderr
+
+
+def test_base_ref_mode(p):
+    base = _use_base_ref(p)
     (p.root / "a.txt").write_text("my change\n")
     reds(p, 1)
     assert p.count() == 1
@@ -501,10 +579,10 @@ def test_signature_reads_only_the_last_twenty_lines():
 def test_a_wrong_typed_block_is_no_block(field, value):
     np = rules()
     good = dict(_block(), count=2, attempts=[{}])
-    assert np.advance(good, (good["signature"], [], []), good["after"], "base:y", {})[0]["count"] == 3
+    assert np.advance(good, (good["signature"], []), good["after"], "base:y", {})[0]["count"] == 3
     bad = dict(good, **{field: value})
     # sign and match whatever the damaged field holds, so only the type check can restart the count
-    block, due = np.advance(bad, (bad["signature"], [], []), bad["after"], "base:y", {})
+    block, due = np.advance(bad, (bad["signature"], []), bad["after"], "base:y", {})
     assert block["count"] == 1 and not due
     assert np.carry(bad, bad["after"], "base:z") is None
 
@@ -514,17 +592,16 @@ def test_signature_ignores_the_order_of_ids():
     assert np.signature(ids_output("t::a", "t::b"), 1, "/r")[0] == np.signature(ids_output("t::b", "t::a"), 1, "/r")[0]
 
 
-def _block(ids=(), excerpt=()):
+def _block(ids=()):
     attempt = {"at": 0.0, "head": "h" * 40, "diff": "base:" + "d" * 32, "exit": 1}
-    return {"v": 1, "signature": "s" * 32, "ids": list(ids), "excerpt": list(excerpt), "after": "base:x",
+    return {"v": 1, "signature": "s" * 32, "ids": list(ids), "after": "base:x",
             "count": 3, "attempts": [attempt] * 3, "parked": False}
 
 
-@pytest.mark.parametrize("field", ["ids", "excerpt"])
-def test_park_text_is_safe(field):
+def test_park_text_is_safe():
     planted = "ghp_" + "A1b2C3d4" * 5
     bad = ["t.py::x[%s]" % planted, "t.py::y[@octocat`]", "t.py::z[sigma:approve]"]
-    text = rules().detail(_block(**{field: bad}), loop.sources._MARKER_TOKEN_RE)
+    text = rules().detail(_block(ids=bad), "e.json", loop.sources._MARKER_TOKEN_RE)
     assert planted not in text
     assert "sigma:approve" not in text and "[defused]" in text
     line = next(l for l in text.splitlines() if "@octocat" in l)
@@ -532,15 +609,15 @@ def test_park_text_is_safe(field):
 
 
 def test_park_text_lists_at_most_ten_ids():
-    text = rules().detail(_block(ids=["t::n%02d" % i for i in range(12)]), loop.sources._MARKER_TOKEN_RE)
+    text = rules().detail(_block(ids=["t::n%02d" % i for i in range(12)]), "e.json", loop.sources._MARKER_TOKEN_RE)
     assert "t::n09" in text and "t::n10" not in text
-    long = rules().detail(_block(ids=["t::" + "z" * 500]), loop.sources._MARKER_TOKEN_RE)
+    long = rules().detail(_block(ids=["t::" + "z" * 500]), "e.json", loop.sources._MARKER_TOKEN_RE)
     assert "z" * 197 in long and "z" * 201 not in long
 
 
 def test_park_classifies_as_failing_check():
-    text = rules().detail(_block(ids=["t.py::test_rate_limit", "t.py::test_irreversible[rate-limit]"],
-                            excerpt=[]), loop.sources._MARKER_TOKEN_RE)
+    text = rules().detail(_block(ids=["t.py::test_rate_limit", "t.py::test_irreversible[rate-limit]"]), "e.json",
+                          loop.sources._MARKER_TOKEN_RE)
     text += "\nrate limit irreversible quota"
     assert loop._reason_class(text) == "failing_check"
     assert loop._reason_class(rules().OPENING) == "failing_check"

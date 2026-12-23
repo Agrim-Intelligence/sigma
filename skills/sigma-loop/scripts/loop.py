@@ -7118,14 +7118,15 @@ def _terminal_status(source, ref):
         return None
 
 
-def _park_no_progress(sdlc_dir, config, goal, block):
+def _park_no_progress(sdlc_dir, config, goal, block, evidence):
     """#2509: park a goal whose verify failed the same way `no_progress.THRESHOLD` times with nothing changed.
     -> ("parked", None), ("terminal", status) or ("failed", why, text). Never raises; everything it prints goes to
     stderr, because verify's stdout is a contract."""
     text = ""
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            text = _load("no_progress").detail(block, sources._MARKER_TOKEN_RE)
+            named = pathlib.Path(sdlc_dir).resolve().name + "/" + evidence.relative_to(sdlc_dir).as_posix()
+            text = _load("no_progress").detail(block, named, sources._MARKER_TOKEN_RE)
             source = sources.get_source(sdlc_dir, config)
             ref = goal
             if getattr(source, "goals_dir", None):
@@ -7639,7 +7640,7 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     if known and known.get("reason") and known.get("attempted"):
         print("loop.py verify: known-flake exception not applied: " + known["reason"], file=sys.stderr)
     if due:
-        outcome = _park_no_progress(sdlc_dir, config, goal, repeat)
+        outcome = _park_no_progress(sdlc_dir, config, goal, repeat, ev)
         if outcome[0] == "parked":
             record["repeat"] = dict(repeat, parked=True)      # after an unpark the next attempt starts at 1
             ev.write_text(_json.dumps(record, indent=2))
