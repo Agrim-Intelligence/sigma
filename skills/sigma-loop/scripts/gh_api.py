@@ -466,6 +466,8 @@ def _comment(c):
            "body": c.get("body") or "", "createdAt": c.get("created_at") or ""}
     if "author_association" in c:
         out["authorAssociation"] = c["author_association"]
+    if isinstance(c.get("id"), int):        # #544: REST PATCH takes the numeric id, never `id` (the node id)
+        out["databaseId"] = c["id"]
     return out
 
 
@@ -927,6 +929,15 @@ def comment_issue(run, number, body, repo=None, *, fallback_run=None, env=None, 
                                       "-f", "body=%s" % body]),
                   ["issue", "comment", str(number), *_repo_flag(repo), "--body", body], False,
                   fallback_run, run, env, sdlc_dir, now)
+
+
+def update_issue_comment(run, comment_id, body, repo=None):
+    """PATCH one issue comment by its NUMERIC id (the node id is refused by REST). Idempotent; no CLI
+    fallback, so a failure raises GhApiError."""
+    if not isinstance(comment_id, int) or isinstance(comment_id, bool):
+        raise ValueError("gh_api.update_issue_comment: a numeric comment id is required")
+    return _json(run, ["api", _endpoint(repo, "issues/comments/%d" % comment_id), "--method", "PATCH",
+                       "-f", "body=%s" % body])
 
 
 def comment_pr(run, number, body, repo=None, *, fallback_run=None, env=None, sdlc_dir=None, now=None):
