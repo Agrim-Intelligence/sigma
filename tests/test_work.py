@@ -327,8 +327,13 @@ def test_run_resolved_process_review_captures_a_fresh_structured_verdict(tmp_pat
     brief = gen / "brief.md"; brief.write_text("brief")
     digest = __import__("hashlib").sha256(b"brief").hexdigest()
     worktree = tmp_path / "worktree"; worktree.mkdir()
+    for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                                  "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"]):
+        subprocess.run(["git", "-C", str(worktree), *args], check=True, capture_output=True)
+    head = subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
     manifest = root / "manifest.json"; manifest.write_text(json.dumps({
-        "generation_id": "gen", "goal": "2577", "pr": 7, "head_sha": "a" * 40,
+        "generation_id": "gen", "goal": "2577", "pr": 7, "head_sha": head, "base_ref": head,
         "brief": "review-generations/gen/brief.md", "brief_sha256": digest,
     }))
     resolution = gen / "resolution.json"; resolution.write_text(json.dumps({
@@ -342,7 +347,7 @@ def test_run_resolved_process_review_captures_a_fresh_structured_verdict(tmp_pat
     monkeypatch.setattr(work, "_load", lambda name: fake if name == "reviewer" else original(name))
     work._save(tmp_path / ".sdlc", "2577", {"worktree": str(worktree), "pr": 7})
     result = work.run_resolved_review(tmp_path / ".sdlc", "2577", manifest, resolution)
-    assert result["verdict"] == "approve" and result["pr"] == 7 and result["head_sha"] == "a" * 40
+    assert result["verdict"] == "approve" and result["pr"] == 7 and result["head_sha"] == head
 
 
 def test_documented_subagent_handoff_writes_generation_bound_review_result(tmp_path, monkeypatch, capsys):

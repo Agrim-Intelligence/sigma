@@ -24,7 +24,7 @@ Eleven level-2 headings, each present exactly once:
 5. **Runtime view**: how the important requests flow.
 6. **Deployment**: where each container runs.
 7. **Cross-cutting concepts**: logging, configuration, security and the like.
-8. **Decisions**: links to the decision records.
+8. **Decisions**: links to the [decision records](#decision-records).
 9. **Quality requirements**: the measurable qualities the system must keep.
 10. **Risks and technical debt**: what is known to be fragile.
 11. **Technology inventory**: one row per container, naming its technology.
@@ -99,6 +99,100 @@ they open multi-line bodies. `subgraph` and `end` must pair in a flowchart (only
 sequence diagram closes `loop` and `alt` with `end` too). A code fence (of any kind) left open at
 the end of the file is a finding, `unclosed-fence`, because everything after it reads as code.
 
+An optional third column, `Ring`, says how settled each technology is, with the four rings of a
+technology radar: `adopt`, `trial`, `assess` and `hold`. The linter does not require it or check its
+values; a container with no row or no ring is not `adopt`.
+
+## Decision records
+
+A technology decision is one Markdown file in the MADR shape (context, options considered, outcome,
+consequences) under `decisions/` beside the architecture document, that is
+`<architecture.system_root>/decisions/`. It is named `YYYY-MM-DD-<slug>.md`: a real calendar date and a
+lowercase slug of letters and digits joined by single hyphens. The file name without `.md` is the
+record's id. `README.md` and dot files in that folder are not records; every other entry is.
+
+Each record opens with flat frontmatter:
+
+```markdown
+---
+status: proposed
+statement: Asynchronous work goes through Kafka.
+must_not: Do not add a second broker.
+applies_to: kafka
+revisit_when: One partition can no longer hold the order stream.
+---
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `status` | yes | `proposed`, `accepted`, `superseded` or `deprecated`. Quotes and letter case are ignored; any other value never binds. |
+| `statement` | yes | The decision, on one line. |
+| `applies_to` | yes | The components the record names: `everything`, a comma list, `[a, b]`, or a block list of `- a` lines. |
+| `must_not` | no | What the decision rules out, on one line. |
+| `revisit_when` | no | What would reopen the decision, on one line. |
+
+A field that is present may not be empty or a block scalar (`|`, `>`).
+
+**Only the default branch binds.** A record counts only as the copy on the remote default branch with
+status `accepted`, as of the last fetch. A goal branch, a feature branch and an uncommitted edit change
+nothing. To list what binds, run it from the root of the repository:
+
+```sh
+python3 skills/sigma-loop/scripts/decisions.py binding
+```
+
+It exits `2`, and says it cannot tell, when the default branch cannot be read.
+
+**Who accepts.** A goal may draft a `proposed` record. Accepting one, and superseding, deprecating,
+editing, renaming or deleting an accepted one, is a pull request a person opens outside `work.py pr`,
+which refuses such a branch. To supersede, add the new record and set the old one's status to
+`superseded`; keep the old file.
+
+**Where a record lives.** A decision about one service is recorded in that service repository. A
+decision that crosses services is recorded centrally, in the system repository.
+
+**Which choices can be detected.** A new dependency, image, service or datastore shows up in a manifest,
+Dockerfile, Compose file or Helm chart or values file, so a check can see a listed one there (Kubernetes
+manifests are not read). A pattern choice, such as synchronous or asynchronous
+calls between two services, leaves no such trace: record it, and rely on review.
+
+## New infrastructure
+
+A change that adds a broker, datastore, cache, queue, identity provider or observability backend needs an
+accepted decision record. The list is `skills/sigma-loop/scripts/infra-components.json`. It applies even to a
+component the inventory already rings `adopt`.
+
+- **Design.** `decisions.py check-design <artifact> --component <name>` (repeat `--component`) exits `1` for each
+  component that is not `adopt`, is in no accepted record's `applies_to` and is not named under the artifact's
+  `## Blockers`; `2` when it cannot tell.
+- **Review.** `risk-detect.sh` reports the category `new-infra` with file and line. `infra_scan.py check --base
+  <remote>/<base> --body <file>` exits `0` when every hit is covered, `1` when one is not, and `2` when it cannot
+  tell (an empty diff included). Covered means one accepted record that lists the component in `applies_to`
+  (`everything` does not name it) and whose id is in the body, the PR description. Without GitHub's default branch
+  `check` reads `refs/remotes/<remote>/HEAD`; `binding` and `check-design` do not.
+- **Gate.** A PR review recorded as `approve` or `unblock` is written as `block` while a hit is uncovered, or
+  when anything needed to judge it cannot be read. It is on by default. `.sdlc/config.json`
+  `architecture.new_infra: {"extend": [...], "exclude": [...]}` adjusts the list; that file is local and
+  agent-editable, so the gate is as strong as it.
+
+Limits:
+
+- Only listed names are seen. An unlisted client or image, or a service created by a script, passes.
+- Only these files are read. Manifests: `*requirements*.txt`, any `.txt` directly in a `requirements/` folder,
+  `constraints*.txt`, `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`, `package.json`, `go.mod`,
+  `Cargo.toml`, `pom.xml`, `*.gradle*`, `Gemfile`, `*.csproj`. Image files: `Dockerfile*`, `*.Dockerfile`,
+  `*.dockerfile`, `docker-compose*.yml`/`.yaml`, `compose*.yml`/`.yaml`, Helm `Chart.yaml` and
+  `values*.yaml`/`.yml`. Lockfiles, `docs/**` and `.sdlc/**` are not scanned. Also not read: `requirements.in`,
+  `gradle/libs.versions.toml`, `Directory.Packages.props`, `Containerfile`, and any of the files above saved as UTF-16.
+- Kubernetes manifests and Helm `templates/` are not read, nor are other deployment files such as Terraform: an
+  image or service added only there passes.
+- A name removed and added in the same file is a version change. A dependency moved to another file is reported.
+- Matching is line by line: a commented-out block in XML, or a listed word in a manifest's free text, can hit, and
+  a maintainer in `Chart.yaml` whose name is a listed one is a false hit. A compose value behind a variable is not seen.
+- A repository-URL `architecture.system_root` has no local records: the gate says so and does not judge.
+- Picking the components in a design, and drafting records at plan review and retro, are the model's judgment,
+  and unmeasured.
+
 ## Where the document lives
 
 The system document lives at `architecture.system_root` (default
@@ -165,7 +259,12 @@ or a symlink that leaves the directory). A finding reads `<file>:<line>: [<code>
 `missing-file` finding that says the target is not a directory. The codes are `missing-file`, `missing-heading`, `duplicate-heading`,
 `missing-diagram`, `unsupported-keyword`, `no-keyword`, `unbalanced-bracket`,
 `unbalanced-subgraph`, `node-no-technology`, `container-no-inventory`, `line-too-long`,
-`unclosed-fence` and `system-root`.
+`unclosed-fence`, `system-root`, `adr-name` and `adr-frontmatter`.
+
+It also checks every [decision record](#decision-records) under `<dir>/decisions/`, even when
+`architecture.md` is missing: a wrong name or a non-regular entry is `adr-name`, bad frontmatter is
+`adr-frontmatter`. A `decisions` entry that is not a directory, cannot be listed or leaves `<dir>`,
+or an unreadable or oversize record, is exit `2`.
 
 Without `<dir>` it lints the folder `architecture.system_root` resolves to; when that value is a
 repository URL there is no local folder to read, so `lint` with no `<dir>` exits `2` and asks you
@@ -230,6 +329,7 @@ line, or its own continuation line):
 1. Dependencies point inward; no sibling imports across modules. Enforced by: ci:tests/test_layers.py
 2. No plaintext secrets in config. Enforced by: decide:INV-004
 3. Public functions are documented. Enforced by: review
+4. A pattern choice no manifest shows (synchronous or asynchronous calls, say) is a decision record. Enforced by: review
 ```
 
 Grammar: `Enforced by: <spec>[, <spec>...]` where a spec is `ci:<path>` (a file in the repository;

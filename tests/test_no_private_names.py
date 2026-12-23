@@ -820,6 +820,9 @@ def _assert_raw_residual_is_exactly(pin, under_tests):
 #: The per-file comments inside say which. Written from the
 #: comparator's own ADDED output; the ratchet only shrinks.
 RAW_RESIDUAL_SHIPPED = {
+    # core role noun: #665's acceptance record quotes its AC-2 on the `risk-detect.sh` evidence
+    # script; the record is append-only once committed, so it is pinned rather than reworded
+    ".sdlc/acceptance/665.md": {"collector": 1},
     # core role noun: the `risk-detect` evidence script (the conditional-risk row)
     "docs/features.md": {"collector": 1},
     # core label

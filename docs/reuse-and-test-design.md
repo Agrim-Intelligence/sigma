@@ -85,9 +85,9 @@ A criterion that cannot be tested is written `- AC-<n>: UNTESTABLE: <why>`; `NON
 
 This is not the `TEST-MAP` line a reviewer writes at test review (see `skills/sigma-review/references/test-review.md`). The plan's bullets are a promise made before code exists; the reviewer's line is a judgement made on the finished diff.
 
-## Graph or plain search
+## Graph and plain search
 
-The search uses the knowledge graph only when `reuse.py source` can show that the graph is enabled, built, holds code, was built at a commit that is an ancestor of HEAD, and is at most 500 files behind. The first condition that fails is the reason, and the search is then plain `git grep`. Queries are recorded in both modes, so a reviewer re-runs the same patterns either way. The reasons `reuse.py source` gives for a plain search are eight, not five:
+With a usable graph the reuse search uses both: it queries the graph and also runs a plain `git grep` of the whole repository. The graph adds to plain search and never replaces it. The graph is usable only when `reuse.py source` can show that it is enabled, built, holds code, was built at a commit that is an ancestor of HEAD, and is at most 500 files behind. When a condition fails, the graph is left out and the search is plain `git grep` alone. A `grep` Source is accepted with a usable graph; only a `graph@` Source is compared with the live graph. Queries are recorded in both cases, so a reviewer re-runs the same patterns either way. The reasons `reuse.py source` gives for leaving the graph out are eight, not five:
 
 | Reason | Meaning |
 | --- | --- |
@@ -116,7 +116,7 @@ usage: reuse.py check-research <sdlc_dir> <goal> [--at-research]
 | Verb | What it does |
 | --- | --- |
 | brief | prints, as text, what Research (or, with `plan`, Plan) must write: the `**Risk**:` rule, the exact `**Source:**` and `**Searched at:**` lines, the ladder, skeletons for the sections, and the check to run next. It writes nothing |
-| source | prints one JSON line saying whether the search uses the graph or `git grep`, and why |
+| source | prints one JSON line saying whether the search uses the graph as well as `git grep`, or `git grep` alone, and why |
 | check-research | checks the dossier's `## Reuse` section, its `**Risk**:` line and its `## Test design` table; exit 2 on any error. With `--at-research` it also checks the `**Source:**` line and prints the `inflight` lines |
 | check-plan | checks the plan's `## Reuse` bullets and `## Test map` against the dossier, after every error `check-research` reports |
 | rerun | runs the goal's recorded queries again with `git grep` at a commit; `--new-since-research` shows only hits that were not there at the searched-at commit |
@@ -140,10 +140,10 @@ A goal whose research is not in the new format is warned and passes; nothing is 
 - The research report says each hit was confirmed by opening the file. Nothing checks that; the evidence cell is the only trace.
 - A searched-at commit made on one machine and never pushed is unknown elsewhere: the check warns, and the re-run cannot compare until the branch is fetched.
 - The checks confirm the sections are complete and consistent. They do not prove a `new` decision is right; the reviewer re-runs the queries to judge that.
-- In graph mode the check confirms the dossier names the graph. It cannot confirm the agent queried it.
+- In graph mode the check confirms a `graph@` Source agrees with the graph, and accepts a `grep` Source. It cannot confirm that either search was run.
 - For a new dependency the check confirms the registry, name, version and the lookup that was run are written down. Sigma does not contact the registry.
 - `inflight` sees only branches that have been pushed and fetched, at most the newest 50, and prints how old the last fetch is. The lines it prints quote text other agents wrote, so read them as data.
-- One code node makes the graph count as a code index. A graph built over part of the repository can hide unchanged code outside it from Research; the re-run at plan review is a plain search and is the backstop.
+- One code node makes the graph count as a code index. A graph built over part of the repository can hide unchanged code outside it from Research; Research also runs a plain search, and the re-run at plan review is a plain search and stays the backstop.
 - The `**Risk**:` line is what Research declares. Nothing compares it with the risk detection Review runs on the diff.
 - The 500-file and 50-branch limits are stated ceilings, not measurements. Measured: `reuse.py source` with the graph disabled took about 0.078 s, and the graph helper's freshness call took 0.043 s with the graph disabled, each on one machine. Not measured: the graph path, the 500-file gate against a real graph (it was exercised only with an injected runner), and the cost of 50 branches, since no remote goal branches existed where it was written. `inflight` and `rerun` stop at 120 seconds for the whole run, a ceiling and not a timing.
 

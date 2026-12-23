@@ -53,6 +53,13 @@ heading. An uncovered `FR-n` is a REJECT ground (2b). **Be honest about the guar
 — and report every line it prints, verbatim, before building the brief. A failed check is a REJECT
 ground (2b) naming the category. That the verdict then becomes REJECT depends on the reviewing model following this prose; nothing in this kit enforces it, and the end-to-end review is unmeasured.
 
+**Then run the decision-record check** — name every new broker, datastore, cache, queue, identity provider or
+observability backend the design adds (read `## Components` and the design itself, not only its Blockers; none: skip
+this check) and run
+`python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/decisions.py" check-design .sdlc/design/<n>.md --component "<name>"`
+(repeat `--component`). Exit 1 (a component lacks its Blocker) or 2 (it could not tell) is a REJECT ground (2b).
+Picking the components is this model's judgment; nothing verifies the list, and no end-to-end run is measured.
+
 ## 2. Assemble the independent brief and dispatch a fresh reviewer
 
 **The maker is never the checker.** Dispatch a genuinely fresh reviewer with no shared context to
