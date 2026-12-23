@@ -86,6 +86,9 @@ def refusal(checkout):
     """Why the store may not be written, or None."""
     if not _ignored(checkout):
         return "%s is not ignored by git" % STORE_REL
+    for name in STORE_FILES:            # a planted link would have the store written somewhere else
+        if os.path.islink(checkout.main / STORE_REL / name):
+            return "%s/%s is a symlink" % (STORE_REL, name)
     main = os.path.realpath(checkout.main)
     if not os.path.realpath(checkout.main / STORE_REL).startswith(main + os.sep):
         return "%s leads outside %s" % (STORE_REL, main)

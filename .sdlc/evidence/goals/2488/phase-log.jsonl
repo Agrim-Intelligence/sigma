@@ -28,3 +28,12 @@
 {"actor": "agent", "goal": "2488", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-23T15:22:58.810Z"}
 {"actor": "loop", "agent_id": "ac48cc6ec3fb1dfc1", "cost": "unavailable", "goal": "2488", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-23T16:54:34.949Z", "verified": "transcript"}
 {"actor": "agent", "goal": "2488", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-23T16:54:35.252Z"}
+{"actor": "loop", "gate": "risk_migration", "goal": "2488", "kind": "gate", "thread": "main", "ts": "2026-12-23T16:54:36.984Z", "verdict": "absent", "why": "risk-detect trigger fired (migration); no risk-skill verdict recorded"}
+{"actor": "loop", "goal": "2488", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-23T16:54:48.364Z"}
+{"actor": "agent", "goal": "2488", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-23T16:54:48.584Z"}
+{"actor": "loop", "agent_id": "a21b206d77b70b6ef", "cost": "unavailable", "goal": "2488", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-23T17:16:25.724Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2488", "kind": "agent_done", "phase": "review", "result": "block", "role": "phase", "thread": "main", "ts": "2026-12-23T17:16:25.950Z"}
+{"actor": "loop", "goal": "2488", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-23T17:16:26.169Z"}
+{"actor": "agent", "goal": "2488", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-23T17:16:26.432Z"}
+{"actor": "loop", "agent_id": "af787510f05d416ab", "cost": "unavailable", "goal": "2488", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-23T17:45:57.609Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2488", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-23T17:45:57.868Z"}

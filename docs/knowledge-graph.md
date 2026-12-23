@@ -110,7 +110,7 @@ python3 skills/sigma-kg/scripts/graph.py status [DIR]
 ```
 
 `DIR` (default `.`) is any path in the checkout. `build` prints the counts and a sha256 of the fragment;
-`--out` writes the fragment itself. Tracked files are read from the working tree, so an uncommitted edit is
+`--out` writes the fragment itself, replacing the file in one step (a symlink is refused). Tracked files are read from the working tree, so an uncommitted edit is
 in the graph; untracked files are counted and not read. Two builds of the same tree give the same bytes.
 
 | Exit | Meaning |
@@ -118,7 +118,8 @@ in the graph; untracked files are counted and not read. Two builds of the same t
 | 0 | done, including a build that had to run in memory (the output says why) |
 | 1 | the produced fragment fails `sysgraph.py validate`; nothing is written to `--out` |
 | 2 | usage, or refused: not a git checkout, no commit, no memory reading, no `fcntl`, Python older than 3.10 |
-| 3 | partial, `covered N of M` files: over the memory budget, or a file too large for it; nothing is written to `--out` |
+| 3 | partial, `covered N of M` files: over the memory budget (while parsing, assembling, validating or serialising), or a file too large for it; nothing is written to `--out` |
+| 4 | `--out` could not be written (missing folder, not a regular file, full disk); what was there is left as it was |
 
 ### Loader names
 
@@ -137,13 +138,14 @@ to the only file of that name. A call that cannot be resolved is counted, not gu
 Parsed facts are cached by content hash in `.sdlc/state/graph/facts.sqlite` in the **main** checkout, shared by
 its worktrees, so only a changed file is parsed again. It is written only if git ignores the database, its
 `-wal` and `-shm` files and `build.lock`, and the folder resolves inside the checkout; otherwise the build runs
-in memory. A damaged or deleted store is rebuilt. A locked, full, read-only or failing store is kept, and that
-build runs in memory. To start over, delete the folder `.sdlc/state/graph/` while no build is running. Damage
+in memory, as it does when any of those files is a symlink. A deleted store is rebuilt. A damaged one (corrupt,
+not a database, failed check, wrong schema, or SQLite reporting `unsupported file format` or `Could not decode`)
+is deleted and rebuilt. A locked, busy, full, read-only or disk I/O failure keeps it, and that build runs in memory. To start over, delete the folder `.sdlc/state/graph/` while no build is running. Damage
 that SQLite reports as a disk I/O error does not heal by itself; delete the folder. After a complete build the
 store holds at most four times the rows that build used; the least recently seen are dropped.
 
 `status` reports the store path, its state (`ok`, `absent`, `uninitialised`, `damaged`, `locked`, `not
-ignored`), rows, size and how many of this checkout's files are cached. It creates and deletes nothing. It
+ignored`, `refused` for a symlink or a folder outside the checkout), rows, size and how many of this checkout's files are cached. It creates and deletes nothing. It
 reports `locked` while a build holds the store exclusively, or holds it without having opened it yet.
 
 ### Limits
@@ -157,6 +159,9 @@ reports `locked` while a build holds the store exclusively, or holds it without 
   library, then the only path that ends that way. `sys.path` changes are not followed.
 - A backticked word in a plan's Files section that has a `/` or an extension is read as a path, so
   `module.function` there is counted under `planned_path`.
+- A file is opened without following any link and read no further than its listed size. One that changed between
+  the listing and the read is counted as `changed`, one that cannot be opened as `unreadable`; both are named
+  under `not read` and stay `File` nodes with no functions or edges of their own, and the build still exits 0.
 - Skipped and counted: symlinks, submodules, anything that is not a regular file inside the checkout, paths
   that are not UTF-8, hold a control character or `::`, or are too long for a node id.
 - Linux and macOS. macOS and Windows were not run.
@@ -164,23 +169,26 @@ reports `locked` while a build holds the store exclusively, or holds it without 
 ### Measurements
 
 Measured on 2026-12-23: a Linux container (kernel 6.18), 4 cores, 15 GiB of memory, Python 3.13.18. Wall time
-is the whole `build` command, timed around the process; peak memory is the figure `build` prints (`VmHWM`);
+is the whole `build` command, timed around the process; peak memory is the child process's `ru_maxrss` read from
+outside with `wait4`, which was within 1 MiB of the figure `build` prints (`VmHWM`, read after validation and
+serialisation);
 each row is three runs, the loader names above configured, the operating system's file cache warm. "1x" is a
 clone of this repository (3,566 tracked files, 1,312 of them `.py`). "10x" holds that tree plus nine copies
 under `c1/` to `c9/`, every copied `.py`, plan and research file made different by a trailing `# copy N`
 line (identical files share one cache row, so plain copies would measure nothing), and nine more copies of
-each plan and research record at the root under new goal numbers: 45,058 tracked files.
+each plan and research record at the root under new goal numbers: 45,137 tracked files.
 
 | run | 1x wall | 1x peak memory | 10x wall | 10x peak memory |
 | --- | --- | --- | --- | --- |
-| cold (no store) | 9.6 to 11.2 s | 178 MiB | 120 to 129 s | 1,312 to 1,315 MiB |
-| warm (nothing changed) | 1.6 to 1.8 s | 165 to 166 MiB | 22 to 24 s | 1,430 MiB |
-| after editing one file | 1.6 to 1.8 s | 167 MiB | 20 to 25 s | 1,431 to 1,432 MiB |
+| cold (no store) | 9.4 to 9.6 s | 193 to 199 MiB | 100 to 116 s | 1,528 MiB |
+| warm (nothing changed) | 1.6 to 1.7 s | 188 to 189 MiB | 20 to 24 s | 1,653 to 1,654 MiB |
+| after editing one file | 1.6 to 1.7 s | 190 MiB | 19 to 21 s | 1,654 to 1,655 MiB |
 
-1x parsed 2,347 files (17 more were duplicates of another) into 45,337 nodes and 44,790 edges, with a 13 MB
-store. 10x parsed 23,470 into 462,768 nodes and 443,720 edges, with a 128 MB store. The memory budget on
-this machine was about 7.7 GiB. At 10x a warm build is mostly assembly, which this design redoes each time.
-100x was not run; by the 10x figures it would need about 14 GiB, over the budget here, and end with exit 3.
+1x parsed 2,348 files (17 more were duplicates of another) into 45,379 nodes and 44,844 edges, with a 13 MB
+store. 10x parsed 23,480 into 463,267 nodes and 444,260 edges, with a 128 MB store. The memory budget on
+this machine was about 7.6 GiB. At 10x a warm build is mostly assembly, validation and serialisation, which this
+design redoes each time. 100x was not run; extrapolating linearly from these two sizes it would need about
+16 GiB, over the budget here, and end with exit 3.
 
 Editing `graph.py`, `zones.py` or `reuse.py` (or upgrading the plugin, or Python) changes the parser key, so the
 next build parses everything again: the store then holds old and new rows, up to four times one build's (51 MB
@@ -189,7 +197,9 @@ observed here after three such edits).
 Parse memory, one file per fresh process (`VmHWM` after parsing minus before): the five largest tracked `.py`
 files here (484 to 773 KB) took 48 to 89 bytes per source byte, which is why the skip rule multiplies by 100.
 Generated, very dense files took far more: 725 bytes per source byte for a 2 MB list literal and 942 for 2 MB
-of one-name lines. Such a file can push one parse past the budget before the next check sees it.
+of one-name lines. Such a file can push one parse past the budget before the next check sees it. The factor is not
+1000, which would cover those, because it would then skip this repository's largest file (773 KB) as too large,
+and so make the build partial, whenever less than about 740 MiB of the budget remained.
 
 With no network (`unshare -rn python3 skills/sigma-kg/scripts/graph.py build`) a cold build of the 1x clone
 exited 0 with the same sha256.

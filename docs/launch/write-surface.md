@@ -55,9 +55,9 @@ LANDING HELPERS (#931): `merge_pr_pinned` and `create_pr_nondraft` are in the sc
 | skills/sigma-init/scripts/setup_wizard.py | _write_cache | fs-write | 2 | ungated | medium |
 | skills/sigma-init/scripts/setup_wizard.py | write_dismissed | fs-write | 2 | ungated | medium |
 | skills/sigma-init/scripts/verify_detect.py | _atomic_write_json | fs-remove | 2 | ungated | high |
-| skills/sigma-kg/scripts/graph.py | build | fs-write | 1 | operator-given `--out FILE` only: writes the validated, complete fragment to that file; nothing on an invalid or partial build | medium |
+| skills/sigma-kg/scripts/graph.py | _write_out | fs-remove | 2 | operator-given `--out FILE` only, after a valid, complete build: creates a uniquely named temporary file beside FILE (exclusive create), renames it over FILE, and removes that temporary if anything failed; a symlink or non-regular FILE is refused | high |
 | skills/sigma-kg/scripts/graph_store.py | __init__ | fs-write | 1 | explicit `graph.py build` only, and only after git reports the database, its -wal and -shm and build.lock all ignored in the main checkout and the folder resolves inside it: creates `.sdlc/state/graph/` there | medium |
-| skills/sigma-kg/scripts/graph_store.py | _delete | fs-remove | 1 | same gate; removes only the store's own three database files: a damaged store under the exclusive lock, or a leftover -wal/-shm when the database is absent; an operational error (locked, full, read-only, I/O) never deletes | high |
+| skills/sigma-kg/scripts/graph_store.py | _delete | fs-remove | 1 | same gate, and no store file is a symlink; removes only the store's own three database files: a damaged store (corrupt, not a database, failed check, wrong schema, or SQLite's "unsupported file format" / "Could not decode" errors) under the exclusive lock, or a leftover -wal/-shm when the database is absent; a locked, busy, full, read-only or disk I/O error never deletes | high |
 | skills/sigma-kg/scripts/kg.py | _write_refresh_record | fs-write | 2 | ungated | medium |
 | skills/sigma-kg/scripts/kg.py | gap_log | fs-write | 1 | ungated | medium |
 | skills/sigma-kg/scripts/kg.py | gap_resolve | fs-write | 1 | ungated | medium |

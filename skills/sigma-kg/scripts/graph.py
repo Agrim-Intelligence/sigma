@@ -13,7 +13,8 @@ ignores it; otherwise the build runs in memory and says why. `status` reads that
 
 Exit 0 done; 1 the produced fragment is invalid (nothing written to --out); 2 usage, or refused (not a git
 checkout, no commit, no memory reading, no `fcntl`, Python older than 3.10); 3 partial, `covered N of M`
-(the memory budget stopped the build or a file was too large for it; nothing written to --out).
+(over the memory budget at any stage, or a file too large for it; nothing written to --out); 4 --out could
+not be written (what was there is left as it was).
 
 Stdlib only. `fcntl`, `sqlite3` and sibling scripts are imported inside the commands so `--help` works
 on a host that lacks them.
@@ -21,6 +22,7 @@ on a host that lacks them.
 import ast
 import builtins
 import contextlib
+import errno
 import functools
 import hashlib
 import importlib.util
@@ -43,8 +45,10 @@ PARSE_COST = 100
 CHECK_EVERY = 1000
 GIT_TIMEOUT = 300
 MAX_EVIDENCE, MAX_CAPABILITIES, MAX_TEXT, MAX_DOC_LINE = 8, 20, 2000, 200
-#: sysgraph's limits for an id's name part and an evidence path.
-MAX_ID_REST, MAX_EVIDENCE_FILE = 500, 1024
+#: sysgraph's limit for an id's name part. It is below its evidence path limit, so it covers both.
+MAX_ID_REST = 500
+#: An open that failed because the path is no longer what the listing saw.
+CHANGED_ERRNOS = (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.ENXIO)
 
 #: Tracked code in a language this has no parser for, counted by extension. Docs and data are not languages.
 LANGUAGES = {".sh": "sh", ".bash": "sh", ".zsh": "sh", ".ps1": "powershell", ".js": "js", ".jsx": "js",
@@ -56,7 +60,7 @@ LANGUAGES = {".sh": "sh", ".bash": "sh", ".zsh": "sh", ".ps1": "powershell", ".j
 _DOC_RE = re.compile(r"\.sdlc/(plans|research)/([^/]+)\.md")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _PASS_SUFFIX = re.compile(r"(?:-retro|-controls|-review|-plan-review(?:-[0-9]+)?)$")
-_LINES_RE = re.compile(r"(.+?):([0-9]+)(?:-([0-9]+))?")
+_LINES_RE = re.compile(r"(.+?):([0-9]{1,9})(?:-([0-9]{1,9}))?")
 _BUILTINS = frozenset(dir(builtins))
 
 
@@ -159,7 +163,7 @@ def bad_path(raw, repo):
         return None
     if ".." in path.replace("\\", "/").split("/"):
         return None
-    if len(path) > MAX_EVIDENCE_FILE or len(repo) + 1 + len(path) > MAX_ID_REST:
+    if len(repo) + 1 + len(path) > MAX_ID_REST:
         return None
     return path
 
@@ -205,7 +209,7 @@ def _scan(checkout, skipped):
         language = LANGUAGES.get(os.path.splitext(path)[1].lower())
         if language:
             _count(languages, language)
-        files.append({"path": path, "full": full, "kind": _doc_kind(path), "size": info.st_size})
+        files.append({"path": path, "root": view, "kind": _doc_kind(path), "size": info.st_size})
     return files, languages, algorithm
 
 
@@ -213,9 +217,35 @@ def _count(counts, key, by=1):
     counts[key] = counts.get(key, 0) + by
 
 
-def _read(path):
-    with open(path, "rb") as handle:
-        return handle.read()
+class _Changed(OSError):
+    """The path stopped being the regular file of the size the listing saw."""
+
+
+def _read(top, path, size):
+    """The bytes of `top/path`. Each component is opened from its parent without following a link, so a
+    file or a parent folder swapped for a link after the listing cannot lead outside; a FIFO is never
+    waited on; and no more than the listed size is read."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(top, os.O_RDONLY)
+    try:
+        for part in path.split("/"):
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in CHANGED_ERRNOS:
+                    raise _Changed(str(exc))
+                raise
+            os.close(fd)
+            fd = child
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _Changed("not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(size + 1)
+    finally:
+        os.close(fd)
+    if len(data) > size:
+        raise _Changed("grew while being read")
+    return data
 
 
 def blob_id(data, algorithm):
@@ -533,8 +563,30 @@ def goal_of(stem):
     return found.group(1) if found else None
 
 
-def canonical(fragment):
-    return json.dumps(fragment, sort_keys=True, separators=(",", ":")).encode()
+def canonical(fragment, check=lambda: None):
+    """The fragment as compact JSON with sorted keys, built one node or edge at a time so that the memory
+    budget is checked while it grows."""
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+
+    def encode(value):
+        return encoder.encode(value).encode()
+
+    out, steps = bytearray(b"{"), 0
+    for key in sorted(fragment):
+        value = fragment[key]
+        out += (b"," if len(out) > 1 else b"") + encode(key) + b":"
+        if not isinstance(value, list):
+            out += encode(value)
+            continue
+        out += b"["
+        for n, item in enumerate(value):
+            out += (b"," if n else b"") + encode(item)
+            steps += 1
+            if steps % CHECK_EVERY == 0:
+                check()
+        out += b"]"
+    out += b"}"
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ commands
@@ -587,9 +639,10 @@ def _parse_all(files, algorithm, store, budget, peak, counts):
             _count(counts["skipped"], "too_large")
             continue
         try:
-            data = _read(f["full"])
-        except OSError:
-            _count(counts["skipped"], "unreadable")
+            data = _read(f["root"], f["path"], f["size"])
+        except OSError as exc:
+            _count(counts["skipped"], "changed" if isinstance(exc, _Changed) else "unreadable")
+            counts["not_read"].append(f["path"])
             continue
         f["blob"] = blob_id(data, algorithm)
         key = _key(f["blob"], f["kind"], fingerprint)
@@ -619,13 +672,21 @@ def _parse_all(files, algorithm, store, budget, peak, counts):
     return True
 
 
+def _fresh(skipped):
+    """The counts of one parsing pass, starting from what the listing skipped."""
+    return {"parsed": 0, "cached": 0, "covered": 0, "used": 0, "skipped": dict(skipped), "does_not_parse": [],
+            "not_read": []}
+
+
+def _named(names):
+    return ", ".join(names[:20]) + (" and %d more" % (len(names) - 20) if len(names) > 20 else "") or "none"
+
+
 def _counted(counts):
     return " ".join("%s=%d" % item for item in sorted(counts.items())) or "none"
 
 
 def _summary(fragment, counts, extra):
-    names = counts["does_not_parse"]
-    shown = ", ".join(names[:20]) + (" and %d more" % (len(names) - 20) if len(names) > 20 else "")
     lines = ["parsed: %d  cached: %d" % (counts["parsed"], counts["cached"])]
     if fragment is not None:
         kinds, types = {}, {}
@@ -635,7 +696,25 @@ def _summary(fragment, counts, extra):
             _count(types, edge["type"])
         lines = ["nodes: %d (%s)" % (len(fragment["nodes"]), _counted(kinds)),
                  "edges: %d (%s)" % (len(fragment["edges"]), _counted(types))] + lines
-    return lines + ["skipped: %s" % _counted(counts["skipped"]), "does not parse: %s" % (shown or "none")] + extra
+    lines += ["skipped: %s" % _counted(counts["skipped"]),
+              "does not parse: %s" % _named(counts["does_not_parse"])]
+    if counts["not_read"]:
+        lines.append("not read: %s" % _named(counts["not_read"]))
+    return lines + extra
+
+
+def _write_out(out, data):
+    """Put `data` at `out` in one step, so a failed write leaves what was there."""
+    if os.path.islink(out) or (os.path.exists(out) and not os.path.isfile(out)):
+        raise OSError("not a regular file")
+    partial = "%s.%s.tmp" % (out, os.urandom(8).hex())
+    try:
+        with open(partial, "xb") as handle:
+            handle.write(data)
+        os.replace(partial, out)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(partial)
 
 
 def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run):
@@ -647,8 +726,9 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
     budget = _budget(sample)
     checkout = Checkout(start, runner)
     extracted_at = checkout.commit_time()
-    counts = {"parsed": 0, "cached": 0, "covered": 0, "used": 0, "skipped": {}, "does_not_parse": []}
-    files, languages, algorithm = _scan(checkout, counts["skipped"])
+    listed = {}
+    files, languages, algorithm = _scan(checkout, listed)
+    counts = _fresh(listed)
     total = sum(1 for f in files if f["kind"] is not None)
     for f in files:
         f.setdefault("facts", None)
@@ -665,8 +745,9 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
             why = "the store failed: %s" % exc
             store.close()
             store = None
-            counts.update(parsed=0, cached=0, covered=0, does_not_parse=[])
-            counts["skipped"].pop("too_large", None)
+            counts = _fresh(listed)
+            for f in files:
+                f["facts"] = None
             complete = _parse_all(files, algorithm, None, budget, peak, counts)
         if store is not None:
             store_line = "store: %s%s" % (store.path, " (it was damaged and has been rebuilt)"
@@ -683,9 +764,18 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
 
     loaders, rejected = _load("kg", SCRIPTS).loader_names(checkout.main / ".sdlc")
     graph = Graph(checkout.repo, extracted_at, frozenset(loaders), check)
+    parsed_all, data, findings = complete, None, []
     if complete:
+        sysgraph = _load("sysgraph", SCRIPTS)
+        schema = sysgraph.load_schema(1)
         try:
-            fragment = graph.assemble([f for f in files if f["kind"] is None or f["facts"] is not None])
+            fragment = graph.assemble(files)
+            if not counts["skipped"].get("too_large"):
+                findings = sysgraph.validate(fragment, schema)
+                check()
+                if not findings:
+                    data = canonical(fragment, check)
+                    check()                 # the peak is a high-water mark: this sees all of the above
         except _OverBudget:
             complete = False
     partial = not complete or bool(counts["skipped"].get("too_large"))
@@ -702,17 +792,24 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
     extra += ["peak memory: %d MiB  budget: %d MiB" % (peak() >> 20, budget >> 20), store_line]
     print("\n".join(_summary(fragment, counts, extra)))
     if partial:
-        print("partial: covered %d of %d files (memory budget); --out not written" % (counts["covered"], total))
+        if not parsed_all:
+            why = " (memory budget)"
+        elif not complete:
+            why = ", but the graph built from them went over the memory budget"
+        else:
+            why = " (%d too large for the memory budget)" % counts["skipped"]["too_large"]
+        print("partial: covered %d of %d files%s; --out not written" % (counts["covered"], total, why))
         return 3
-    sysgraph = _load("sysgraph", SCRIPTS)
-    findings = sysgraph.validate(fragment, sysgraph.load_schema(1))
     if findings:
         print("\n".join(["the graph is invalid; --out not written"] + findings))
         return 1
-    data = canonical(fragment)
     print("sha256: %s" % hashlib.sha256(data).hexdigest())
     if out is not None:
-        pathlib.Path(out).write_bytes(data)
+        try:
+            _write_out(out, data)
+        except OSError as exc:
+            sys.stderr.write("graph: cannot write --out %s: %s\n" % (out, exc))
+            return 4
     return 0
 
 
@@ -726,7 +823,7 @@ def status(start, runner=subprocess.run):
     print("store: %s" % path)
     why = stores.refusal(checkout)
     if why:
-        print("state: not ignored (%s)" % why)
+        print("state: %s (%s)" % ("not ignored" if why.endswith("ignored by git") else "refused", why))
         return 0
     if not path.is_file():
         print("state: absent")
@@ -746,7 +843,7 @@ def status(start, runner=subprocess.run):
             if state != "ok" or con is None:
                 continue
             with contextlib.suppress(OSError, sqlite3.Error):
-                key = _key(blob_id(_read(f["full"]), algorithm), f["kind"], fingerprint)
+                key = _key(blob_id(_read(f["root"], f["path"], f["size"]), algorithm), f["kind"], fingerprint)
                 cached += con.execute("SELECT count(*) FROM facts WHERE hash=? AND kind=? AND fingerprint=? "
                                       "AND python=?", key).fetchone()[0] > 0
         print("cached for this view: %d of %d" % (cached, total))

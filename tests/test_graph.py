@@ -969,7 +969,7 @@ def test_over_budget_or_oversize_is_partial(tmp_path, capsys, monkeypatch):
     real_parse, real_read = G._facts_of, G._read
     parsed, read = [], []
     monkeypatch.setattr(G, "_facts_of", lambda kind, data: (parsed.append(1), real_parse(kind, data))[1])
-    monkeypatch.setattr(G, "_read", lambda path: (read.append(os.path.basename(path)), real_read(path))[1])
+    monkeypatch.setattr(G, "_read", lambda top, path, size: (read.append(path), real_read(top, path, size))[1])
 
     def build(peak, available=huge):
         del parsed[:], read[:]
@@ -1059,3 +1059,315 @@ def test_unsupported_host_refuses(tmp_path, capsys, monkeypatch):
     for argv in ((), ("nope",), ("build", "--out"), ("build", "a", "b"), ("status", "--out", "x")):
         assert main(*argv).code == 2, argv
     assert not (root / ".sdlc").exists()
+
+
+# ------------------------------------------------------------------------------------------ memory, after assembly
+
+@posix_only
+def test_memory_is_checked_after_validation_and_serialisation(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    out = tmp_path / "f.json"
+    sysgraph = G._load("sysgraph", G.SCRIPTS)
+    real_validate, real_canonical = sysgraph.validate, G.canonical
+    seen = []
+
+    def validate(*args):
+        found = real_validate(*args)
+        seen.append("validated")
+        return found
+
+    def canonical(frag, check=None):
+        seen.append("serialising")
+        data = real_canonical(frag, check) if check else real_canonical(frag)
+        seen.append("serialised")
+        return data
+
+    monkeypatch.setattr(sysgraph, "validate", validate)
+    monkeypatch.setattr(G, "canonical", canonical)
+
+    def build(peak):
+        del seen[:]
+        return inproc(capsys, root, out=str(out), peak=peak,
+                      sample=lambda: types.SimpleNamespace(available=20 << 20))     # budget 10 MiB
+
+    def over_from(mark):
+        return lambda: 11 << 20 if mark in seen else 1 << 20
+
+    run = build(over_from("validated"))
+    assert run.code == 3 and not out.exists() and "serialising" not in seen, run.out
+    assert run.line("peak memory").startswith("11 MiB")
+    assert "covered 2 of 2 files, but" in run.out
+
+    run = build(over_from("serialised"))
+    assert run.code == 3 and not out.exists() and "sha256" not in run.out, run.out
+
+    monkeypatch.setattr(G, "CHECK_EVERY", 1)
+    run = build(over_from("serialising"))
+    assert run.code == 3 and "serialised" not in seen and not out.exists(), (seen, run.out)
+
+    # The peak printed is the one read after serialisation.
+    run = build(lambda: 5 << 20 if "serialised" in seen else 1 << 20)
+    assert run.code == 0 and run.line("peak memory").startswith("5 MiB"), run.out
+
+
+def test_canonical_is_compact_sorted_json():
+    frag = {"sysgraph_version": "1.1", "repo": "p\u00e9", "edges": [],
+            "nodes": [{"type": "File", "id": "File:p/a", "n": [1, {"z": 1, "a": "\u2028"}]}, {"id": "b"}]}
+    assert bytes(G.canonical(frag)) == json.dumps(frag, sort_keys=True, separators=(",", ":")).encode()
+
+
+# ------------------------------------------------------------------------------------------ the listing/read race
+
+def _swap_then_read(monkeypatch, victim, swap):
+    """Run `swap` between the listing's lstat and the open of `victim`."""
+    real = G._read
+
+    def read(top, path, size):
+        if path == victim:
+            swap()
+        return real(top, path, size)
+
+    monkeypatch.setattr(G, "_read", read)
+
+
+@contextlib.contextmanager
+def _deadline(seconds=10):
+    def expired(*_args):
+        raise AssertionError("the read blocked")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@posix_only
+def test_a_path_swapped_after_listing_is_not_read(tmp_path, capsys, monkeypatch):
+    outside = tmp_path / "outside"
+    write(outside, {"v.py": "def s():0\n"})      # shorter than the listed file, so size cannot save us
+
+    def to_link(path):
+        path.unlink()
+        path.symlink_to(outside / "v.py")
+
+    def to_fifo(path):
+        path.unlink()
+        os.mkfifo(path)
+
+    def to_socket(path):
+        import socket
+        path.unlink()
+        cwd = os.getcwd()
+        os.chdir(path.parent)                   # a socket path has a short length limit
+        try:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(path.name)
+        finally:
+            os.chdir(cwd)
+
+    def parent_to_link(path):
+        path.unlink()
+        path.parent.rmdir()
+        path.parent.symlink_to(outside)
+
+    def parent_to_file(path):
+        path.unlink()
+        path.parent.rmdir()
+        path.parent.write_text("x")
+
+    def grow(path):
+        path.write_text("def v():\n    pass\ndef grown():\n    pass\n")
+
+    swaps = {"link": to_link, "fifo": to_fifo, "socket": to_socket, "gone": lambda p: p.unlink(),
+             "parent_link": parent_to_link, "parent_file": parent_to_file, "grown": grow}
+    for name, swap in swaps.items():
+        root = repo(tmp_path, {"d/v.py": "def v():\n    pass\n", "b.py": "def b():\n    pass\n"}, name=name)
+        _swap_then_read(monkeypatch, "d/v.py", functools.partial(swap, root / "d" / "v.py"))
+        out = tmp_path / (name + ".json")
+        with _deadline():
+            run = inproc(capsys, root, out=str(out))
+        monkeypatch.undo()
+        assert run.code == 0, (name, run.out)
+        assert run.counts("skipped") == {"changed": 1}, (name, run.out)
+        assert run.line("not read") == "d/v.py", name
+        names = {n["name"] for n in json.loads(out.read_bytes())["nodes"]}
+        assert "d/v.py" in names and "b" in names and not {"v", "s", "grown"} & names, (name, names)
+
+
+@posix_only
+def test_a_read_is_bounded_by_the_listed_size(tmp_path, monkeypatch):
+    write(tmp_path, {"f": "abcdef"})
+    asked, real = [], os.fdopen
+
+    class Spy:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.handle.close()
+
+        def read(self, *args):
+            asked.append(args)
+            return self.handle.read(*args)
+
+    monkeypatch.setattr(os, "fdopen", lambda *a, **k: Spy(real(*a, **k)))
+    assert G._read(str(tmp_path), "f", 6) == b"abcdef" and asked == [(7,)]
+
+
+@posix_only
+def test_a_tracked_file_replaced_in_the_worktree_is_not_regular(tmp_path):
+    root = repo(tmp_path, {"a.py": "", "link.py": "", "pipe.py": ""})
+    (root / "link.py").unlink()
+    (root / "link.py").symlink_to(root / "a.py")
+    (root / "pipe.py").unlink()
+    os.mkfifo(root / "pipe.py")
+    run, frag = fragment(root, tmp_path)
+    assert run.counts("skipped") == {"not_regular": 2}
+    assert not {"link.py", "pipe.py"} & {n["name"] for n in frag["nodes"]}
+
+
+# ------------------------------------------------------------------------------------------ parsers, names, store
+
+@posix_only
+def test_every_parser_source_is_in_the_fingerprint(tmp_path, monkeypatch):
+    copies = tmp_path / "copies"
+    write(copies, {name: (G.LOOP_SCRIPTS / name).read_bytes() for name in ("zones.py", "reuse.py")})
+    write(copies, {"graph.py": SCRIPT.read_bytes()})
+    monkeypatch.setattr(G, "LOOP_SCRIPTS", copies)
+    monkeypatch.setattr(G, "__file__", str(copies / "graph.py"))
+    before = G._fingerprint()
+    for name in ("graph.py", "zones.py", "reuse.py"):
+        original = (copies / name).read_bytes()
+        (copies / name).write_bytes(original + b"#\n")
+        assert G._fingerprint() != before, name
+        (copies / name).write_bytes(original)
+
+
+@posix_only
+def test_a_repeated_qualname_gets_its_line(tmp_path):
+    root = repo(tmp_path, {"a.py": "def f():\n    pass\ndef f():\n    pass\n"})
+    run, frag = fragment(root, tmp_path)
+    assert {n["id"] for n in frag["nodes"] if n["type"] == "Function"} == {
+        "Function:proj/a.py::f", "Function:proj/a.py::f@3"}
+    assert run.counts("skipped") == {}
+
+
+@posix_only
+def test_an_empty_loader_literal_is_invalid(tmp_path):
+    root = repo(tmp_path, {"a.py": '_load("")\n_load(".py")\n', ".py": "",
+                           ".sdlc/config.json": json.dumps({"knowledge_graph": {"loaders": ["_load"]}})})
+    run, frag = fragment(root, tmp_path)
+    assert run.counts("unresolved") == {"invalid_loader": 2} and edges(frag, "imports") == set()
+
+
+@posix_only
+def test_status_reads_a_schema_that_is_only_in_the_log(tmp_path):
+    root = repo(tmp_path, SIMPLE)
+    made = tmp_path / "made"
+    made.mkdir()
+    store_dir(root).mkdir(parents=True)
+    with contextlib.closing(sqlite3.connect(made / "facts.sqlite", isolation_level=None)) as con:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")
+        con.execute("CREATE TABLE facts(hash TEXT)")
+        for name in ("facts.sqlite", "facts.sqlite-wal"):     # as a killed builder leaves them
+            (store_dir(root) / name).write_bytes((made / name).read_bytes())
+    state = cli(root, "status").line("state")
+    assert state.startswith("ok") and "lower bounds" in state, state
+
+
+@posix_only
+def test_a_huge_line_number_is_counted_not_fatal(tmp_path):
+    digits = "9" * 5000
+    root = repo(tmp_path, {"a.py": "", ".sdlc/research/7.md": (
+        "## Reuse\n\n| ID | Capability | Decision | Evidence | Reason |\n| --- | --- | --- | --- | --- |\n"
+        "| RU-1 | x | reuse | a.py:%s | |\n| RU-2 | y | reuse | a.py:1-%s | |\n" % (digits, digits))})
+    run, frag = fragment(root, tmp_path)
+    assert run.counts("unresolved") == {"reuse_evidence": 2} and edges(frag, "reused") == set()
+
+
+@posix_only
+def test_out_is_replaced_whole_or_not_at_all(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+
+    def refused(out):
+        run = cli(root, "build", "--out", str(out))
+        assert run.code == 4 and "cannot write --out" in run.err and "Traceback" not in run.err, run.err
+
+    refused(tmp_path / "no" / "such" / "f.json")
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    refused(pipe)
+    assert pipe.is_fifo()
+    target, link = tmp_path / "target", tmp_path / "link"
+    target.write_text("old")
+    link.symlink_to(target)
+    refused(link)
+    assert link.is_symlink() and target.read_text() == "old"
+
+    folder = tmp_path / "out"
+    write(folder, {"f.json": "old"})
+
+    def fail(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail)
+    assert inproc(capsys, root, out=str(folder / "f.json")).code == 4
+    monkeypatch.undo()
+    assert (folder / "f.json").read_text() == "old" and os.listdir(folder) == ["f.json"]
+    assert cli(root, "build", "--out", str(folder / "f.json")).code == 0
+    assert os.listdir(folder) == ["f.json"] and (folder / "f.json").read_bytes().startswith(b"{")
+
+
+@posix_only
+def test_a_symlinked_store_file_is_refused(tmp_path):
+    for n, name in enumerate(("facts.sqlite", "facts.sqlite-wal", "facts.sqlite-shm", "build.lock")):
+        root = repo(tmp_path, SIMPLE, name="s%d" % n)
+        target = tmp_path / ("outside%d" % n)          # dangling: a write through the link would create it
+        store_dir(root).mkdir(parents=True)
+        (store_dir(root) / name).symlink_to(target)
+        run = cli(root, "build")
+        assert run.code == 0 and "%s is a symlink" % name in run.line("store"), (name, run.out + run.err)
+        assert not target.exists() and os.listdir(store_dir(root)) == [name]
+        assert cli(root, "status").line("state").startswith("refused"), name
+
+
+@posix_only
+def test_an_unreadable_file_keeps_its_node_and_is_counted_once(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    real = G._read
+
+    def deny(fail_from):
+        calls = []
+
+        def read(top, path, size):
+            if path == "a.py":
+                calls.append(1)
+                if len(calls) >= fail_from:
+                    raise PermissionError(13, "denied")
+            return real(top, path, size)
+
+        monkeypatch.setattr(G, "_read", read)
+
+    out = tmp_path / "f.json"
+    deny(1)
+    run = inproc(capsys, root, out=str(out))
+    assert run.code == 0 and run.counts("skipped") == {"unreadable": 1} and run.line("not read") == "a.py", run.out
+    frag = json.loads(out.read_bytes())
+    assert ("proj/b.py", "proj/a.py") in edges(frag, "imports") and not edges(frag, "contains")
+    # The store fails part way through and the build starts over: counted once, and nothing stale is kept.
+    for fail_from, expected in ((1, {"unreadable": 1}), (2, {"unreadable": 1})):
+        (store_dir(root) / "facts.sqlite").unlink()
+        deny(fail_from)
+        _raising(monkeypatch, sqlite3.OperationalError("database or disk is full"), "INSERT OR REPLACE INTO facts")
+        run = inproc(capsys, root, out=str(out))
+        monkeypatch.undo()
+        assert "the store failed" in run.line("store"), run.out
+        assert run.counts("skipped") == expected and run.line("not read") == "a.py", run.out
+        assert not edges(json.loads(out.read_bytes()), "contains"), fail_from
