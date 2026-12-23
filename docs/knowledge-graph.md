@@ -105,8 +105,9 @@ record's reuse table marks `reuse` or `extend` (`reused`). Every edge cites a fi
 git blob id and HEAD's commit time. Nothing runs it for you, and it does not need `knowledge_graph.enabled`.
 
 ```
-python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build [DIR] [--out FILE]
-python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py status [DIR]
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build . --out graph.json
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py status
 ```
 
 `DIR` (default `.`) is any path in the checkout. `build` prints the counts and a sha256 of the fragment;
