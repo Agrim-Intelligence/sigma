@@ -1279,7 +1279,7 @@ def _new_infra_review_refusal(sdlc_dir, manifest):
         slug, repo_refusal = _pr_repo(state.load_config(sdlc_dir), rec, _run)
         if repo_refusal:
             raise ValueError(repo_refusal)
-        body = _run(path, ["gh", "api", f"repos/{slug}/pulls/{pr_number}", "--jq", ".body"])
+        body = _run(path, ["gh", "api", f"repos/{slug}/pulls/{pr_number}", "--jq", ".body"], errors="replace")
         default = _default_branch(path, _run)
         if not default:
             raise ValueError("could not read the default branch")
@@ -2176,7 +2176,7 @@ _GIT_LOCATION_ENV = frozenset((
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"))
 
 
-def _run(cwd, argv):
+def _run(cwd, argv, errors=None):
     """Run `argv` in `cwd`. sync.py's runner is git-only and prepends the binary; this one carries
     it, because the merge gate needs `gh` as well and one injection point beats two.
 
@@ -2186,7 +2186,10 @@ def _run(cwd, argv):
     diagnosis instead of leaving a caller to guess from the raw `gh` text alone. A `git` failure (or
     any `gh` failure that ISN'T this proxy block) never matches, so this is a no-op for every other
     error this function has always raised — the raw detail is still there, just no longer the whole
-    story when there's a better one to tell."""
+    story when there's a better one to tell.
+
+    `errors`: decode the output as UTF-8 with this handler instead of strictly in the locale's encoding, for text a
+    person wrote (#665)."""
     post_guard.check(argv)                 # #375: opt-in; a no-op unless SIGMA_LEAK_PATTERNS is set
     env = None
     if str(argv[0]) == "git":
@@ -2195,7 +2198,8 @@ def _run(cwd, argv):
         # this worktree's own. Both must see the same repository: the one `cwd` names (#589).
         env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
     try:
-        proc = subprocess.run([str(a) for a in argv], cwd=str(cwd), capture_output=True, text=True, env=env)
+        proc = subprocess.run([str(a) for a in argv], cwd=str(cwd), capture_output=True, text=True, env=env,
+                              encoding="utf-8" if errors else None, errors=errors)
     except FileNotFoundError as exc:
         # #1246: a MISSING PROGRAM (filename is the program) is a first-run condition with a fix;
         # a vanished cwd (filename is the directory) stays the FileNotFoundError `finish`'s
@@ -5545,6 +5549,13 @@ def _pr_repo(config, rec, run):
     return slug, ""
 
 
+def _unquote_path(line):
+    """One path as git prints it under `core.quotePath=true`, read as UTF-8 (a byte that is not: U+FFFD)."""
+    if not line.startswith('"'):
+        return line
+    return line[1:-1].encode("ascii").decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
+
+
 def _adr_record_refusal(sdlc_dir, rec, run):
     """#665: None or the refusal for a branch that accepts a decision record, or changes, supersedes, deprecates, deletes
     or renames an accepted one (`decisions.change_refusals`); proposed drafts pass. Acceptance is a person's act: that
@@ -5557,12 +5568,15 @@ def _adr_record_refusal(sdlc_dir, rec, run):
         if url:
             print(f"work: decision records live at {url}: not checked", file=sys.stderr)
             return None
-        # No pathspec: inherited GIT_*_PATHSPECS settings can make git refuse one. Filtered here instead.
-        listed = run(path, ["git", "diff", "--name-status", "--no-renames", "-z", f"{remote}/{base}...HEAD", "--"])
-        touched = [name for name in (listed or "").split("\0")[1::2]          # status NUL path NUL, repeated
-                   if name.startswith(f"{folder}/")]
+        # No pathspec: inherited GIT_*_PATHSPECS settings can make git refuse one. Filtered here instead. C-quoted
+        # (no -z), so the output is ASCII and a file name in any encoding survives `run`'s strict decode.
+        listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
+                            f"{remote}/{base}...HEAD", "--"])
+        touched = [name for name in map(_unquote_path, (listed or "").splitlines()) if name.startswith(f"{folder}/")]
         if not touched:
             return None
+        if any("\ufffd" in name for name in touched):        # its blobs would all read as "not there"
+            raise decisions.CannotTell(f"a file name under {folder}/ is not UTF-8")
         default = _default_branch(path, run)
         if not default:
             raise decisions.CannotTell("could not read the default branch")

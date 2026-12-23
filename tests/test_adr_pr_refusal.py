@@ -212,7 +212,7 @@ def test_an_untouched_folder_costs_one_git_call(tmp_path):
     _, sdlc, wt = _world(tmp_path, main={REC: _text()})
     calls = []
     assert _refusal(sdlc, _runner(calls=calls)) is None
-    assert [c[:2] for c in calls] == [["git", "diff"]], calls
+    assert [(c[0], "diff" in c) for c in calls] == [("git", True)], calls
     _apply(wt, {REC: None}, "delete")
     _assert_refused(_refusal(sdlc))
 
@@ -249,3 +249,41 @@ def test_a_folder_that_only_starts_with_the_same_name_is_not_the_records_folder(
     assert _refusal(sdlc) is None
     _apply(wt, {REC: _text()}, "accept")
     _assert_refused(_refusal(sdlc))
+
+
+def _commit_name(repo, name, text):
+    """Commit `name` (bytes) through the index alone, so the file system never has to hold the name."""
+    blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=text.encode(),
+                          capture_output=True, check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(repo), "update-index", "--index-info"], capture_output=True, check=True,
+                   input=b"100644 " + blob + b"\t" + name + b"\n")
+    _git(repo, "commit", "-qm", "name")
+
+
+def test_a_non_utf8_name_outside_the_records_folder_does_not_stop_the_branch(tmp_path):
+    """Through the real runner, with a user's `core.quotePath=false`, which would print the raw bytes."""
+    root, sdlc, wt = _world(tmp_path)
+    _git(root, "config", "core.quotePath", "false")
+    _commit_name(wt, b"src/caf\xe9.txt", "x\n")
+    _commit_name(wt, "src/caf\u00e9.txt".encode(), "x\n")
+    assert _refusal(sdlc, work._run) is None
+    _commit_name(wt, REC.encode(), _text())
+    _assert_refused(_refusal(sdlc))
+
+
+def test_a_non_utf8_name_inside_the_records_folder_is_refused_as_unjudged(tmp_path):
+    _, sdlc, wt = _world(tmp_path)
+    assert _refusal(sdlc) is None
+    _commit_name(wt, REC.rsplit("/", 1)[0].encode() + b"/caf\xe9.md", _text())
+    out = _refusal(sdlc)
+    assert out.startswith("REFUSED:") and "cannot tell" in out and "is not UTF-8" in out and out.endswith(TAIL), out
+
+
+def test_a_records_folder_with_a_non_ascii_name_is_judged(tmp_path):
+    record = "docs/\u00e1rch \"x\"/decisions/2026-01-02-use-kafka.md"
+    _, sdlc, wt = _world(tmp_path, config={"architecture": {"system_root": "docs/\u00e1rch \"x\""}})
+    _commit_name(wt, record.encode(), _text("proposed"))
+    assert _refusal(sdlc) is None
+    _commit_name(wt, record.encode(), _text())
+    out = _refusal(sdlc)
+    assert out and out.startswith("REFUSED:") and record in out and "accepts a record" in out, out

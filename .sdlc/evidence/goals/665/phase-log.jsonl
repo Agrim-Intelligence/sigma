@@ -60,3 +60,12 @@
 {"actor": "agent", "goal": "665", "kind": "agent_done", "phase": "review", "result": "send-back", "role": "phase", "thread": "main", "ts": "2026-12-23T00:09:56.865Z"}
 {"actor": "loop", "goal": "665", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-23T00:09:57.156Z"}
 {"actor": "agent", "goal": "665", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-23T00:09:57.511Z"}
+{"actor": "loop", "agent_id": "ad6cc459f2d53201a", "cost": "unavailable", "goal": "665", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-23T00:18:07.347Z", "verified": "transcript"}
+{"actor": "agent", "goal": "665", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-23T00:18:07.726Z"}
+{"actor": "loop", "goal": "665", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-23T00:18:08.090Z"}
+{"actor": "agent", "goal": "665", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-23T00:18:08.994Z"}
+{"actor": "loop", "agent_id": "a3dbb96ed31f74061", "goal": "665", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-23T00:21:54.353Z", "verdict": "send-back", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a3dbb96ed31f74061", "cost": "unavailable", "goal": "665", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-23T00:21:54.617Z", "verified": "transcript"}
+{"actor": "agent", "goal": "665", "kind": "agent_done", "phase": "review", "result": "send-back", "role": "phase", "thread": "main", "ts": "2026-12-23T00:21:54.922Z"}
+{"actor": "loop", "goal": "665", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-23T00:21:55.292Z"}
+{"actor": "agent", "goal": "665", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-23T00:21:55.588Z"}

@@ -60,7 +60,7 @@ def out(name):
     path = os.path.join(here, name)
     if not os.path.exists(path):
         sys.exit(1)
-    sys.stdout.write(open(path).read())
+    sys.stdout.buffer.write(open(path, "rb").read())
     sys.exit(0)
 if args == ["api", "repos/{owner}/{repo}", "--jq", ".default_branch"]:
     out("default")
@@ -106,13 +106,10 @@ class World:
         monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
         real = work._run
 
-        def run(cwd, argv):                       # the gate runs in-process: its `gh` goes to the same stub
-            if str(argv[0]) != "gh":
-                return real(cwd, argv)
-            done = subprocess.run([sys.executable, str(self.stub / "gh"), *argv[1:]], capture_output=True, text=True)
-            if done.returncode:
-                raise RuntimeError("gh failed")
-            return done.stdout.strip()
+        def run(cwd, argv, **kwargs):             # the gate runs in-process: its `gh` goes to the same stub
+            if str(argv[0]) == "gh":              # through the real runner, so its decoding is the one under test
+                argv = [sys.executable, str(self.stub / "gh"), *argv[1:]]
+            return real(cwd, argv, **kwargs)
         monkeypatch.setattr(work, "_run", run)
 
     def body(self, text):
@@ -504,6 +501,30 @@ def test_a_clean_pr_keeps_its_verdict_with_no_gh_call_and_an_uncovered_hit_block
     assert ["api", "repos/acme/widgets/pulls/9", "--jq", ".body"] in world.calls()
     world.body("Per %s." % RABBIT)
     assert _verdict(world)[0] == "approve"
+
+
+def test_bytes_that_are_not_utf8_in_the_pr_description_do_not_block(world):
+    world.pika("add pika")
+    _record(world)
+    assert _verdict(world)[0] == "block"
+    (world.stub / "body").write_bytes(b"caf\xe9. Per %s." % RABBIT.encode())
+    assert _verdict(world)[0] == "approve"
+
+
+def test_the_pr_description_is_decoded_as_utf8_in_any_locale():
+    """A locale that is not UTF-8 (Windows cp1252; here C with UTF-8 mode off) must not garble or refuse the text."""
+    code = ("import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('w', sys.argv[1])\n"
+            "work = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(work)\n"
+            "say = \"import sys; sys.stdout.buffer.write(b'caf\\\\xc3\\\\xa9 \\\\xe2\\\\x80\\\\x9d')\"\n"
+            "try:\n"
+            "    print(ascii(work._run('.', [sys.executable, '-c', say], errors='replace')))\n"
+            "except Exception as exc:\n"
+            "    print(type(exc).__name__)\n")
+    env = dict(os.environ, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    proc = subprocess.run([sys.executable, "-c", code, str(LOOP / "work.py")], capture_output=True, text=True, env=env)
+    assert proc.stdout.strip() == ascii("caf\u00e9 \u201d"), (proc.stdout, proc.stderr)
 
 
 def test_a_review_with_no_pr_or_no_worktree_is_left_alone(world):
