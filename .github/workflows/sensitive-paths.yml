@@ -1,0 +1,29 @@
+name: sensitive paths
+
+# #2503: comment on a pull request that changes agent or CI configuration. It blocks nothing.
+# SAFETY: `pull_request_target` holds a write token, so this runs ONLY the default branch's script.
+# Never check out or run the head. No concurrency group: a pending run that GitHub cancels reads as a
+# failing check, which parks the loop. tests/test_sensitive_paths.py checks
+# this file's text for these rules; it is not a YAML parser.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]   # `edited` covers a base change
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: flag agent and CI configuration changes
+        run: python3 -I tools/sensitive_paths.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
