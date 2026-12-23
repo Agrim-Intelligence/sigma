@@ -53,6 +53,8 @@ and inspect a bounded excerpt.
   *structural* defer (a missing primitive — promote to a recommendation).
 - **Rule alignment** — did the work reinforce a standing rule (cite it), or reveal one worth adding or
   retiring?
+- **Unrecorded decisions** — list each architecturally significant choice made during implementation that no
+  accepted ADR records; draft each as a `proposed` ADR in the goal worktree (never the root checkout) for human approval.
 - **Design principles** ([canon](../sigma-plan/references/design-principles.md)): a *second real* variant arrived (provider, EHR, specialty)? Recommend the extension point now (P2). Another copy of a rule found or created (P10 A)? Recommend consolidation. Coincidental duplicates merged that later diverged (P10 B)? Record the lesson. The same principle finding across goals? Propose a project rule via Rule alignment.
 
 ## 2. Product reflection — the gaps the work revealed
@@ -93,8 +95,7 @@ events for one retrospective.
   edit that breaks it is refused rather than reviewed. Rarest of all: if you can't write it as a
   comparison, it's a standing rule, not an invariant.
 
-Route by test: audit-trail = "worth re-reading"; north-star = "changes our direction or shape"; standing
-rule = "must gate every change and nothing else enforces it". De-duplicate — a lesson seen across
+De-duplicate — a lesson seen across
 multiple goals is higher-confidence and a stronger candidate for the north-star or a rule.
 
 ## 4. KG corpus note — the going-forward half of the knowledge graph
@@ -126,8 +127,7 @@ refused.
 This writes the note; it does **not** rebuild the graph, and you should not rebuild it by hand. The rebuild belongs to `loop.py record`: when `knowledge_graph.auto_refresh` is `true` it calls `kg.py refresh` after recording the goal's outcome (issue #1562), *after* this note lands, so the note is already in the corpus the rebuild reads. Fail-open: if `kg.py` is missing or the write fails, note it and continue; retro never breaks a run over this.
 
 ## 5. Standing-doc rot — what this goal made obsolete
-Docs grow by addition and shrink by nobody. Adding a rule has an obvious moment; retiring one never
-does, so this is that moment. Ask what the goal just made redundant, and **propose** each removal the
+Docs grow by addition; this is the moment to retire. Ask what the goal just made redundant, and **propose** each removal the
 same way — parked for approval, never written unattended:
 
 - **A rule now enforced mechanically.** If the work added a linter rule, a type constraint, a schema
@@ -140,14 +140,12 @@ same way — parked for approval, never written unattended:
   history — propose archiving it. This matters mechanically as well as tidily: the hard plan-gate
   treats any *recent* file under `.sdlc/plans/` as a fresh plan, so stale plans left lying there
   weaken the gate.
-- **Nothing rotted** is the common answer and a fine one. Say it in a line and move on — do not
-  manufacture a demotion to look thorough.
+- **Nothing rotted** is the common, fine answer; say so and move on.
 
 Archive, never delete: move superseded files aside so git history stays readable, and leave anything
 append-only (a decision log, the journey trail) untouched — those are dated records, not stale docs.
 
-> The mechanical counterpart runs in `/sigma-doctor`, which reports standing-doc references that no
-> longer resolve. That one is a script and needs no approval; this one changes meaning, so it asks.
+> `/sigma-doctor` reports standing-doc references that no longer resolve, without approval; this changes meaning, so it asks.
 
 ## Output
 A short retro: the intent grade (achieved / partial / diverged) + residual gaps, the structural +
@@ -157,9 +155,10 @@ proposals to the user. Additions and retirements share the one table — a propo
 same kind of parked change as a proposed new rule, and listing them together is what keeps the standing
 docs from only ever growing.
 
-**Autonomous (`/sigma-loop`) mode:** run the reflection and **write only the audit-trail notes** (§3)
-**and the KG corpus note** (§4, when `knowledge_graph.enabled`) — both are safe, additive writes to
-Sigma's own stores, never a standing doc. Write the proposals into the journey and **park** every
+**Autonomous (`/sigma-loop`) mode:** run the reflection and write only the audit-trail notes (§3), the KG corpus
+note (§4) and §1's ADR drafts, `proposed` only; never a standing doc. After a draft: `work.py commit`, `loop.py verify`,
+`work.py pr`, a fresh post-PR review and `work.py merge`, in that order (a later commit voids a green verify); PR
+already merged: file a follow-up. Write the proposals into the journey and **park** every
 north-star / standing-rule change to the review queue for a human — never edit a standing doc
 unattended. Fail-open: if `git` / `gh` / a file is missing, note it and continue. Retro never breaks
 a run.
