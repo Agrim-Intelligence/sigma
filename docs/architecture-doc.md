@@ -177,11 +177,12 @@ component the inventory already rings `adopt`.
 Limits:
 
 - Only listed names are seen. An unlisted client or image, or a service created by a script, passes.
-- Only these files are read. Manifests: `requirements*.txt`, any `.txt` directly in a `requirements/` folder,
+- Only these files are read. Manifests: `*requirements*.txt`, any `.txt` directly in a `requirements/` folder,
   `constraints*.txt`, `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`, `package.json`, `go.mod`,
   `Cargo.toml`, `pom.xml`, `*.gradle*`, `Gemfile`, `*.csproj`. Image files: `Dockerfile*`, `*.Dockerfile`,
   `*.dockerfile`, `docker-compose*.yml`/`.yaml`, `compose*.yml`/`.yaml`, Helm `Chart.yaml` and
-  `values*.yaml`/`.yml`. Lockfiles, `docs/**` and `.sdlc/**` are not scanned.
+  `values*.yaml`/`.yml`. Lockfiles, `docs/**` and `.sdlc/**` are not scanned. Also not read: `requirements.in`,
+  `gradle/libs.versions.toml`, `Directory.Packages.props`, `Containerfile`, and any of the files above saved as UTF-16.
 - A name removed and added in the same file is a version change. A dependency moved to another file is reported.
 - Matching is line by line: a commented-out block in XML, or a listed word in a manifest's free text, can hit, and
   a maintainer in `Chart.yaml` whose name is a listed one is a false hit. A compose value behind a variable is not seen.

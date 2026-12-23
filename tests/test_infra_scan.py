@@ -59,6 +59,8 @@ def _components(tmp_path, path, added, removed=()):
     ("requirements/prod.txt", "Kafka_Python==2.0", "kafka"),               # a `requirements/` folder, folded too
     ("svc/requirements/base.txt", "pika", "rabbitmq"),
     ("constraints.txt", "Kafka_Python==2.0", "kafka"),
+    ("dev-requirements.txt", "Kafka_Python==2.0", "kafka"),
+    ("ci/test_requirements.txt", "pika", "rabbitmq"),
     ("ci/constraints-py312.txt", "pika==1.3", "rabbitmq"),
     ("api.Dockerfile", "FROM redis:7", "redis"),
     ("deploy/worker.dockerfile", "FROM rabbitmq:3", "rabbitmq"),
@@ -255,7 +257,12 @@ def _bin_with(tmp_path, *tools, python=None):
     return folder
 
 
-@pytest.mark.parametrize("python", [None, "#!/bin/sh\nexit 1\n"], ids=["no-python3", "python3-fails"])
+@pytest.mark.parametrize("python", [
+    None, "#!/bin/sh\nexit 1\n",
+    # these two read the feed to the end, so only the check on `pathspecs` can notice
+    '#!/bin/sh\n[ "$2" = pathspecs ] || while read -r _; do :; done\n',
+    '#!/bin/sh\ncase "$2" in pathspecs) echo x; exit 1 ;; *) while read -r _; do :; done ;; esac\n',
+], ids=["no-python3", "python3-fails", "no-pathspecs", "pathspecs-fails"])
 def test_a_scan_that_cannot_run_says_so_and_keeps_the_rest(tmp_path, python):
     repo = _repo(tmp_path)
     (repo / "requirements.txt").write_text("pika\n")

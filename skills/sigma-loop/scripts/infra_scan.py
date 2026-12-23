@@ -4,6 +4,7 @@
 
     python3 skills/sigma-loop/scripts/infra_scan.py detect [--sdlc D] [--repo-root R]      # unified diff on stdin
     python3 skills/sigma-loop/scripts/infra_scan.py check --base <ref> [--head <ref>] [--body <file>]
+    python3 skills/sigma-loop/scripts/infra_scan.py pathspecs      # git pathspecs of every file that can carry a hit
 
 `infra-components.json` lists brokers, datastores, caches, queues, identity providers and observability backends.
 Package names match added lines of manifests only (a `.txt` directly in a `requirements/` folder is one); image names match `FROM`, `image:`, `repository:` and Helm chart
@@ -15,7 +16,9 @@ owning checkout adjusts the list.
 2: it cannot tell. `check` exit 0: clear (or, for a repository-URL system_root, not judged and said so); 1: a hit no
 accepted decision record covers; 2: cannot tell, an empty diff included.
 
-COST: one pass over the diff, linear; `check` renders it with at most four git processes. Read-only; rerun.
+COST: only files that can carry a hit are rendered (`pathspecs`), so time and memory grow with the bytes of changed
+manifests and image files (10x/100x of those: 10x/100x), not with other changed files; one of those files that is
+itself huge is rendered whole. `check` uses at most seven diff/list git processes at any size. Read-only; rerun.
 """
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ CannotTell = decisions.CannotTell
 CATEGORY = "new-infra"
 END_MARKER = "# risk-detect:end"
 NOT_SCANNED = ("docs/", ".sdlc/")
-_PYTHON = ("requirements*.txt", "constraints*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
+_PYTHON = ("*requirements*.txt", "constraints*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
 _MANIFESTS = _PYTHON + ("package.json", "go.mod", "Cargo.toml", "pom.xml", "*.gradle*", "Gemfile", "*.csproj")
 _CHART = "Chart.yaml"
 _IMAGE_FILES = ("Dockerfile*", "*.Dockerfile", "*.dockerfile", "docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml",
@@ -56,11 +59,13 @@ _FROM = re.compile(r"(?i)^\s*FROM\s+(?:--\S+\s+)*([^\s#]+)")
 _IMAGE = re.compile(r"^\s*(?:-\s+)?(?:image|repository):\s*[\"']?([^\s\"'#]+)")
 _CHART_NAME = re.compile(r"^(?:\s*-\s+|\s+)name:\s*[\"']?([^\s\"'#]+)")     # a list item or indented: a dependency
 _HUNK = re.compile(r"^@@ -\S+ \+([0-9]+)")
-# `--text`: a `-diff`/`binary` attribute or a NUL byte would replace the added lines with "Binary files differ".
-_DIFF = ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--text",
-         "--src-prefix=a/", "--dst-prefix=b/"]
+# `--text`: a `-diff`/`binary` attribute or a NUL byte would replace the added lines with "Binary files differ"; only
+# ever with `pathspecs()`, or every changed binary is rendered too. Context lines from `diff.interHunkContext` would
+# shift line numbers. Renames are pinned on so a user's `diff.renames=false` cannot turn a move into an addition.
+_DIFF = ["-c", "core.quotePath=false", "diff", "-U0", "--inter-hunk-context=0", "--find-renames", "--no-ext-diff",
+         "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/"]
 USAGE = ("usage: infra_scan.py detect [--sdlc D] [--repo-root R] | "
-         "check --base <ref> [--head <ref>] [--body <file>] [--sdlc D] [--repo-root R]")
+         "check --base <ref> [--head <ref>] [--body <file>] [--sdlc D] [--repo-root R] | pathspecs")
 
 
 def _named(base, patterns):
@@ -81,6 +86,13 @@ def scannable(path):
     """Whether this file can carry a hit at all."""
     base = posixpath.basename(path)
     return not path.startswith(NOT_SCANNED) and (_is_manifest(path) or _named(base, _IMAGE_FILES))
+
+
+def pathspecs():
+    """`scannable`, as git pathspecs: git itself then never loads another file's blobs, and renames between scannable
+    files are still paired (a file renamed into one from outside shows as added)."""
+    globs = ["**/" + p for p in _MANIFESTS + _IMAGE_FILES] + ["**/requirements/*.txt"]
+    return [":(glob)" + g for g in globs] + [":(exclude)" + folder + "**" for folder in NOT_SCANNED]
 
 
 def _fold(path, name):
@@ -246,9 +258,13 @@ def scan(repo_root, base, head, sdlc_dir):
     for ref in (base, head or "HEAD"):
         decisions._git(repo_root, ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"])
     ranges = [["%s...%s" % (base, head or "HEAD")]] + ([] if head else [["--cached"], []])
-    text = "".join(decisions._git(repo_root, _DIFF + extra + ["--"]).decode("utf-8", "replace") for extra in ranges)
+    text = "".join(decisions._git(repo_root, _DIFF + extra + ["--"] + pathspecs()).decode("utf-8", "replace")
+                   for extra in ranges)
+    # Empty is about the whole change, not the files rendered; listing names loads no blob.
+    changed = any(decisions._git(repo_root, ["diff", "--name-only", "--no-renames", "-z"] + extra + ["--"])
+                  for extra in ranges)
     paths, rendered = ([], "") if head else _untracked(repo_root)
-    return scan_diff(text + rendered, catalog(sdlc_dir)), not text.strip() and not paths
+    return scan_diff(text + rendered, catalog(sdlc_dir)), not changed and not paths
 
 
 def uncovered(hits, records, body):
@@ -333,7 +349,7 @@ def _detect(opts):
 
 
 def _parse_args(args):
-    known = {"detect": ("--sdlc", "--repo-root"), "check": ("--base", "--head", "--body", "--sdlc", "--repo-root")}
+    known = {"pathspecs": (), "detect": ("--sdlc", "--repo-root"), "check": ("--base", "--head", "--body", "--sdlc", "--repo-root")}
     if not args or args[0] not in known:
         return None
     rest = args[1:]
@@ -355,6 +371,9 @@ def main(argv):
         print(USAGE, file=sys.stderr)
         return 2
     verb, opts = parsed
+    if verb == "pathspecs":
+        print("\n".join(pathspecs()))
+        return 0
     try:
         return _detect(opts) if verb == "detect" else _check(opts)
     except Exception as exc:          # noqa: BLE001 - an uncaught error exits 1, which reads as a finding

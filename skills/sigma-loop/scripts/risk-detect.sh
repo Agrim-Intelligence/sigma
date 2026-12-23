@@ -185,13 +185,12 @@ done < <( {
 # v1 LIMITATION: the `+++` header has no raw/-z form, so a hit on a file whose
 # NAME contains `"`/`\`/control bytes carries git's C-quoted literal in `file`
 # (valid JSON, findable location, not the raw path).
+# DIFF and SPEC say what one feed renders; the new-infra feed below narrows both.
+DIFF=(--no-color -U0); SPEC=("${EXCL[@]}")
 emit_combined_diff() {
-  # A user's external diff driver, textconv or prefix config must not change what the readers parse.
-  # --text: a `-diff`/`binary` attribute or a NUL byte would replace the added lines with "Binary files differ".
-  local plain=(--no-ext-diff --no-textconv --no-color --text --src-prefix=a/ --dst-prefix=b/ -U0)
-  git -C "$PROJECT_DIR" diff "${plain[@]}" "${EXCL[@]}" 2>/dev/null
-  git -C "$PROJECT_DIR" diff --cached "${plain[@]}" "${EXCL[@]}" 2>/dev/null
-  [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" diff "${plain[@]}" "$BASE_RANGE" "${EXCL[@]}" 2>/dev/null
+  git -C "$PROJECT_DIR" diff "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
+  git -C "$PROJECT_DIR" diff --cached "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
+  [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" diff "${DIFF[@]}" "$BASE_RANGE" "${SPEC[@]}" 2>/dev/null
   while IFS= read -r -d '' f; do
     [ -f "$PROJECT_DIR/$f" ] || continue
     grep -Iq . -- "$PROJECT_DIR/$f" 2>/dev/null || continue   # skip binary (C locale, pinned at top)
@@ -199,7 +198,7 @@ emit_combined_diff() {
     # block too — an untracked file gets exactly one hunk, all-added.
     printf 'diff --git a/%s b/%s\n+++ b/%s\n@@ -0,0 +1 @@\n' "$f" "$f" "$f"
     awk '{ print "+" $0 }' "$PROJECT_DIR/$f" 2>/dev/null
-  done < <(git -C "$PROJECT_DIR" ls-files --others --exclude-standard -z "${EXCL[@]}" 2>/dev/null)
+  done < <(git -C "$PROJECT_DIR" ls-files --others --exclude-standard -z "${SPEC[@]}" 2>/dev/null)
   # Completion marker (sigma#244). No diff line can be a bare "#..." (git headers never start with
   # "#", content lines carry a +/-/space prefix), so this can only come from here. If it never
   # reaches the reader, a process in this pipeline DIED, and that must not read as "nothing found".
@@ -271,10 +270,21 @@ done < <(
   '
 )
 
-# -- new infrastructure (#665): the same combined diff, read by the matcher the review gate uses ------
+# -- new infrastructure (#665): its own feed, read by the matcher the review gate uses ------
+# Only the files infra_scan.py can read (`pathspecs`), so no other blob is loaded: the cost grows with the bytes of
+# changed manifests and image files. --text there, so a `-diff`/`binary` attribute or a NUL byte cannot hide a
+# dependency; a user's diff driver, textconv, prefix, rename or inter-hunk settings must not change what is parsed.
 case "$0" in */*) SCRIPT_DIR="${0%/*}" ;; *) SCRIPT_DIR=. ;; esac
-if command -v python3 >/dev/null 2>&1 \
-   && INFRA="$(emit_combined_diff | python3 "$SCRIPT_DIR/infra_scan.py" detect --repo-root "$PROJECT_DIR")"; then
+infra_hits() {
+  local specs s
+  specs="$(python3 "$SCRIPT_DIR/infra_scan.py" pathspecs)" && [ -n "$specs" ] || return 1
+  DIFF=(-U0 --inter-hunk-context=0 --find-renames --no-ext-diff --no-textconv --no-color --text
+        --src-prefix=a/ --dst-prefix=b/)
+  SPEC=(--)
+  while IFS= read -r s; do SPEC+=("$s"); done <<< "$specs"
+  emit_combined_diff | python3 "$SCRIPT_DIR/infra_scan.py" detect --repo-root "$PROJECT_DIR"
+}
+if command -v python3 >/dev/null 2>&1 && INFRA="$(infra_hits)"; then
   while IFS= read -r hline; do
     [ -n "$hline" ] || continue
     add_cat "${hline%%$'\t'*}"; append HITS "${hline#*$'\t'}"

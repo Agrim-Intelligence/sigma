@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -136,6 +137,137 @@ class World:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     return World(tmp_path, monkeypatch)
+
+
+def _risk(world):
+    proc = subprocess.run([shutil.which("bash"), str(LOOP / "risk-detect.sh"), "--base", "origin/main"],
+                          cwd=str(world.tree), capture_output=True, text=True, timeout=120,
+                          env=dict(os.environ, CLAUDE_PROJECT_DIR=str(world.tree)))
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout), proc.stderr
+
+
+def _shim(world, tool, body):
+    """A wrapper for `tool` on the stub's PATH; `body` sees $real and $log."""
+    log = world.stub / (tool + ".log")
+    (world.stub / tool).write_text("#!/bin/sh\nreal='%s'\nlog='%s'\n%s" % (shutil.which(tool), log, body))
+    (world.stub / tool).chmod(0o755)
+    return log
+
+
+# Keeps what every `--text` diff rendered: what was loaded into memory.
+_GIT_TEXT = '''for a in "$@"; do [ "$a" = --text ] && { "$real" "$@" | tee -a "$log"; exit 0; }; done
+exec "$real" "$@"
+'''
+
+
+def _upstream(world, files):
+    _apply(world.root, files, "upstream")
+    _git(world.root, "push", "-q", "origin", "HEAD:main")
+    _git(world.root, "fetch", "-q", "origin")
+    _git(world.tree, "reset", "-q", "--hard", "origin/main")
+
+
+def _binary(world, name):
+    (world.tree / name).write_bytes(b"\0\npassword=UNSCANNED\n")
+
+
+def _unscannable_in_every_range(world):
+    """A binary committed, staged and left unstaged, beside a manifest hit."""
+    _binary(world, "committed.bin")
+    _apply(world.tree, {"docs/requirements.txt": "UNSCANNED docs\n", "requirements.txt": "flask\npika\n"}, "add")
+    _apply(world.tree, {".sdlc/requirements.txt": "UNSCANNED sdlc\n"})
+    _git(world.tree, "add", "-f", ".sdlc/requirements.txt")
+    _binary(world, "staged.bin")
+    _git(world.tree, "add", "staged.bin")
+    (world.tree / "committed.bin").write_bytes(b"\0\npassword=UNSCANNED again\n")
+
+
+@pytest.mark.parametrize("gesture", ["check", "risk-detect"])
+def test_only_files_that_can_hit_are_rendered_as_text(world, gesture):
+    _unscannable_in_every_range(world)
+    log = _shim(world, "git", _GIT_TEXT)
+    if gesture == "check":
+        assert world.check()[0] == 1
+    else:
+        assert "new-infra" in _risk(world)[0]["matched"]
+    rendered = log.read_bytes() if log.exists() else b""
+    assert b"+pika" in rendered and b"UNSCANNED" not in rendered, rendered
+
+
+@pytest.mark.parametrize("where", ["committed", "staged", "unstaged"])
+def test_binary_bytes_never_reach_the_content_patterns(world, where):
+    (world.tree / "blob.bin").write_bytes(b"\0\n")
+    _git(world.tree, "add", "-A")
+    _git(world.tree, "commit", "-qm", "blob")
+    (world.tree / "blob.bin").write_bytes(b"\0\npassword=x\nCREATE TABLE t\n")
+    if where != "unstaged":
+        _git(world.tree, "add", "-A")
+    if where == "committed":
+        _git(world.tree, "commit", "-qm", "secret bytes")
+    world.pika()
+    out, _ = _risk(world)
+    assert out["matched"] == ["new-infra"], out
+
+
+def test_an_untracked_file_that_cannot_hit_is_not_read_for_new_infra(world):
+    _apply(world.tree, {"notes.txt": "pika\n", "svc/requirements.txt": "pika\n"})
+    log = _shim(world, "awk", '''for a in "$@"; do printf '%s\\n' "$a"; done >> "$log"
+exec "$real" "$@"
+''')
+    assert _risk(world)[0]["matched"] == ["new-infra"]
+    read = log.read_text().splitlines()
+    counts = [sum(line.endswith("/" + name) for line in read) for name in ("notes.txt", "svc/requirements.txt")]
+    assert counts == [1, 2], counts             # the content reader reads both; the new-infra feed only the manifest
+
+
+EVERY_KIND = {
+    "Dockerfile": "FROM redis:7", "a/b/api.Dockerfile": "FROM redis:7", "x/worker.dockerfile": "FROM redis:7",
+    "docker-compose.yml": "image: redis", "a/docker-compose.x.yaml": "image: redis", "compose.yml": "image: redis",
+    "a/compose.yaml": "image: redis", "Chart.yaml": "- name: redis", "values.yaml": "repository: redis",
+    "a/values-x.yml": "image: redis", "requirements/prod.txt": "pika", "a/requirements/base.txt": "pika",
+    "a/dev-requirements.txt": "pika", "constraints.txt": "pika", "pyproject.toml": '"pika",', "setup.py": "'pika',",
+    "setup.cfg": "pika", "Pipfile": 'pika = "*"', "a/package.json": '"kafkajs": "1",',
+    "go.mod": "require github.com/streadway/amqp v1", "Cargo.toml": 'lapin = "2"',
+    "pom.xml": "<artifactId>amqp-client</artifactId>", "a/build.gradle.kts": "'com.rabbitmq:amqp-client:5'",
+    "Gemfile": "gem 'bunny'", "a/Api.csproj": '<PackageReference Include="RabbitMQ.Client" />',
+}
+
+
+def test_every_scannable_kind_reaches_check_and_risk_detect_at_any_depth(world):
+    _apply(world.tree, {name: line + "\n" for name, line in EVERY_KIND.items()}, "all")
+    rc, out, err = world.check()
+    assert rc == 1 and {line.split(":")[0] for line in out.splitlines()} == set(EVERY_KIND), (rc, out, err)
+    assert {hit["file"] for hit in _risk(world)[0]["hits"] if hit["category"] == "new-infra"} == set(EVERY_KIND)
+
+
+def test_a_committed_change_to_other_files_only_is_judged_not_empty(world):
+    _apply(world.tree, {"app.py": "import os\n"}, "code only")
+    rc, out, err = world.check()
+    assert rc == 0 and "new-infra: none" in out, (rc, out, err)
+
+
+def test_a_users_inter_hunk_context_does_not_shift_line_numbers(world):
+    _git(world.root, "config", "diff.interHunkContext", "5")
+    _apply(world.tree, {"requirements.txt": "pika\nflask\nredis\n"}, "around flask")
+    rc, out, err = world.check()
+    assert rc == 1 and "requirements.txt:3 redis:" in out, (rc, out, err)
+    assert [h["line"] for h in _risk(world)[0]["hits"] if h["pattern_id"] == "redis"] == [3]
+
+
+def test_a_rename_between_manifests_is_netted_and_one_into_a_manifest_is_an_addition(world):
+    filler = "".join("dep%d\n" % n for n in range(20))
+    _upstream(world, {"old/requirements.txt": "pika\n" + filler, "notes.txt": "kafkajs\n" + filler})
+    _git(world.root, "config", "diff.renames", "false")
+    (world.tree / "new").mkdir()
+    _git(world.tree, "mv", "old/requirements.txt", "new/requirements.txt")
+    rc, out, err = world.check()
+    assert rc == 0 and "new-infra: none" in out, (rc, out, err)
+    assert _risk(world)[0]["matched"] == []
+    _git(world.tree, "mv", "notes.txt", "new/constraints.txt")
+    rc, out, err = world.check()
+    assert rc == 1 and out.startswith("new/constraints.txt:1 kafka:") and "rabbitmq" not in out, (rc, out, err)
+    assert [h["pattern_id"] for h in _risk(world)[0]["hits"]] == ["kafka"]
 
 
 # --- `infra_scan.py check` ------------------------------------------------------------------------------------------
