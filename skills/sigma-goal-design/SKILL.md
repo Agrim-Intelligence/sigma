@@ -134,7 +134,7 @@ Produce, explicitly:
 - **Blockers** — anything that must be resolved before implementation could start (a missing
   dependency, an undecided upstream contract, a destructive/irreversible step).
 - **Decision records** — list every new broker, datastore, cache, queue, identity provider or observability backend
-  the design adds, and run
+  the design adds (none: skip this check), and run
   `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/decisions.py" check-design .sdlc/design/<n>.md --component "<name>"`
   (repeat `--component`). Each component it reports is a **Blocker**: a decision record for it must be accepted first.
   Exit 2 means it could not tell; say so as a Blocker too.

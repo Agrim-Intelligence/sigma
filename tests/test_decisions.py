@@ -324,3 +324,83 @@ def test_the_location_variables_match_bounded_run():
     br = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(br)
     assert _decisions()._LOCATION_VARS == br.LOCATION_VARS
+
+
+# --- the config lives in the owning checkout: a goal worktree and a subdirectory must read it -------------------------
+
+
+def _moved_root_world(tmp_path):
+    """`system_root` is `arch`, set only in the owning checkout's untracked `.sdlc/config.json`."""
+    repo = _world(tmp_path, {"arch/decisions/%s.md" % KAFKA: _text(), "arch/architecture.md": _DOC,
+                             "src/keep.txt": "x\n"})
+    _config(repo, "arch")
+    (repo / "design.md").write_text(_DESIGN)
+    return repo
+
+
+def _from(tmp_path, repo, where):
+    if where == "subdirectory":
+        return repo / "src"
+    worktree = repo / ".sdlc" / "work" / "7"
+    _git(repo, "worktree", "add", "-q", "-b", "sdlc/7", str(worktree))
+    assert not (worktree / ".sdlc" / "config.json").exists()
+    return worktree if where == "worktree" else worktree / "src"
+
+
+@pytest.mark.parametrize("where", ["worktree", "subdirectory", "worktree-subdirectory"])
+def test_binding_and_check_design_read_the_configured_root_from_anywhere(tmp_path, where):
+    repo = _moved_root_world(tmp_path)
+    cwd = _from(tmp_path, repo, where)
+    rc, out, err = _cli(tmp_path, cwd, "binding")
+    assert rc == 0 and "%s  applies_to: kafka" % KAFKA in out, (rc, out, err)
+    design = str(repo / "design.md")
+    rc, out, err = _cli(tmp_path, cwd, "check-design", design, "--component", "Prometheus", "--component", "Kafka")
+    assert rc == 0 and "every component" in out, (rc, out, err)
+
+
+def test_an_explicit_sdlc_and_repo_root_win(tmp_path):
+    repo = _moved_root_world(tmp_path)
+    cwd = _from(tmp_path, repo, "worktree")
+    other = tmp_path / "other-sdlc"
+    other.mkdir()
+    (other / "config.json").write_text(json.dumps({"architecture": {"system_root": "elsewhere"}}))
+    rc, out, err = _cli(tmp_path, cwd, "binding", "--sdlc", str(other))
+    assert rc == 0 and ": 0" in out and KAFKA not in out, (rc, out, err)
+    rc, out, err = _cli(tmp_path, tmp_path, "binding", "--repo-root", str(repo))
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+# --- one test per clause that had none -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("order", [("hold", "adopt"), ("adopt", "hold")])
+def test_a_component_is_adopt_only_when_every_row_naming_it_is(tmp_path, order):
+    decisions = _decisions()
+    rows = "".join("| Queue %d | ActiveMQ | %s |\n" % (n, ring) for n, ring in enumerate(order))
+    repo = _world(tmp_path, {"docs/architecture/architecture.md": _DOC + rows})
+    ring_of = decisions.rings(str(repo), str(repo / ".sdlc"))
+    assert ring_of["activemq"] is False and ring_of["kafka"] is True, ring_of
+
+
+def test_a_stray_git_dir_does_not_choose_the_repository_read(tmp_path, monkeypatch):
+    decisions = _decisions()
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    repo = _world(tmp_path / "a", {"%s/%s.md" % (FOLDER, KAFKA): _text()})
+    decoy = _world(tmp_path / "b", {"%s/%s.md" % (FOLDER, REDIS): _text()})
+    monkeypatch.setenv("GIT_DIR", str(decoy / ".git"))
+    assert [r["id"] for r in _bound(decisions, repo).records] == [KAFKA]
+
+
+def test_a_symlink_in_the_records_folder_never_binds(tmp_path):
+    """The link's target text is a whole accepted record, so only the file mode keeps it out."""
+    decisions = _decisions()
+    repo = _world(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
+    (tmp_path / "target").write_bytes(_text().encode("utf-8"))
+    oid = _git(repo, "hash-object", "-w", str(tmp_path / "target")).strip()
+    _git(repo, "update-index", "--add", "--cacheinfo", "120000,%s,%s/%s.md" % (oid, FOLDER, REDIS))
+    _git(repo, "commit", "-qm", "link")
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    _git(repo, "fetch", "-q", "origin")
+    assert REDIS in _git(repo, "ls-tree", "-r", "--name-only", "origin/main")
+    assert [r["id"] for r in _bound(decisions, repo).records] == [KAFKA]

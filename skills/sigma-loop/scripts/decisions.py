@@ -159,6 +159,17 @@ def _git(repo_root, args, data=None):
     return proc.stdout
 
 
+def owning_sdlc(repo_root):
+    """The `.sdlc` of the checkout that owns this worktree (the config is not in a goal worktree)."""
+    try:
+        common = _git(repo_root, ["rev-parse", "--git-common-dir"]).decode("utf-8", "replace").strip()
+    except CannotTell:
+        return os.path.join(str(repo_root), ".sdlc")
+    common = os.path.abspath(os.path.join(str(repo_root), common))
+    root = os.path.dirname(common) if os.path.basename(common) == ".git" else str(repo_root)
+    return os.path.join(root, ".sdlc")
+
+
 def _capped(size, what):
     if size > architecture_doc.READ_CAP:
         raise CannotTell("%s is %d bytes, over the %d-byte read cap" % (what, size, architecture_doc.READ_CAP))
@@ -320,9 +331,10 @@ def main(argv):
         print(USAGE, file=sys.stderr)
         return 2
     verb, opts, artifact, components = parsed
-    repo_root = opts["--repo-root"] or os.getcwd()
-    sdlc_dir = opts["--sdlc"] or os.path.join(repo_root, ".sdlc")
     try:
+        repo_root = opts["--repo-root"] or _git(os.getcwd(), ["rev-parse", "--show-toplevel"]).decode(
+            "utf-8", "replace").rstrip("\n")
+        sdlc_dir = opts["--sdlc"] or owning_sdlc(repo_root)
         work = _load("work")
         remotes = _git(repo_root, ["remote"]).decode("utf-8", "replace").split()
         prefix = opts["--base"].partition("/")[0]

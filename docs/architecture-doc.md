@@ -151,8 +151,9 @@ which refuses such a branch. To supersede, add the new record and set the old on
 **Where a record lives.** A decision about one service is recorded in that service repository. A
 decision that crosses services is recorded centrally, in the system repository.
 
-**Which choices can be detected.** A new dependency, image, service or datastore shows up in a manifest
-or deployment file, so a check can see it. A pattern choice, such as synchronous or asynchronous
+**Which choices can be detected.** A new dependency, image, service or datastore shows up in a manifest,
+Dockerfile, Compose file or Helm chart or values file, so a check can see a listed one there (Kubernetes
+manifests are not read). A pattern choice, such as synchronous or asynchronous
 calls between two services, leaves no such trace: record it, and rely on review.
 
 ## New infrastructure
@@ -183,6 +184,8 @@ Limits:
   `*.dockerfile`, `docker-compose*.yml`/`.yaml`, `compose*.yml`/`.yaml`, Helm `Chart.yaml` and
   `values*.yaml`/`.yml`. Lockfiles, `docs/**` and `.sdlc/**` are not scanned. Also not read: `requirements.in`,
   `gradle/libs.versions.toml`, `Directory.Packages.props`, `Containerfile`, and any of the files above saved as UTF-16.
+- Kubernetes manifests and Helm `templates/` are not read, nor are other deployment files such as Terraform: an
+  image or service added only there passes.
 - A name removed and added in the same file is a version change. A dependency moved to another file is reported.
 - Matching is line by line: a commented-out block in XML, or a listed word in a manifest's free text, can hit, and
   a maintainer in `Chart.yaml` whose name is a listed one is a false hit. A compose value behind a variable is not seen.

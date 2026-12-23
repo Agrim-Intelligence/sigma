@@ -184,17 +184,6 @@ def scan_diff(text, catalog):
     return hits
 
 
-def owning_sdlc(repo_root):
-    """The `.sdlc` of the checkout that owns this worktree (the config is not in a goal worktree)."""
-    try:
-        common = decisions._git(repo_root, ["rev-parse", "--git-common-dir"]).decode("utf-8", "replace").strip()
-    except CannotTell:
-        return os.path.join(str(repo_root), ".sdlc")
-    common = os.path.abspath(os.path.join(str(repo_root), common))
-    root = os.path.dirname(common) if os.path.basename(common) == ".git" else str(repo_root)
-    return os.path.join(root, ".sdlc")
-
-
 def _strings(value):
     return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
 
@@ -308,7 +297,7 @@ def _default_ref_name(repo_root, remote):
 def _check(opts):
     repo_root = decisions._git(opts["--repo-root"] or os.getcwd(),
                                ["rev-parse", "--show-toplevel"]).decode("utf-8", "replace").rstrip("\n")
-    sdlc_dir = opts["--sdlc"] or owning_sdlc(repo_root)
+    sdlc_dir = opts["--sdlc"] or decisions.owning_sdlc(repo_root)
     body = ""
     if opts["--body"]:
         with open(opts["--body"], encoding="utf-8", errors="replace") as handle:
@@ -343,7 +332,7 @@ def _detect(opts):
     if not text.rstrip("\n").endswith(END_MARKER):
         return 3
     repo_root = opts["--repo-root"] or os.getcwd()
-    for hit in scan_diff(text, catalog(opts["--sdlc"] or owning_sdlc(repo_root))):
+    for hit in scan_diff(text, catalog(opts["--sdlc"] or decisions.owning_sdlc(repo_root))):
         print("%s\t%s" % (CATEGORY, json.dumps(hit, separators=(",", ":"))))
     return 0
 
