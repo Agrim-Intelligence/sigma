@@ -1,6 +1,8 @@
 """#544: the pure rules of `footprint.py` -- settings, the dossier parser, literal matching, order."""
 import json
 import pathlib
+import subprocess
+import sys
 
 import pytest
 
@@ -166,3 +168,64 @@ def test_a_huge_diff_is_published_as_parent_directories():
     body = fp._render(block)
     assert len(body) <= fp.MAX_COMMENT_CHARS
     assert "pkg/sub1/" in block["diff"] and "top.py" in block["diff"]
+
+
+# ------------------------------------------------------------------ #708: `phase_report.py start plan` has no entry guard
+
+def _linked(tmp_path, rel, target):
+    d = tmp_path / ".sdlc"
+    link = d / rel
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    return str(d)
+
+
+@pytest.mark.parametrize("name", [fp.LOG, fp.META])
+def test_shadow_log_never_writes_through_a_link(tmp_path, capsys, name):
+    outside = tmp_path / "outside"
+    d = _linked(tmp_path, "state/" + name, outside)
+    fp._log(d, "1", "plan", [], "shadow")
+    assert not outside.exists() and "symlink" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rel", ["state/footprints", "state/footprints/1.json"])
+def test_record_never_writes_through_a_link(tmp_path, rel):
+    outside = tmp_path / "outside"
+    if rel.endswith("footprints"):
+        outside.mkdir()
+    d = _linked(tmp_path, rel, outside)
+    with pytest.raises(OSError, match="symlink"):
+        fp.save_record(d, "1", {})
+    assert not outside.is_file() and not list(outside.glob("*"))
+
+
+def test_prune_never_deletes_through_a_link(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "old.json").write_text("{}")
+    d = _linked(tmp_path, "state/footprints", outside)
+    with pytest.raises(OSError, match="symlink"):
+        fp._prune(d, set(), 10 ** 12)
+    assert (outside / "old.json").exists()
+
+
+def test_comment_cache_never_writes_through_a_link(tmp_path):
+    outside = tmp_path / "outside"
+    d = _linked(tmp_path, "state/footprints/_comments.cache", outside)
+
+    class Source:
+        def fetch_comments_strict(self, goal):
+            return {"comments": []}
+
+    with pytest.raises(OSError, match="symlink"):
+        fp._comment_for_pick(d, Source(), "1", 1.0, {})
+    assert not outside.exists()
+
+
+def test_allow_cli_refuses_a_linked_state_tree(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    d = _linked(tmp_path, "state/footprints", outside)
+    done = subprocess.run([sys.executable, str(S / "footprint.py"), "allow", d, "1", "--with", "2", "--reason", "r"],
+                          capture_output=True, text=True)
+    assert done.returncode == 2 and "symlink" in done.stderr and not list(outside.glob("*"))

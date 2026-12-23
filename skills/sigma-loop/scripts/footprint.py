@@ -215,6 +215,12 @@ def _store(sdlc):
     return pathlib.Path(sdlc) / "state" / "footprints"
 
 
+def _no_link(sdlc, path):
+    """#708: refuse a committed symlink before writing or deleting at `path`. Needed here because
+    `phase_report.py start plan` reaches these writers with no entry guard of its own."""
+    state.refuse_symlinks(sdlc, path.relative_to(pathlib.Path(sdlc)), create_parents=True)
+
+
 def _record_file(sdlc, goal):
     stem = _stem(goal)
     reason = state.unsafe_goal_reason(stem)
@@ -236,12 +242,14 @@ def load_record(sdlc, goal):
 
 def save_record(sdlc, goal, rec):
     path = _record_file(sdlc, goal)
+    _no_link(sdlc, path)
     path.parent.mkdir(parents=True, exist_ok=True)
     rec["touched"] = time.time()
     state.atomic_write_text(path, json.dumps(rec, sort_keys=True) + "\n")
 
 
 def _prune(sdlc, keep, now):
+    _no_link(sdlc, _store(sdlc))
     for path in _store(sdlc).glob("*.json"):
         try:
             if path.stem not in keep and now - path.stat().st_mtime > PRUNE_SECONDS:
@@ -406,6 +414,7 @@ def _comment_for_pick(sdlc, source, goal, updated, cache):
         cache["comments"][stem] = {"updated": updated, "data": data}
         keep = {_stem(row["goal"]) for row in cache.get("listed", ())} | {stem}
         cache["comments"] = {k: v for k, v in cache["comments"].items() if k in keep}   # bounded by in flight
+        _no_link(sdlc, path)
         path.parent.mkdir(parents=True, exist_ok=True)
         state.atomic_write_text(path, json.dumps(cache["comments"]))
     return data
@@ -527,9 +536,11 @@ def _log(sdlc, stem, stage, holds, mode, now=None):
         d = pathlib.Path(sdlc) / "state"
         d.mkdir(parents=True, exist_ok=True)
         meta = d / META
+        log = d / LOG
+        for path in (meta, log):
+            _no_link(sdlc, path)
         if not meta.exists():
             state.atomic_write_text(meta, json.dumps({"since": int(now)}) + "\n")
-        log = d / LOG
         try:
             if log.stat().st_size >= ROTATE_BYTES:
                 log.replace(d / (LOG + ".1"))
@@ -872,4 +883,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(state.guard_argv(sys.argv, "footprint.py") or main(sys.argv))     # #708
