@@ -44,13 +44,13 @@ bullet shapes, a plan with many `## Tests` entries, and any run on another machi
 `verify.enforce` off the result holds two warnings, `check_research`'s and this check's own.
 
 `source` prints one JSON line (`mode`, `graph_commit`, `reason`, `delta_files`) saying whether the reuse search
-uses the knowledge graph or `git grep`. The graph is usable only when `kg.py freshness` (run as a subprocess of
-`sys.executable`, never imported) says it is enabled, built, holds code, has a build commit that is an ancestor of
-HEAD, and is at most MAX_DELTA_FILES files behind; the first failing condition is the reason. A helper that is
-missing, times out, exits non-zero or prints anything but a JSON object also gives grep. With `--at-research`,
-`check-research` also checks the dossier's `**Source:**` line: a `graph@<commit>` must be an ancestor of the
-searched-at commit (never of HEAD), and the line must agree with the live `source()`. The form of the line is
-checked on every run. Limit: `source()` asks about the repository at the parent of `sdlc_dir`, the ancestor rule
+uses the knowledge graph as well as `git grep`, or `git grep` alone. The graph is usable only when `kg.py freshness`
+(run as a subprocess of `sys.executable`, never imported) says it is enabled, built, holds code, has a build commit
+that is an ancestor of HEAD, and is at most MAX_DELTA_FILES files behind; the first failing condition is the reason.
+A helper that is missing, times out, exits non-zero or prints anything but a JSON object also gives grep. With
+`--at-research`, `check-research` also checks the dossier's `**Source:**` line: a `graph@<commit>` must be an
+ancestor of the searched-at commit (never of HEAD) and agree with the live `source()`; a `grep` line is not
+compared with it. The form of the line is checked on every run. Limit: `source()` asks about the repository at the parent of `sdlc_dir`, the ancestor rule
 about the goal's worktree; they differ when Research runs against the root checkout's `.sdlc`.
 Cost: one extra Python subprocess per `check-research --at-research` (0.043 s measured for `kg.py freshness` on
 one repository with the graph disabled; the graph path has not been timed) and one `git diff` bounded by the
@@ -645,8 +645,9 @@ def _ancestor_error(prefix, searched_at, root):
 
 
 def source_errors(parsed, sdlc_dir, root):
-    """The `--at-research` rules for a Source line that already passed the form rule: the ancestor rule, then
-    agreement with the live `source()` (called once)."""
+    """The `--at-research` rules for a Source line that already passed the form rule: the ancestor rule, then, for a
+    `graph@` claim only, agreement with the live `source()` (called once). A plain-search line is accepted even with
+    a usable graph: the graph adds to the plain search and never replaces it (#2487)."""
     written = parsed["source"]
     errors = []
     if written.startswith("graph@") and SEARCHED_AT.fullmatch(parsed["searched_at"] or ""):
@@ -661,9 +662,6 @@ def source_errors(parsed, sdlc_dir, root):
         elif not live["graph_commit"].startswith(prefix):
             errors.append("Source: the dossier names graph@%s but the usable graph was built at %s"
                           % (prefix, live["graph_commit"][:12]))
-    elif live["mode"] == "graph":
-        errors.append("Source: the dossier says grep but the knowledge graph is usable (%s): search the graph, then "
-                      "the %d changed files" % (source_line(live), len(live["delta_files"])))
     return errors
 
 
@@ -1656,8 +1654,10 @@ def _research_blocks(source_result, head, ids, counts):
     where = ["Source for this goal:"] + pasted
     if source_result["mode"] == "graph":
         files = source_result["delta_files"]
-        where.append("Search the knowledge graph first. Then search these %d files, changed since the graph was "
-                     "built:" % len(files))
+        where.append("Search both. The graph adds to the plain search and never replaces it.")
+        where.append("Query the knowledge graph.")
+        where.append("Also run a plain `git grep` of the whole repository.")
+        where.append("These %d files changed since the graph was built, so the graph does not cover them:" % len(files))
         cut = False
         for name in files[:delta_shown]:
             clean = _one_line(name, MAX_BRIEF_NAME + 1)
