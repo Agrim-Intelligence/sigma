@@ -169,7 +169,8 @@ separators are `=`, `:`, `:=`, `=>` and TypeScript's `?:` and `!:`.
 - **Tests, scripts and docs** are told by path (`scrub.commit_relaxed_path`): a `test`, `tests`, `__tests__`,
   `e2e` or `testdata` directory at any depth; a code file in a `spec` or `specs` directory or named `test_*`,
   `conftest.py`, `*_test.*`, `*.test.*` or `*.spec.*`; a TOP-LEVEL `scripts`, `docs` or `doc`; and
-  `.md`, `.mdx`, `.markdown`, `.rst` and `.adoc` files. A deeper `scripts` directory is product code.
+  `.md`, `.mdx`, `.markdown`, `.rst` and `.adoc` files. A deeper `scripts` directory is product code, unless the
+  operator lists it in `work.weak_secret_paths` (below).
 - **A warning** is one stderr line per file from `work.py commit`: rule, file, line and column, never the
   value. The commit lands. `work.py checkpoint` applies the same refusals and prints no warnings.
 - **A value that goes on** (an open bracket or quote, or a trailing `\`, `=`, `??`, `||`, `&&`, `+`, `?:`, `or`,
@@ -238,6 +239,16 @@ rule), its `reason` is a non-empty string, and it carries exactly one of `path`,
 with git's raw repo-relative path (a leading `./` or another letter case never matches), or
 `line_sha256`, 64 lowercase hex. Anything else is ignored, never a crash and never a bypass, and the
 refusal says how many entries it ignored. The refusal never prints a line hash.
+
+**Directories where a weak value only warns, `work.weak_secret_paths`.** A list, empty by default, of exact
+repo-relative directories such as `pkg/scripts`, for test tooling that lives inside a package. Under one, the two
+weak rows of the table (a quoted literal, or an unquoted whole value, of 8 or more characters) warn as they do in a
+test. A value that looks random, a provider key, a secret-shaped name and every other rule still refuse there. The
+cost: a real but weak password committed under a listed directory is only warned about, so list test tooling, never
+product code. An entry is an OPERATOR ruling, as above: an agent never writes one itself. It matches whole path
+parts, case-sensitively, so `pkg/scripts` covers neither `pkg/scripts2` nor `other/pkg/scripts`; one trailing slash
+is allowed. A glob character, an empty string or part, `.`, `..`, an absolute or `~` path, a backslash, outer white
+space or anything but a string is ignored and counted in the refusal and by `/sigma-doctor`, and opens nothing.
 
 **What this does not guarantee.** `work.py commit` reads the MAIN checkout's `.sdlc/config.json`, not
 the goal branch's, so an entry is visible in review only where that file is committed; a repository

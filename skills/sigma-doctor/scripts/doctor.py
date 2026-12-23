@@ -5331,6 +5331,7 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
                         "would refuse, and the run would stop). Add each to .gitignore (or "
                         ".git/info/exclude); if one is a deliberate fixture, name its exact path in "
                         'work.allow_secret_paths in .sdlc/config.json.'))
+    out += weak_secret_path_rows(cfg)
 
 
     # companions (optional): code-review is an extra Review pass when present; Sigma's own
@@ -5718,6 +5719,22 @@ def _ignore_mechanism(repo_root):
 
 #: The row name, referenced by the check and by its tests — one spelling, not two.
 _SECRET_COVERAGE_ROW = "secret-shaped files are ignored (nothing for `git add -A` to stage)"
+
+
+def weak_secret_path_rows(cfg):
+    """The row for `work.weak_secret_paths` (#2495), or none when nothing is written: the setting loosens the
+    commit gate, so an operator should see what it covers. Read by work.py's own reader, never a copy."""
+    try:
+        prefixes, ignored = _load_loop_script("work")._weak_secret_paths(cfg)
+    except Exception:                        # noqa: BLE001 - a load failure has its own rows
+        return []
+    if not prefixes and not ignored:
+        return []
+    return [_chk("weak secret paths: a weak value only warns at commit under %s%s"
+                 % (", ".join(prefixes) or "no directory", "; %d ignored" % ignored if ignored else ""), not ignored,
+                 "%d `work.weak_secret_paths` entr%s in .sdlc/config.json opened nothing: a valid one is an exact "
+                 "repo-relative directory such as pkg/scripts, with no glob, `.`, `..` or leading slash. The list is "
+                 "an operator's: an agent never edits it." % (ignored, "y" if ignored == 1 else "ies"))]
 
 
 def _secret_file_coverage(repo_root, cfg, run):

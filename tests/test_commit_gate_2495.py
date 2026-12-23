@@ -359,6 +359,84 @@ def test_tests_scripts_and_docs_are_told_from_product_files_by_path():
         assert S.commit_relaxed_path(path) is False, path
 
 
+# --- 5b. the operator's `work.weak_secret_paths` ----------------------------------------------------
+
+def _weak_cfg(entries):
+    return {"work": {"enabled": True, "weak_secret_paths": entries}}
+
+
+def test_a_listed_directory_warns_on_a_weak_value_and_only_there(warns):
+    row = f'token = "{_word()}"'
+    for entry in ("pkg/scripts", "pkg/scripts/"):
+        for path in ("pkg/scripts/a.py", "pkg/scripts/deep/a.yml"):
+            assert warns(path, row)[0].startswith("REFUSED"), path         # the default is unchanged
+            out, err = warns(path, row, cfg=_weak_cfg([entry]))
+            assert out == COMMITTED and f"{RULE} at {path}:1:1" in err, (entry, path)
+        for path in ("pkg/scripts2/a.py", "pkg/scripts.py", "other/pkg/scripts/a.py", "pkg/a.py", "Pkg/scripts/a.py"):
+            assert warns(path, row, cfg=_weak_cfg([entry]))[0].startswith("REFUSED"), (entry, path)
+    out, err = warns("pkg/scripts/a.yml", f"password: {_word()}", cfg=_weak_cfg(["pkg/scripts"]))
+    assert out == COMMITTED and "pkg/scripts/a.yml:1:1" in err
+
+
+def test_a_value_that_looks_real_and_every_other_rule_still_refuse_in_a_listed_directory(warns):
+    cfg = _weak_cfg(["pkg/scripts"])
+    for path, row in (("pkg/scripts/a.py", f'token = "{_secret()}"'), ("pkg/scripts/a.py", f'token = "{_dated()}"'),
+                      ("pkg/scripts/a.env", f"EXAMPLE_TOKEN={_secret()}"), ("pkg/scripts/a.yml", "password: abc12"),
+                      ("pkg/scripts/a.yml", "Authorization: Token a1b2c3d4e5f6"), ("pkg/scripts/a.py", "x = " + tw._key())):
+        assert warns(path, row, cfg=cfg)[0].startswith("REFUSED"), (path, row[:9])
+
+
+def test_a_malformed_weak_path_is_ignored_and_counted_and_opens_nothing(warns):
+    row, path = f'token = "{_word()}"', "pkg/scripts/a.py"
+    bad = ["", ".", "/", "/pkg/scripts", "..", "pkg/../pkg/scripts", "./pkg/scripts", "pkg//scripts", "pkg/scripts//", "*",
+           "pkg/*", "pkg/script?", "pkg/[s]cripts", "pkg\\scripts", " pkg/scripts", "pkg/scripts ", "~/pkg", None, 7, True,
+           ["pkg/scripts"], {"path": "pkg/scripts"}]
+    for entry in bad:
+        assert tw.work._weak_secret_paths(_weak_cfg([entry])) == ((), 1), entry
+        out, _err = warns(path, row, cfg=_weak_cfg([entry]))
+        assert out.startswith("REFUSED") and "1 `work.weak_secret_paths` entry was ignored" in out, entry
+    for value in ("pkg/scripts", {"pkg/scripts": True}, 7, True):
+        assert tw.work._weak_secret_paths(_weak_cfg(value)) == ((), 1), value
+        assert warns(path, row, cfg=_weak_cfg(value))[0].startswith("REFUSED"), value
+    for config in ({}, {"work": True}, None, _weak_cfg([]), _weak_cfg(None)):
+        assert tw.work._weak_secret_paths(config) == ((), 0), config
+    assert tw.work._weak_secret_paths(_weak_cfg(["", "pkg/scripts/", 7])) == (("pkg/scripts",), 2)
+
+
+def test_the_checkpoint_scan_reads_the_same_setting(tmp_path):
+    repo, _d, _committed = tw._real_repo(tmp_path)
+    git = ["git", "-C", str(repo)]
+    (repo / "pkg" / "scripts").mkdir(parents=True)
+    (repo / "pkg" / "scripts" / "a.py").write_text(f'token = "{_word()}"\n')
+    subprocess.run([*git, "add", "-A"], check=True)
+    assert list(tw.work._added_secret_hits(repo)) == ["pkg/scripts/a.py"]
+    assert tw.work._added_secret_hits(repo, weak=("pkg/scripts",)) == {}
+    source = (ROOT / "skills/sigma-loop/scripts/work.py").read_text()
+    stop = source[source.index("def _checkpoint_push_stop("):source.index("def checkpoint(")]
+    assert "_added_secret_hits(path, _allowed_secret_content(config), rev, _weak_secret_paths(config)[0])" in stop
+
+
+def test_the_weak_path_setting_is_an_operators_everywhere_it_is_named(warns):
+    out, _err = warns(CODE, f'token = "{_word()}"')
+    hint = out[out.index("work.weak_secret_paths"):]
+    assert out.index("OPERATOR ruling") < out.index("work.weak_secret_paths") and "random" in hint
+    template = json.loads((ROOT / "skills/sigma-init/templates/config.json.tmpl").read_text())["work"]
+    assert template["weak_secret_paths"] == [] and "OPERATOR" in template["_weak_secret_paths"]
+    row = next(r for r in tw.work.ENFORCEMENT_GATES if r["function"] == "_secret_refusal")
+    assert "work.weak_secret_paths" in row["settings"]
+    for page in ("docs/threat-model.md", "site/settings.html", "skills/sigma-loop/references/landing.md", "docs/enforcement.md"):
+        assert "work.weak_secret_paths" in (ROOT / page).read_text(), page
+
+
+def test_the_doctor_shows_the_weak_path_setting_only_when_it_is_written():
+    doctor = _mod("../../sigma-doctor/scripts/doctor")
+    assert doctor.weak_secret_path_rows({}) == [] and doctor.weak_secret_path_rows(_weak_cfg([])) == []
+    good, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts"]))
+    assert good["ok"] and "pkg/scripts" in good["name"]
+    bad, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts", "*"]))
+    assert not bad["ok"] and "1" in bad["name"] and "weak_secret_paths" in bad["fix"]
+
+
 # --- 6. the gesture: work.py commit in a real repository -------------------------------------------
 
 def test_the_documented_commit_warns_on_stderr_and_refuses_the_random_value(tmp_path, capsys):

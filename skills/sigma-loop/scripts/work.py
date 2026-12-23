@@ -265,7 +265,7 @@ ENFORCEMENT_GATES = (
      "readme": "Done means merged"},
     {"control": "Secret-shaped paths and added content refused at work.py commit", "function": "_secret_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
-     "settings": ("work.allow_secret_paths", "work.allow_secret_content"),
+     "settings": ("work.allow_secret_paths", "work.allow_secret_content", "work.weak_secret_paths"),
      "mechanism": "refuses `work.py commit` when a staged path has a secret-shaped basename or an "
                   "added staged line matches scrub.py's credential shapes; the staged diff is read with "
                   "fixed flags and parsed by hunk structure, so diff config, file attributes and "
@@ -284,7 +284,9 @@ ENFORCEMENT_GATES = (
                   "matched value; `work.allow_secret_paths` lists exact repo-relative filename "
                   "exceptions; `work.allow_secret_content` is an operator ruling that clears only "
                   "`credential-assignment` by exact line hash (printed by `work.py line-hash`) or "
-                  "exact path, and an agent removes the literal or parks, never adds an entry; a "
+                  "exact path, and an agent removes the literal or parks, never adds an entry; "
+                  "`work.weak_secret_paths`, also an operator's, lists directories where a weak value "
+                  "warns as in tests; a "
                   "small explicit synthetic-fixture list exempts known test values"},
     {"control": "Plan must be on the goal branch before PR", "function": "_missing_branch_files",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",), "settings": (),
@@ -3739,6 +3741,32 @@ def _allowed_secret_content(config):
     return frozenset(paths), frozenset(hashes), ignored
 
 
+def _weak_secret_paths(config):
+    """`(prefixes, ignored)` from `work.weak_secret_paths`: repo-relative directories, given without a trailing
+    slash, where a WEAK value beside a secret-like name warns instead of refusing (#2495), as in a test. It
+    is for test tooling the built-in path rules read as product code, such as a package's own `scripts/`.
+
+    AN ENTRY IS AN OPERATOR RULING, never an agent's, as in `_allowed_secret_content`, and it is read as
+    defensively: it never raises and a malformed entry is never a bypass. An entry counts only when it is a
+    string naming a directory by whole path parts, compared exactly with git's raw path. An empty string, `.`,
+    `..`, an absolute or `~` path, an empty part, a glob character, a backslash or outer white space is
+    ignored and counted, and so is a present value that is not a list."""
+    block = config.get("work") if isinstance(config, dict) else None
+    value = block.get("weak_secret_paths") if isinstance(block, dict) else None
+    if value is None:
+        return (), 0
+    if not isinstance(value, list):
+        return (), 1
+    prefixes = []
+    for entry in value:
+        if not isinstance(entry, str) or entry != entry.strip() or re.search(r"[*?\[\]\\]|^~", entry):
+            continue
+        prefix = entry[:-1] if entry.endswith("/") else entry
+        if not any(part in ("", ".", "..") for part in prefix.split("/")):
+            prefixes.append(prefix)
+    return tuple(prefixes), len(value) - len(prefixes)
+
+
 def line_hash(file, line_number):
     """`_line_sha256` of one line of `file`, for an operator's `line_sha256` entry (`work.py line-hash
     <file> <line>`). The line is read from the file by number, so it never touches a command line or
@@ -4045,7 +4073,7 @@ class _RowReader:
         return _row_hits(line, text, self._line_hashes, self._rows)
 
 
-def _added_secret_scan(path, allowed=None, rev=None):
+def _added_secret_scan(path, allowed=None, rev=None, weak=()):
     """`(hits, warnings)`, each `{path: [(rule, line, column)]}`, for staged added lines, without retaining
     their text.
 
@@ -4056,7 +4084,7 @@ def _added_secret_scan(path, allowed=None, rev=None):
 
     `allowed` is `_allowed_secret_content`'s triple. What a finding means depends on the file (#2495):
     `scrub.commit_verdict` stops it, warns of it or drops it, on git's raw name, which is known only after
-    the patch is parsed. `credential-assignment` findings are dropped for a path an operator's entry names
+    the patch is parsed; `weak` is `_weak_secret_paths`'s prefixes. `credential-assignment` findings are dropped for a path an operator's entry names
     exactly."""
     paths, line_hashes, _ignored = allowed or (frozenset(), frozenset(), 0)
     outcomes = {"stop": {}, "warn": {}}
@@ -4064,15 +4092,15 @@ def _added_secret_scan(path, allowed=None, rev=None):
     rows = _staged_added_rows(path, keep, rev) if rev else _staged_added_rows(path, keep)
     for name, per_row in rows.items():
         for rule, line, column, kind in (hit for found in per_row for hit in found):
-            verdict = "" if name in paths and rule == _CONTENT_RULE else scrub_module.commit_verdict(kind, name)
+            verdict = "" if name in paths and rule == _CONTENT_RULE else scrub_module.commit_verdict(kind, name, weak)
             if verdict:
                 outcomes[verdict].setdefault(name, []).append((rule, line, column))
     return outcomes["stop"], outcomes["warn"]
 
 
-def _added_secret_hits(path, allowed=None, rev=None):
+def _added_secret_hits(path, allowed=None, rev=None, weak=()):
     """The hits of `_added_secret_scan`: what refuses a commit or a checkpoint push."""
-    return _added_secret_scan(path, allowed, rev)[0]
+    return _added_secret_scan(path, allowed, rev, weak)[0]
 
 
 def _warn_weak_content(warnings):
@@ -4127,7 +4155,8 @@ def _secret_refusal(path, staged, config, run):
         # commit whose every hit is allowlisted makes exactly the calls a clean one does. A reader bug
         # lands in the same fail-closed refusal as a scanner failure.
         content_allowed = _allowed_secret_content(config)
-        content_hits, content_warnings = _added_secret_scan(path, content_allowed)
+        weak, weak_ignored = _weak_secret_paths(config)
+        content_hits, content_warnings = _added_secret_scan(path, content_allowed, weak=weak)
     except Exception:                   # never render scanner failures: they can contain a secret
         return ("REFUSED — added staged content could not be scanned, so nothing was committed. "
                 "The index has not been reset; resolve the scanner failure and re-run `work.py commit`.")
@@ -4192,6 +4221,10 @@ def _secret_refusal(path, staged, config, run):
                     "\"credential-assignment\", a non-empty \"reason\" and exactly one of an exact "
                     "\"path\" or a 64-character lowercase hex \"line_sha256\".\n"
                     % (ignored, "y was" if ignored == 1 else "ies were")) if ignored and content_left else ""
+    if weak_ignored and content_left:
+        ignored_hint += ("  %d `work.weak_secret_paths` entr%s ignored: a valid one is a repo-relative directory "
+                         "such as \"pkg/scripts\", with no glob, `.`, `..` or leading slash.\n"
+                         % (weak_ignored, "y was" if weak_ignored == 1 else "ies were"))
     return ("REFUSED — `git add -A` staged %d path(s) or added-content match(es) requiring attention "
             "in this goal's worktree. %s\n%s\n"
             "%s%s  Added-content checks read only added staged-diff lines; "
@@ -4227,7 +4260,9 @@ def _content_hit_line(path, raw, hits):
                  "without showing the line (repeat for each listed line). WIDE: {\"rule\": "
                  "\"credential-assignment\", \"path\": %s, \"reason\": \"<why>\"} clears every current "
                  "AND future credential-assignment hit in that file, a real literal added later "
-                 "included, so it is for a file of fixtures only."
+                 "included, so it is for a file of fixtures only. For a DIRECTORY of test tooling, its exact "
+                 "repo-relative path in `work.weak_secret_paths`: a weak value there warns instead, and one "
+                 "that looks random still refuses."
                  % (recipe, json.dumps(raw) if shown == raw else '"<path>"'))
     if any(rule != _CONTENT_RULE for rule, _line, _column in hits):
         text += (" %s: remove the value or keep the file out of the repository, else park the goal "
@@ -5724,7 +5759,7 @@ def _checkpoint_push_stop(sdlc_dir, config, rec, goal, run, ref):
         allowed = _allowed_secret_paths(config)
         names = run(path, ["git", "diff", "--name-only", "--diff-filter=d", rev]) or ""
         shaped = [n for n in names.splitlines() if _is_offender(n, allowed)]
-        hits = _added_secret_hits(path, _allowed_secret_content(config), rev)
+        hits = _added_secret_hits(path, _allowed_secret_content(config), rev, _weak_secret_paths(config)[0])
     except Exception:                   # noqa: BLE001 - never render scanner failures: they can contain a secret
         return "REFUSED — the branch's added content could not be scanned, so nothing was pushed"
     if shaped or hits:

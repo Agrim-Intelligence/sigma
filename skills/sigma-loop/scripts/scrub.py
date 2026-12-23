@@ -228,11 +228,14 @@ def commit_code_path(path):
     return bool(dot and stem) and "." + suffix in COMMIT_CODE_SUFFIXES
 
 
-def commit_relaxed_path(path):
-    """True for a test, a script or a document, where a weak literal warns instead of stopping (#2495).
-    `None` or an empty path is a product file: fail closed."""
+def commit_relaxed_path(path, weak=()):
+    """True for a test, a script or a document, where a weak literal warns instead of stopping (#2495), and for
+    any file under one of the operator's `weak` directories (`work.weak_secret_paths`, already checked: whole
+    path parts, no trailing slash). `None` or an empty path is a product file: fail closed."""
     if not path:
         return False
+    if any(str(path).startswith(prefix + "/") for prefix in weak):
+        return True
     *dirs, name = str(path).split("/")
     if name.endswith(_DOC_SUFFIXES) or not _TEST_DIRS.isdisjoint(dirs) or dirs and dirs[0] in _RELAXED_ROOTS:
         return True
@@ -240,11 +243,12 @@ def commit_relaxed_path(path):
     return commit_code_path(name) and bool(_TEST_BASENAME.fullmatch(name) or not _SPEC_DIRS.isdisjoint(dirs))
 
 
-def commit_verdict(kind, path):
-    """"stop", "warn" or "" for one finding's kind in one file. `None` as the kind is any other rule."""
+def commit_verdict(kind, path, weak=()):
+    """"stop", "warn" or "" for one finding's kind in one file. `None` as the kind is any other rule. `weak` is
+    `commit_relaxed_path`'s: it can turn only `literal` and `word` into a warning."""
     if kind in (None, "random"):
         return "stop"
-    relaxed = commit_relaxed_path(path)
+    relaxed = commit_relaxed_path(path, weak)
     if kind != "literal":
         if commit_code_path(path):
             return ""
