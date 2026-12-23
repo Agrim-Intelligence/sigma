@@ -13,6 +13,7 @@ Rules (each is its own function, each independently removable):
   R3 an MCP server started from an unpinned package
   R4 a literal credential in a config `env` block (Sigma's own commit-gate secret rules, imported)
   R5 sandbox and approval switched off (Codex both off, Claude Code `bypassPermissions`)
+  R6 a wildcard `Bash` allow rule on an interpreter, a package runner, `git`, `git push`, `gh` or `gh api`
 
 A file that exists but cannot be read or parsed is a `not_scanned` row, never silence. A host with no
 config file has no row at all: there was nothing to scan, which is not the same as clean.
@@ -43,6 +44,9 @@ RULES = {
            "move the credential out of the config file and reference it from the environment"),
     "R5": ("high", "protections-off",
            "turn the sandbox and approval prompts back on for this host"),
+    "R6": ("medium", "broad-command",
+           "narrow the wildcard rules on interpreters, package runners, `git`, `git push`, `gh` or `gh api` "
+           "to the exact commands the project needs"),
 }
 
 _ALLOW_ALL = re.compile(r"^[A-Za-z_][\w.\-]*(\(\s*(\*+|:\*)?\s*\))?$")
@@ -51,6 +55,9 @@ _WORLD_WRITABLE = re.compile(r"(?:^|[\s\"'=])(?:/private)?(?:/var)?/tmp/")
 _PINNED_NPM = re.compile(r"^(@[^/@]+/)?[^@/]+@\d+\.\d+\.\d+([-+][\w.\-]*)?$")
 _PINNED_PY = re.compile(r"^[^=@]+==\d[\w.\-]*$")
 _RUNNERS = {"npx", "bunx", "uvx", "pipx"}
+# R6 (#2504): the text before the wildcard must be exactly one of these (or a python), so `git status:*` is silent.
+_BROAD = ("node", "bash", "sh", "npx", "uv", "uv run", "git", "git push", "gh", "gh api")
+_BROAD_ALLOW = re.compile(r"Bash\((?:python[0-9.]*\*?|%s)(?::\*| \*|\*)\)" % "|".join(_BROAD))
 
 
 def _scrub():
@@ -133,11 +140,15 @@ def _shape_ok(doc):
     return doc.get("env") is None or isinstance(doc.get("env"), dict)
 
 
-def _r1(doc, _toml, _scrub_module):
+def _allow(doc):
+    """The allow rules that are strings, stripped."""
     perms = doc.get("permissions")
     allow = perms.get("allow") if isinstance(perms, dict) else None
-    allow = allow if isinstance(allow, list) else []
-    return any(isinstance(a, str) and _ALLOW_ALL.match(a.strip()) for a in allow)
+    return [a.strip() for a in (allow if isinstance(allow, list) else []) if isinstance(a, str)]
+
+
+def _r1(doc, _toml, _scrub_module):
+    return any(_ALLOW_ALL.match(a) for a in _allow(doc))
 
 
 def _runs_bad(command):
@@ -196,7 +207,11 @@ def _r5(doc, toml, _scrub_module):
     return isinstance(perms, dict) and perms.get("defaultMode") == "bypassPermissions"
 
 
-_CHECKS = (("R1", _r1), ("R2", _r2), ("R3", _r3), ("R4", _r4), ("R5", _r5))
+def _r6(doc, _toml, _scrub_module):
+    return any(_BROAD_ALLOW.fullmatch(a) for a in _allow(doc))
+
+
+_CHECKS = (("R1", _r1), ("R2", _r2), ("R3", _r3), ("R4", _r4), ("R5", _r5), ("R6", _r6))
 
 
 def _targets(root, home, claude_dir, codex_dir):
