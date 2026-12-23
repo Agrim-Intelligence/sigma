@@ -5738,7 +5738,7 @@ def weak_secret_path_rows(cfg, root=None):
                      "with no glob, `.`, `..` or leading slash." % (ignored, "y" if ignored == 1 else "ies"))
     if absent:
         fixes.append("not a directory here, so nothing is covered: %s." % ", ".join(absent))
-    return [_chk("weak secret paths: a weak value only warns at commit under %s%s"
+    return [_chk("weak secret paths (the operator's list): a weak value only warns at commit under %s%s"
                  % (", ".join(prefixes) or "no directory", "; %d ignored" % ignored if ignored else ""), not fixes,
                  "`work.weak_secret_paths` in .sdlc/config.json: %s The list is an operator's: an agent never edits "
                  "it." % " ".join(fixes))]

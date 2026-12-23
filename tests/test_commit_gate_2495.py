@@ -432,7 +432,7 @@ def test_the_doctor_shows_the_weak_path_setting_only_when_it_is_written(tmp_path
     doctor = _mod("../../sigma-doctor/scripts/doctor")
     assert doctor.weak_secret_path_rows({}) == [] and doctor.weak_secret_path_rows(_weak_cfg([])) == []
     good, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts"]))
-    assert good["ok"] and "pkg/scripts" in good["name"]
+    assert good["ok"] and "pkg/scripts" in good["name"] and "operator's list" in good["name"]
     bad, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts", "*"]))
     assert not bad["ok"] and "1" in bad["name"] and "weak_secret_paths" in bad["fix"]
     (tmp_path / "pkg" / "scripts").mkdir(parents=True)

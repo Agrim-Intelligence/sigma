@@ -105,7 +105,6 @@ refusal arrives mid-goal, and this row arrives before the loop has run at all. *
 paths, and offer to add them to `.gitignore`** (that one is safe to run for them). Only if a listed
 file is a deliberate fixture does its exact path belong in `work.allow_secret_paths`. The row is
 matched on NAMES; no file is ever read, so it can neither see nor report a secret's value.
-The `weak secret paths` row shows the operator's list: never edit it.
 
 ## Install scoping — which version actually governs here
 
