@@ -1,7 +1,7 @@
 # System graph fragments
 
-A system graph fragment is one JSON file that says what a repository's services, endpoints, topics and
-owners are, and how they connect. Every edge carries evidence: where the claim came from, and how sure
+A system graph fragment is one JSON file that says what a repository's services, endpoints, topics,
+owners, decisions, goals and files are, and how they connect. Every edge carries evidence: where the claim came from, and how sure
 the extractor was. This page is the contract; `skills/sigma-kg/scripts/sysgraph.py` enforces it. It does
 not build, merge or query a graph (later goals do), and it makes no network or model call.
 
@@ -12,7 +12,7 @@ external validator reads it. The script reads every list below from that file, a
 ## Shape
 
 ```
-{ "sysgraph_version": "1.0", "repo": "<id>",
+{ "sysgraph_version": "1.1", "repo": "<id>",
   "nodes": [ { "id": "Service:billing", "type": "Service", "name": "billing" } ],
   "edges": [ { "type": "calls", "from": "Service:billing", "to": "Endpoint:users:POST /v1/auth/token",
                "evidence": [ { "source": "static", "file": "src/billing/client.py", "line": 42,
@@ -21,47 +21,131 @@ external validator reads it. The script reads every list below from that file, a
 ```
 
 Required top-level keys: `sysgraph_version`, `repo` (a non-empty string), `nodes` and `edges` (lists).
-Other top-level keys are ignored. Nodes carry no evidence; each needs `id`, `type` and `name`.
+Other top-level keys are ignored. Nodes carry no evidence; each needs `id`, `type` and `name`, plus the
+attributes its type requires (below).
 
 ## Node types
 
-`Service`, `Repo`, `Team`, `Endpoint`, `Topic`, `Schema`, `Datastore`, `Function`, `Feature`, `BusinessRule`, `ADR`.
+`Service`, `Repo`, `Team`, `Endpoint`, `Topic`, `Schema`, `Datastore`, `Function`, `Feature`, `BusinessRule`, `ADR`,
+`PDR`, `GoalDecision`, `Goal`, `File`.
 
 A node id is `Type:` followed by 1 to 500 characters with no control characters; `Type` is one of the
-node types and must equal the node's `type`. Ids are unique within a fragment. There is no endpoint type
-matrix: `calls Datastore -> Team` is not refused.
+node types and must equal the node's `type`. Ids are unique within a fragment.
+
+Id conventions for the 1.1 types (conventions for producers; validation checks only the rule above):
+
+- `ADR:<repo>/<YYYY-MM-DD-slug>`
+- `PDR:<repo>/<YYYY-MM-DD-slug>`
+- `GoalDecision:<repo>/<store id>`
+- `Goal:<repo>#<issue or local goal id>`
+- `File:<repo>/<path>`
+
+## Node attributes
+
+Attributes are keys on the node itself. A required attribute must be present; a present one, `null`
+included, must follow its rule. A text is a string of 1 to 2,000 characters. A date is `YYYY-MM-DD` by
+shape only, with no calendar check. Other keys are ignored, `File` has no attributes, and a file's path is
+its `name`.
+
+| node type | attribute | rule | required |
+| --- | --- | --- | --- |
+| `ADR` | `status` | one of `proposed`, `accepted`, `superseded`, `deprecated` | no |
+| `ADR` | `date` | date | no |
+| `ADR` | `statement` | text | no |
+| `ADR` | `must_not` | text | no |
+| `ADR` | `revisit_when` | text | no |
+| `ADR` | `rejected_options` | list of 0 to 20 texts | no |
+| `PDR` | `status` | one of `proposed`, `accepted`, `superseded`, `deprecated` | yes |
+| `PDR` | `date` | date | no |
+| `PDR` | `statement` | text | yes |
+| `PDR` | `must_not` | text | yes |
+| `PDR` | `revisit_when` | text | no |
+| `PDR` | `rejected_options` | list of 0 to 20 texts | no |
+| `GoalDecision` | `how` | one of `autonomous`, `human`, `imported` | yes |
+| `GoalDecision` | `status` | one of `proposed`, `accepted`, `superseded`, `deprecated` | no |
+| `GoalDecision` | `date` | date | no |
+| `GoalDecision` | `choice` | text | no |
+| `GoalDecision` | `reason` | text | no |
+| `Goal` | `state` | one of `open`, `closed` | no |
 
 ## Edge types
 
-`exposes`, `calls`, `publishes`, `consumes`, `implemented_by`, `reads`, `writes`, `realised_by`, `enforced_in`, `governs`, `owned_by`.
+`exposes`, `calls`, `publishes`, `consumes`, `implemented_by`, `reads`, `writes`, `realised_by`, `enforced_in`, `governs`, `owned_by`,
+`supersedes`, `decided_in`, `planned`, `changed`, `reused`, `part_of`, `blocked_by`, `imports`, `contains`, `tested_by`.
+
+### Endpoint sets
+
+Each of the ten edge types new to this schema version may join only the node types below; the finding
+names the edge and both types. The types are read from the id prefixes, so an end outside the fragment is checked too. The 1.0
+edge types are not checked: `calls Datastore -> Team` is not refused.
+
+| edge type | from | to |
+| --- | --- | --- |
+| `supersedes` | `ADR`, `PDR`, `GoalDecision` | `ADR`, `PDR`, `GoalDecision`, the same type as `from` |
+| `decided_in` | `GoalDecision` | `Goal` |
+| `planned` | `Goal` | `File` |
+| `changed` | `Goal` | `File` |
+| `reused` | `Goal` | `Function`, `File` |
+| `part_of` | `Goal` | `Goal`, `Feature` |
+| `blocked_by` | `Goal` | `Goal`, `Feature` |
+| `imports` | `File`, `Function` | `File`, `Function` |
+| `contains` | `File`, `Function` | `Function` |
+| `tested_by` | `File`, `Function` | `File`, `Function` |
+
+### Superseded decisions
+
+For `ADR`, `PDR` and `GoalDecision` nodes, status and edges must agree. A node whose `status` is
+`superseded` needs a `supersedes` edge pointing to it, and a node that such an edge points to needs `status`
+`superseded` (no status fails). Only nodes in the fragment are judged: a target outside it is unchecked.
+An edge with wrong endpoint types still counts as pointing at its target, but demands nothing of it. Cycles
+and self-loops are not checked.
 
 ## Evidence
 
 Each edge needs an `evidence` list of 1 to 8 entries. A missing, null, empty or non-list value is a finding
 naming the edge. Fields:
 
-- `source`: one of `contract`, `static`, `trace`, `human`, `model`.
+- `source`: one of `contract`, `static`, `trace`, `human`, `doc`, `model`.
 - `file`: repository-relative path (no leading `/`, no drive letter, no `..` segment, at most 1,024 characters).
 - `line`: integer of at least 1.
 - `commit`: 40 lowercase hex characters.
+- `blob`: the git blob id of the cited `file`, 40 or 64 lowercase hex characters. It requires `file`, and a
+  malformed one is a finding even beside a good `commit`.
 - `url`: `http` or `https`, at most 2,048 characters, no userinfo and no query string or fragment.
 - `version`: the version of the document the `url` describes.
 - `extracted_at`: UTC, `YYYY-MM-DDTHH:MM:SSZ`.
 - `confidence`: one of `exact`, `resolved`, `inferred`.
 
-Every entry requires `source`, `extracted_at`, `confidence` and an anchor: a `commit`, or both `url` and
-`version`. A `url` alone or a `version` alone is a finding. `contract` and `static` entries also require
-`file` and `line`. A `model` entry must have `confidence` `inferred` and is never premise-eligible:
-`premise_eligible(edge)` in `sysgraph.py` is true only when at least one entry comes from another source.
-Consumers must call it; nothing here can force them.
+Every entry requires `source`, `extracted_at`, `confidence` and an anchor: a `commit`, a `blob`, or both
+`url` and `version`. A `url` alone or a `version` alone is a finding. `contract`, `static` and `doc` entries
+also require `file` and `line`. A `doc` entry cites a written record in the repository, so its anchor is a
+`commit` or a `blob`; `url` with `version` does not anchor it.
+
+## Trust rule
+
+`premise_eligible(edge)` in `sysgraph.py` says whether an edge may be used as a premise. A `model` entry must
+have `confidence` `inferred` and never counts. A `doc` entry counts only on an intent edge: the intent edges
+are `governs`, `supersedes`, `decided_in` and `planned`. On any other edge type `doc` says what was meant,
+not what the code does. An entry from `contract`, `static`, `trace` or `human` counts on every edge type.
+Consumers must call the function; nothing here can force them.
 
 ## Versions
 
 `sysgraph_version` is the string `MAJOR.MINOR`. A reader refuses a major it has no rules for, naming the
 version it saw and the majors it supports, and stops after that one finding. A malformed version (`1`,
 `01.0`, empty, a number, a missing key) is refused the same way. A higher minor of a known major is accepted
-with a warning on stderr and unknown fields are ignored; a minor may add only optional fields. Node or edge
-types added after 1.0 are refused by a 1.0 reader even under a newer minor: the warning is advisory.
+with a warning on stderr and unknown fields are ignored. A minor may add node types, edge types, evidence
+sources, anchors and rules on the names it introduces; it is not limited to optional fields. A reader refuses
+types and sources added after its own minor, even under a newer declared one: the warning is advisory. So a
+1.0 reader refuses the 1.1 node and edge types, the `doc` source and an entry anchored by `blob` alone.
+
+The 1.1 checks apply whatever minor a fragment declares. A fragment that passed a 1.0 reader is newly refused
+by 1.1 in these cases only:
+
+- an `ADR` node has a `status`, `date`, `statement`, `must_not`, `revisit_when` or `rejected_options` key that
+  breaks its rule (for example `status` `Accepted`);
+- an `ADR` node has `status` `superseded` and no `supersedes` edge, which 1.0 does not have, points to it;
+- an evidence entry has an extra `blob` key that is malformed or has no `file` beside it.
 
 ## Validate
 
@@ -89,7 +173,7 @@ plugin in a real host is unmeasured.
 
 ## Measurements
 
-Measured on a Mac16,8 with 24 GiB of memory (25,769,803,776 bytes), 2026-10-17, the macOS system python3 (a 3.9-series interpreter),
+The table is for the 1.0 script and 1.0 fragments. Measured on a Mac16,8 with 24 GiB of memory (25,769,803,776 bytes), 2026-10-17, the macOS system python3 (a 3.9-series interpreter),
 `/usr/bin/time -l python3 skills/sigma-kg/scripts/sysgraph.py validate <file>`, three runs per size, on
 generated valid fragments (a quarter as many nodes as edges, one or two evidence entries per edge):
 
@@ -105,3 +189,8 @@ baseline is amortised, well under the factor of 32 behind the size limit; on thi
 peak near 4.5 to 6 GB (an extrapolation, not a measurement). Nothing else was measured: other machines,
 other Python versions, hostile or deeply nested input beyond the refusal test, and an agent invoking the
 gesture from an installed plugin in a real host.
+
+2026-12-22, with the 1.1 checks, on a 4-core Linux container with 15 GiB of memory and Python 3.13.18, three
+runs each: 100,000 edges took 1.4 to 2.0 s and 228 MB (1.0 script on the same files: 1.4 to 1.6 s, 228 MB),
+10,000 edges 0.20 to 0.26 s and 36 MB, and a decision-heavy fragment (100,000 `supersedes` edges over 200,000
+`ADR` nodes, 53.5 MB) 3.4 to 3.7 s and 326 MB. 1,000,000 edges was not re-measured.
