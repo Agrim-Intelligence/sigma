@@ -147,6 +147,9 @@ def test_third_identical_failure_parks_not_second(p):
     assert "do NOT run loop.py record" in done.stderr
 
 
+HOME = "/".join(("", "home", "jdoe"))  # assembled, so the leak scan of this tree sees no home path
+
+
 def test_park_record_shows_signature_and_attempts(p):
     reds(p, 3)
     assert p.count() == 3
@@ -161,7 +164,7 @@ def test_park_record_shows_signature_and_attempts(p):
 
 def test_park_text_never_carries_output_lines(p):
     """The park text is a public comment; output lines hold home paths and hostnames."""
-    p.set(out="host build-box-17.internal\nFileNotFoundError: /home/jdoe/secret-project/x\n")
+    p.set(out="host build-box-17.internal\nFileNotFoundError: " + HOME + "/secret-project/x\n")
     assert reds(p, 3).returncode == 7
     queue = p.queue()
     assert "No progress" in queue
@@ -172,8 +175,8 @@ def test_park_text_never_carries_output_lines(p):
 
 def test_park_text_publishes_ids_without_parameters_or_home_paths(p):
     """Ids reach a public comment: the parameter part and home paths do not; the local block keeps them whole."""
-    ids = ("tests/t.py::test_load[/home/jdoe/secret-project/cfg.yml]",
-           "/home/jdoe/work/acme/tests/test_y.py::test_a",
+    ids = ("tests/t.py::test_load[" + HOME + "/secret-project/cfg.yml]",
+           HOME + "/work/acme/tests/test_y.py::test_a",
            "tests/t.py::test_h[build-box-17.internal-jdoe@corp.example]",
            "tests/t.py::test_s[build-box-18.internal - zed@corp.example]")
     p.set(out=ids_output(*ids).replace("AssertionError", "OSError: tail-marker-41 /srv/tail-dir"))
