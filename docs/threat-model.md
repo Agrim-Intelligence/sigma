@@ -293,3 +293,47 @@ unreadable PR, a stale head, a branch behind where a strict check rule needs it.
   comment after the merge. The comment can fail without undoing the merge; the line then says so.
 
 Tests: `tests/test_work_merge_bypass.py` (fakes only).
+
+## Pull requests that change agent or CI configuration
+
+`.github/workflows/sensitive-paths.yml` runs `tools/sensitive_paths.py` for every pull request. When the pull
+request's file list has a listed path, it posts one comment naming the files, and edits that comment on later runs.
+**It blocks nothing:** the job stays green on a hit, and a person still has to read the comment.
+
+**Flagged**, ignoring letter case:
+- a file named `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `.mcp.json`, in any directory;
+- anything under, or named, `.claude`, `.cursor`, `.cursor-plugin`, `.codex`, `.gemini`, `.vscode` or `hooks`;
+- `.github/workflows/` at the repository root.
+
+Added, changed, renamed (old and new name) and removed files all count. Removing a hook or a workflow matters as
+much as adding one.
+
+**How it is kept safe.** It uses `pull_request_target`, so it holds a token that can write comments. It checks out
+only the default branch and reads file names over the API; nothing from the pull request's head is checked out or
+run. File names are escaped before they reach the comment or the log. If the list cannot be read in full (an API
+error, or more than the 3000 files the API returns) the job fails instead of reporting no hit.
+
+**What it does not stop:**
+- a direct push, which has no pull request;
+- a merge by someone, or something, that ignores the comment;
+- instructions or code outside these paths: files that `CLAUDE.md` imports with `@` (such as
+  `docs/output-contract.md`), `skills/`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, symlink targets,
+  scripts that hooks or workflows call, and `.github/actions/`;
+- look-alike names that only some filesystems treat as a listed name;
+- suppression by the pull request itself: a branch in the same repository can add a workflow with
+  `pull-requests: write` that edits or deletes the comment;
+- imitation: another comment or check can be made to look like this one;
+- a file added and then removed within one pull request: the list is the net diff, so it is not shown although
+  the history may keep it.
+
+**The comment has a size limit.** A name too long for its line is cut in the middle (`[...]`), keeping both ends,
+so a listed directory deep inside a very long path may not appear in the line. When the lines do not all fit, the
+shortest path for each listed name and for each listed directory is shown first and the comment counts the rest as not
+shown. Long names cannot push out every hit of another listed entry, but they can push out other hits under the
+same entry. Read the pull request's file list when the comment says names are not shown.
+
+Runs can overlap. An older run that finishes last overwrites a newer comment with its older list, until another
+pull request event or a re-run repairs it. Two runs can also rarely post two comments; later runs edit the oldest.
+This workflow has
+not been run on GitHub yet: what is tested is the script against a fake `gh`, and the workflow file's text
+(`tests/test_sensitive_paths.py`).
