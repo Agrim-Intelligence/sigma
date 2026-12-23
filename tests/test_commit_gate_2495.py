@@ -330,7 +330,7 @@ def test_values_that_never_close_do_not_pile_up():
 
 def test_a_string_longer_than_the_carry_limit_does_not_break_the_scan(stops):
     for path, quote in ((CODE, '"""'), ("a.ts", "`")):
-        rows = [f"token = {quote}", *["plain text"] * 25, quote, "token = other_name"]
+        rows = [f"token = {quote}", *["text"] * 25, quote, "token = other_name"]
         assert stops(path, *rows) == [], quote
         assert stops(path, *rows[:26], "token = other_name", f'token = "{_secret()}"') == [28], quote
 
