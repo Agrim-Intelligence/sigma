@@ -310,6 +310,8 @@
     "_scope_options": "full (code + external research + internal analysis) | research (skip code; internal analysis + external research only)",
     "builder": "graphify",
     "auto_refresh": false,
+    "loaders": [],
+    "_loaders": "For `graph.py build` only (docs/knowledge-graph.md): names of your functions that load a sibling module by name, for example [\"_load\", \"_sibling\"]. A call `_load(\"reuse\")` then becomes an import of reuse.py. Empty by default; needs no `enabled`.",
     "web_retention_enabled": false,
     "web_retention_days": 90,
     "web_retention_disk_share": 0.0001,

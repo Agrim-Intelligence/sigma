@@ -225,13 +225,19 @@ def dossier_text(sdlc_dir, goal):
 
 
 def _section_lines(text, heading):
-    """The lines of the first section whose heading line is exactly `## <heading>`, up to the next `## `
+    """`_numbered_section` without the line numbers, or None."""
+    numbered = _numbered_section(text, heading)
+    return None if numbered is None else [line for _number, line in numbered]
+
+
+def _numbered_section(text, heading):
+    """(1-based number, line) for the lines of the first section whose heading line is exactly `## <heading>`, up to the next `## `
     line, or None when there is none; with `heading` None, the lines above the first `## ` line (the
     dossier's header). Fenced lines never count, the heading included: a fence opens on
     ``` or ~~~ and closes only on the same character, `acceptance._section`'s rule (that function itself
     returns checklist items only and raises on any other line, so it cannot read this section)."""
     fenced, lines = None, ([] if heading is None else None)
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines(), 1):
         fence = _FENCE.match(line)
         if fence:
             char = fence.group(1)[0]
@@ -246,8 +252,16 @@ def _section_lines(text, heading):
                 lines = []
             continue
         if lines is not None:
-            lines.append(line)
+            lines.append((number, line))
     return lines
+
+
+def reuse_rows_with_lines(text):
+    """[(row, line)] for the `## Reuse` table: `parse_reuse`'s rows with each one's 1-based line."""
+    table = [(number, line.strip()) for number, line in _numbered_section(text, "Reuse") or ()
+             if line.strip().startswith("|")]
+    _header, separator, rows = _table([line for _number, line in table], _FIELDS)
+    return [(row, number) for row, (number, _line) in zip(rows, table[1 + separator:])]
 
 
 def parse_reuse(text):

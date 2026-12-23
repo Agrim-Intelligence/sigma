@@ -1,0 +1,1061 @@
+"""`graph.py build` and `graph.py status`: a local graph from git content, with no model (#2488).
+
+Every test builds a throwaway git repository. Most run the real CLI as a child; the ones that inject a
+memory reading or a seam call `build` in this process. On a host with no `fcntl` each test asserts the
+refusal instead.
+"""
+import contextlib
+import functools
+import importlib.util
+import json
+import os
+import pathlib
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import types
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "skills" / "sigma-kg" / "scripts" / "graph.py"
+SUPPORTED = importlib.util.find_spec("fcntl") is not None
+EPOCH = "2026-01-02T03:04:05Z"
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("sigma_graph_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+G = _module() if SCRIPT.is_file() else None          # absent: every test fails, none errors at collection
+S = G._load("graph_store", G.SCRIPTS) if G else None
+
+
+def posix_only(test):
+    """Off POSIX the command refuses; the test asserts that instead of running."""
+    @functools.wraps(test)
+    def wrapper(*args, **kwargs):
+        if SUPPORTED:
+            return test(*args, **kwargs)
+        done = subprocess.run([sys.executable, str(SCRIPT), "build", str(ROOT)], capture_output=True, text=True)
+        assert done.returncode == 2 and "fcntl" in done.stderr
+    return wrapper
+
+
+def git(root, *args, **env):
+    return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          check=True, capture_output=True, text=True,
+                          env={**os.environ, "GIT_COMMITTER_DATE": EPOCH, "GIT_AUTHOR_DATE": EPOCH, **env}).stdout
+
+
+def write(root, files):
+    for rel, text in files.items():
+        path = pathlib.Path(root) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+
+def commit(root, message="c"):
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", message, "--allow-empty")
+
+
+def repo(base, files, name="proj", ignore=".sdlc/state/\n", init=()):
+    root = pathlib.Path(base) / name
+    root.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", *init, str(root)], check=True, capture_output=True)
+    write(root, {**files, **({".gitignore": ignore} if ignore is not None else {})})
+    commit(root)
+    return root
+
+
+class Run:
+    def __init__(self, code, out, err=""):
+        self.code, self.out, self.err = code, out, err
+
+    def line(self, key):
+        found = [ln[len(key) + 2:] for ln in self.out.splitlines() if ln.startswith(key + ": ")]
+        assert len(found) == 1, (key, self.out, self.err)
+        return found[0]
+
+    def parsed(self):
+        parsed, cached = self.line("parsed").split("  cached: ")
+        return int(parsed), int(cached)
+
+    def counts(self, key):
+        text = self.line(key)
+        return {} if text == "none" else {k: int(v) for k, v in (part.split("=") for part in text.split())}
+
+
+def cli(root, *args, env=None):
+    done = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=str(root), capture_output=True, text=True,
+                          env={**os.environ, **(env or {})}, timeout=120)
+    return Run(done.returncode, done.stdout, done.stderr)
+
+
+def inproc(capsys, root, **kwargs):
+    capsys.readouterr()
+    code = G.build(str(root), **kwargs)
+    return Run(code, capsys.readouterr().out)
+
+
+def fragment(root, tmp_path, name="f.json"):
+    out = tmp_path / name
+    run = cli(root, "build", "--out", str(out))
+    assert run.code == 0, run.out + run.err
+    return run, json.loads(out.read_bytes())
+
+
+def edges(frag, etype):
+    return {(e["from"].split(":", 1)[1], e["to"].split(":", 1)[1]) for e in frag["edges"] if e["type"] == etype}
+
+
+def store_dir(root):
+    return pathlib.Path(root) / ".sdlc" / "state" / "graph"
+
+
+def db(root):
+    return store_dir(root) / "facts.sqlite"
+
+
+def rows(root):
+    with contextlib.closing(sqlite3.connect(db(root))) as con:
+        return sorted(con.execute("SELECT hash, kind, payload_sha256 FROM facts").fetchall())
+
+
+def sql(root, statement, *args):
+    with contextlib.closing(sqlite3.connect(db(root))) as con:
+        with con:
+            return con.execute(statement, args).fetchall()
+
+
+SIMPLE = {"a.py": "def one():\n    return 1\n", "b.py": "import a\n"}
+
+
+# ------------------------------------------------------------------------------------------ AC-1
+
+@posix_only
+def test_build_makes_no_network_call(tmp_path):
+    root = repo(tmp_path, SIMPLE)
+    guard = tmp_path / "guard"
+    write(guard, {"sitecustomize.py": (
+        "import os, socket\n"
+        "def _deny(*a, **k):\n"
+        "    open(os.environ['GUARD_MARK'], 'a').write('attempt\\n')\n"
+        "    raise OSError('network blocked')\n"
+        "socket.socket = socket.create_connection = socket.getaddrinfo = _deny\n"
+        "open(os.environ['GUARD_LOADED'], 'w').write('yes')\n")})
+    env = {"PYTHONPATH": str(guard), "GUARD_MARK": str(tmp_path / "mark"), "GUARD_LOADED": str(tmp_path / "loaded"),
+           "GIT_ALLOW_PROTOCOL": "none-such"}
+    run = cli(root, "build", env=env)
+    assert (tmp_path / "loaded").exists(), "the socket guard did not load"
+    assert not (tmp_path / "mark").exists(), (tmp_path / "mark").read_text()
+    assert run.code == 0, run.out + run.err
+
+
+@posix_only
+def test_planted_fsmonitor_is_not_run(tmp_path):
+    root = repo(tmp_path, SIMPLE)
+    mark = tmp_path / "ran"
+    write(tmp_path, {"hook.sh": "#!/bin/sh\ntouch '%s'\n" % mark})
+    (tmp_path / "hook.sh").chmod(0o755)
+    git(root, "config", "core.fsmonitor", str(tmp_path / "hook.sh"))
+    git(root, "--no-optional-locks", "ls-files", "-o", "--exclude-standard")
+    assert mark.exists(), "the fixture's fsmonitor program never runs, so this test proves nothing"
+    mark.unlink()
+    assert cli(root, "build").code == 0
+    assert cli(root, "status").code == 0
+    assert not mark.exists()
+
+
+@posix_only
+def test_git_helper_pins_environment_and_argv(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    other = repo(tmp_path, {"z.py": ""}, name="other")
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.setenv(name, str(other / ".git"))
+    monkeypatch.delenv("GIT_NO_LAZY_FETCH", raising=False)
+    calls = []
+
+    def runner(argv, **kwargs):
+        calls.append((argv, kwargs["env"]))
+        return subprocess.run(argv, **kwargs)
+
+    run = inproc(capsys, root, runner=runner)
+    assert run.code == 0, run.out
+    location = G._load("bounded_run").LOCATION_VARS
+    for argv, env in calls:
+        assert argv[:4] == ["git", "--no-optional-locks", "-c", "core.fsmonitor=false"], argv
+        assert argv[4] == "-C"
+        assert env["GIT_NO_LAZY_FETCH"] == "1", argv
+        assert not location & set(env), argv
+    assert {argv[6] for argv, _env in calls} == {"rev-parse", "ls-files", "cat-file", "check-ignore"}
+    assert [argv[7:] for argv, _env in calls if argv[6] == "cat-file"] == [["commit", "HEAD"]]
+    assert os.environ["GIT_DIR"], "the process environment must be restored after project_root"
+
+    # Smoke only: `build` reads no file blob, so a partial clone with one missing cannot make it fetch.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.delenv(name)
+    oid = git(root, "rev-parse", "HEAD:a.py").strip()
+    for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                       ("remote.origin.promisor", "true"), ("remote.origin.url", str(tmp_path / "nowhere"))):
+        git(root, "config", key, value)
+    (root / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+    assert cli(root, "build").code == 0
+
+
+@posix_only
+def test_git_location_variables_are_ignored(tmp_path):
+    root = repo(tmp_path, SIMPLE)
+    other = repo(tmp_path, {"z.py": "def z():\n    pass\n"}, name="other")
+    out = tmp_path / "f.json"
+    run = cli(root, "build", "--out", str(out), env={
+        "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other), "GIT_INDEX_FILE": str(other / ".git" / "index")})
+    assert run.code == 0, run.out + run.err
+    frag = json.loads(out.read_bytes())
+    assert frag["repo"] == "proj"
+    assert "File:proj/a.py" in [n["id"] for n in frag["nodes"]]
+    assert run.line("store") == str(db(root))
+    assert not (other / ".sdlc").exists()
+
+
+# ------------------------------------------------------------------------------------------ AC-2
+
+@posix_only
+def test_hostile_files_are_counted_not_fatal(tmp_path):
+    long = "n" * 200
+    files = {
+        "good.py": "def ok():\n    pass\n",
+        "broken.py": "def (:\n",
+        "nul.py": b"x = 1\0\n",
+        "deep.py": "x = " + "-" * 200000 + "1\n",
+        "long.py": "class %s:\n    class %s:\n        class %s:\n            pass\n" % (long, long, long),
+        "a\tb.py": "", "xx::y.py": "", "\\lead.py": "", "C:drive.py": "",
+        "%s/%s/%s.py" % (long, long, "n" * 150): "",
+        "gone.py": "", "pipe.py": "", "dir/inner.py": "",
+    }
+    root = repo(tmp_path, files)
+    outside = tmp_path / "outside"
+    write(outside, {"inner.py": "def secret():\n    pass\n"})
+    (root / "link.py").symlink_to(outside / "inner.py")
+    with open(os.path.join(os.fsencode(str(root)), b"\xff.py"), "wb"):
+        pass
+    git(root, "add", "link.py", ".")
+    git(root, "update-index", "--add", "--cacheinfo", "160000,%s,sub" % git(root, "rev-parse", "HEAD").strip())
+    git(root, "commit", "-qm", "hostile")
+    (root / "gone.py").unlink()
+    (root / "pipe.py").unlink()
+    (root / "pipe.py").mkdir()                 # not a regular file any more
+    (root / "dir" / "inner.py").unlink()
+    (root / "dir").rmdir()
+    (root / "dir").symlink_to(outside)
+
+    run, frag = fragment(root, tmp_path)
+    assert run.counts("skipped") == {"symlink": 1, "submodule": 1, "bad_path": 6, "missing": 1, "not_regular": 1,
+                                     "outside_root": 1, "long_qualname": 1}
+    assert run.line("does not parse") == "broken.py, deep.py, nul.py"
+    names = [n["name"] for n in frag["nodes"]]
+    assert "ok" in names and "secret" not in names
+    assert {"broken.py", "deep.py", "nul.py"} <= set(names)
+
+    facts = G._facts_of("py", ('def f(a, *b, c=1, **d):\n    """%s\n    more"""\n    print(1)\n    g()\n    h("x")\n'
+                               % ("w" * 300)).encode())
+    assert facts["defs"][0]["args"] == ["a", "b", "c", "d"] and facts["defs"][0]["doc"] == "w" * 200
+    assert facts["calls"] == [{"name": "h", "arg": "x", "line": 6}]
+
+    # Each clause on its own, including the two git's index will not accept.
+    for raw in (b"\xff", b"a\nb", b"a\x7f", b"/abs", b"\\lead", b"C:x", b"ab::c", b"a/../b", b"a\\..\\b",
+                b"n" * 500):
+        assert G.bad_path(raw, "proj") is None, raw
+    assert G.bad_path(b"n" * 495, "proj") is not None
+    assert G.bad_path(b"a..b/c", "proj") == "a..b/c"
+
+
+@posix_only
+def test_invalid_fragment_is_refused(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    real = G.Graph.fragment
+
+    def broken(self):
+        frag = real(self)
+        frag["edges"].append({"type": "imports", "from": "File:proj/a.py", "to": "File:proj/b.py", "evidence": []})
+        return frag
+
+    monkeypatch.setattr(G.Graph, "fragment", broken)
+    out = tmp_path / "f.json"
+    run = inproc(capsys, root, out=str(out))
+    assert run.code == 1 and "no evidence" in run.out, run.out
+    assert not out.exists()
+
+
+@posix_only
+def test_two_builds_are_byte_identical(tmp_path):
+    files = {"m%02d.py" % i: "import m%02d\ndef f%d():\n    pass\n" % ((i + 1) % 20, i) for i in range(20)}
+    files[".sdlc/plans/7.md"] = "## Files\n- `m01.py`, `m02.py`\n"
+    files["m00.py"] += "def zz():\n    pass\ndef aa():\n    pass\n"
+    root = repo(tmp_path, files)
+    outs = []
+    for n, seed in enumerate(("1", "2", "3")):
+        out = tmp_path / ("%d.json" % n)
+        run = cli(root, "build", "--out", str(out), env={"PYTHONHASHSEED": seed})
+        assert run.code == 0, run.out + run.err
+        outs.append(out.read_bytes())
+        if n == 1:
+            for path in store_dir(root).iterdir():
+                path.unlink()
+    assert outs[0] == outs[1] == outs[2]
+    frag = json.loads(outs[0])
+    assert {e["extracted_at"] for edge in frag["edges"] for e in edge["evidence"]} == {EPOCH}
+    assert [n["id"] for n in frag["nodes"]] == sorted(n["id"] for n in frag["nodes"])
+    keys = [(e["type"], e["from"], e["to"]) for e in frag["edges"]]
+    assert keys == sorted(keys)
+    blob = git(root, "rev-parse", "HEAD:m00.py").strip()
+    assert blob in {e["blob"] for edge in frag["edges"] for e in edge["evidence"]}
+
+    sha256 = repo(tmp_path, SIMPLE, name="s256", init=("--object-format=sha256",))
+    _run, frag = fragment(sha256, tmp_path, "s.json")
+    assert git(sha256, "rev-parse", "HEAD:b.py").strip() in {e["blob"] for x in frag["edges"] for e in x["evidence"]}
+
+
+@posix_only
+def test_only_the_changed_file_is_parsed(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, {**SIMPLE, "bad.py": "def (:\n", ".sdlc/plans/7.md": "## Files\n- `a.py`\n"})
+    assert inproc(capsys, root).parsed() == (4, 0)
+    second = inproc(capsys, root)
+    assert second.parsed() == (0, 4) and second.line("does not parse") == "bad.py"
+    write(root, {"a.py": "def two():\n    pass\n"})
+    assert inproc(capsys, root).parsed() == (1, 3)
+    git(root, "mv", "b.py", "c.py")
+    commit(root)
+    out = tmp_path / "f.json"
+    assert inproc(capsys, root, out=str(out)).parsed() == (0, 4)
+    frag = json.loads(out.read_bytes())
+    assert ("proj/c.py", "proj/a.py") in edges(frag, "imports")
+    assert not any("b.py" in n["id"] for n in frag["nodes"])
+    # A changed parser, or another Python, must not be served old facts.
+    real = G._fingerprint()
+    monkeypatch.setattr(G, "_fingerprint", lambda: "another parser")
+    assert inproc(capsys, root).parsed() == (4, 0)
+    monkeypatch.setattr(G, "_fingerprint", lambda: real)
+    assert inproc(capsys, root).parsed() == (0, 4)
+    monkeypatch.setattr(sys, "version_info", (3, 99, 0, "final", 0))
+    assert inproc(capsys, root).parsed() == (4, 0)
+    monkeypatch.undo()
+    # Running out of memory on a file says something about the machine, so it is never cached.
+    write(root, {"a.py": "def three():\n    pass\n"})
+
+    def exhausted(data):
+        raise MemoryError
+
+    monkeypatch.setattr(G, "_python_facts", exhausted)
+    run = inproc(capsys, root)
+    assert run.code == 0 and run.line("does not parse") == "a.py, bad.py", run.out
+    monkeypatch.undo()
+    assert inproc(capsys, root).parsed() == (1, 3)
+
+
+# ------------------------------------------------------------------------------------------ AC-3
+
+@posix_only
+def test_four_concurrent_builds_finish(tmp_path):
+    """A smoke test of the whole, not the control for the locks: with a lock or the busy timeout removed it
+    goes red in some runs and not in others. `test_uninitialised_store_is_created_not_rebuilt`, `test_rebuild_waits_for_other_users` and
+    `test_writer_waits_for_a_held_lock` hold each lock at its seam."""
+    root = repo(tmp_path, {"m%03d.py" % i: "def f%d():\n    return %d\n" % (i, i) for i in range(300)})
+    builds = [subprocess.Popen([sys.executable, str(SCRIPT), "build"], cwd=str(root), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True) for _ in range(4)]
+    for child in builds:
+        out, err = child.communicate(timeout=120)
+        run = Run(child.returncode, out, err)
+        assert run.code == 0, out + err
+        assert run.line("store") == str(db(root)), "fell back to memory or rebuilt"
+    assert sql(root, "PRAGMA integrity_check") == [("ok",)]
+    assert len(rows(root)) == 300
+
+
+@posix_only
+def test_writer_waits_for_a_held_lock(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    assert inproc(capsys, root).code == 0
+    holder = sqlite3.connect(db(root), check_same_thread=False, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(1.0, lambda: holder.execute("COMMIT"))
+    release.start()
+    started = time.monotonic()
+    run = inproc(capsys, root)
+    release.join()
+    assert time.monotonic() - started >= 0.9
+    assert run.line("store") == str(db(root))
+    # The control: without the wait the same lock sends the build to memory.
+    holder.execute("BEGIN IMMEDIATE")
+    monkeypatch.setattr(S, "BUSY_SECONDS", 0.1)
+    assert "memory only" in inproc(capsys, root).line("store")
+    holder.close()
+
+
+@posix_only
+def test_uninitialised_store_is_created_not_rebuilt(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    store_dir(root).mkdir(parents=True)
+    db(root).write_bytes(b"")
+    inode = db(root).stat().st_ino
+    run = inproc(capsys, root)
+    assert run.line("store") == str(db(root)) and db(root).stat().st_ino == inode
+    assert len(rows(root)) == 2
+
+    db(root).unlink()
+    wal, shm = store_dir(root) / "facts.sqlite-wal", store_dir(root) / "facts.sqlite-shm"
+    wal.write_bytes(b"left over" * 100)
+    shm.write_bytes(b"left over" * 100)
+    seen, real = [], sqlite3.connect
+
+    def connect(*args, **kwargs):
+        seen.append((wal.exists(), shm.exists()))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    run = inproc(capsys, root)
+    assert run.line("store") == str(db(root))
+    assert seen[0] == (False, False), "a leftover log met the new database"
+    monkeypatch.undo()
+
+    # Creation is exclusive: while another user holds the lock, nothing is created.
+    import fcntl
+    db(root).unlink()
+    holder = os.open(store_dir(root) / "build.lock", os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_SH)
+    monkeypatch.setattr(S, "BUSY_SECONDS", 0.2)
+    assert "memory only" in inproc(capsys, root).line("store") and not db(root).exists()
+    os.close(holder)
+    monkeypatch.undo()
+
+    # The switch to WAL can report "locked" at once; it is retried.
+    left = [1]
+
+    class Once(sqlite3.Connection):
+        def execute(self, statement, *args):
+            if "journal_mode" in statement and left:
+                left.pop()
+                raise sqlite3.OperationalError("database is locked")
+            return super().execute(statement, *args)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, factory=Once, **k))
+    assert inproc(capsys, root).line("store") == str(db(root)) and not left
+
+
+# ------------------------------------------------------------------------------------------ AC-4
+
+def _raising(monkeypatch, error, when):
+    """Make every sqlite statement that `when` picks raise `error`."""
+    real = sqlite3.connect
+
+    class Failing(sqlite3.Connection):
+        def execute(self, statement, *args):
+            if when in statement:
+                raise error
+            return super().execute(statement, *args)
+
+        def executemany(self, statement, *args):
+            if when in statement:
+                raise error
+            return super().executemany(statement, *args)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, factory=Failing, **k))
+
+
+@posix_only
+def test_locked_or_read_only_store_is_kept(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    assert inproc(capsys, root).code == 0
+    before, inode = rows(root), db(root).stat().st_ino
+
+    def kept(run):
+        assert run.code == 0 and "memory only" in run.line("store"), run.out
+        assert "has been rebuilt" not in run.out
+        monkeypatch.undo()
+        assert db(root).stat().st_ino == inode and rows(root) == before
+
+    holder = sqlite3.connect(db(root), isolation_level=None)
+    holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    holder.execute("COMMIT")
+    monkeypatch.setattr(S, "BUSY_SECONDS", 0.2)
+    run = inproc(capsys, root)
+    holder.close()
+    kept(run)
+    for error in (sqlite3.OperationalError("attempt to write a readonly database"),
+                  sqlite3.OperationalError("database or disk is full"),
+                  sqlite3.OperationalError("disk I/O error"),
+                  sqlite3.IntegrityError("constraint failed"),
+                  sqlite3.ProgrammingError("closed")):
+        _raising(monkeypatch, error, "quick_check")
+        kept(inproc(capsys, root))
+
+
+@posix_only
+def test_rebuild_waits_for_other_users(tmp_path, capsys, monkeypatch):
+    import fcntl
+    root = repo(tmp_path, SIMPLE)
+    assert inproc(capsys, root).code == 0
+    healthy = db(root).read_bytes()
+    garbage = b"not a database " * 300
+    db(root).write_bytes(garbage)
+    holder = os.open(store_dir(root) / "build.lock", os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_SH)
+    monkeypatch.setattr(S, "BUSY_SECONDS", 0.3)
+    run = inproc(capsys, root)
+    assert "another build holds" in run.line("store"), run.out
+    assert db(root).read_bytes() == garbage, "deleted under another user's lock"
+
+    monkeypatch.setattr(S, "BUSY_SECONDS", 20)
+    release = threading.Timer(0.7, lambda: fcntl.flock(holder, fcntl.LOCK_UN))
+    release.start()
+    started = time.monotonic()
+    run = inproc(capsys, root)
+    release.join()
+    os.close(holder)
+    assert time.monotonic() - started >= 0.6 and "has been rebuilt" in run.line("store")
+
+    # Another builder repairs the store between our two locks: it must be looked at again, not deleted.
+    db(root).write_bytes(garbage)
+    real = S._flock
+
+    def flock(fd, how):
+        real(fd, how)
+        if how == fcntl.LOCK_EX:
+            db(root).write_bytes(healthy)
+
+    monkeypatch.setattr(S, "_flock", flock)
+    run = inproc(capsys, root)
+    assert run.line("store") == str(db(root)) and run.parsed() == (0, 2), run.out
+
+
+@posix_only
+def test_damaged_store_is_rebuilt(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    assert inproc(capsys, root).code == 0
+
+    def patch(offset, value):
+        data = bytearray(db(root).read_bytes())
+        data[offset:offset + len(value)] = value
+        db(root).write_bytes(bytes(data))
+
+    damage = {
+        "not a database": lambda: db(root).write_bytes(b"garbage " * 500),
+        "quick_check": lambda: patch(36, b"\0\0\0\5"),          # the header claims five free pages
+        "unsupported file format": lambda: patch(44, b"\0\0\0\x63"),
+        "version": lambda: sql(root, "PRAGMA user_version=7"),
+        "columns": lambda: sql(root, "ALTER TABLE facts ADD COLUMN extra"),
+        "table": lambda: sql(root, "DROP TABLE meta"),
+    }
+    for name, break_it in damage.items():
+        break_it()
+        run = inproc(capsys, root)
+        assert run.code == 0 and "has been rebuilt" in run.line("store"), (name, run.out)
+        assert inproc(capsys, root).parsed() == (0, 2), name
+
+    for message in ("unsupported file format", "Could not decode to UTF-8 column 'name'"):
+        real = sqlite3.connect
+        state = {"left": 2}                     # the two looks at the store before it is replaced
+
+        class Failing(sqlite3.Connection):
+            def execute(self, statement, *args):
+                if "quick_check" in statement and state["left"]:
+                    state["left"] -= 1
+                    raise sqlite3.OperationalError(message)
+                return super().execute(statement, *args)
+
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, factory=Failing, **k))
+        run = inproc(capsys, root)
+        monkeypatch.undo()
+        assert "has been rebuilt" in run.line("store"), (message, run.out)
+
+    # A bad row is a miss, not damage: a corrupt byte in a TEXT column, a bad checksum, a bad shape.
+    inode = db(root).stat().st_ino
+    digest = sql(root, "SELECT payload_sha256 FROM facts LIMIT 1")[0][0].encode()
+    patch(db(root).read_bytes().index(digest), b"\xff")
+    run = inproc(capsys, root)
+    assert run.line("store") == str(db(root)) and run.parsed() == (1, 1), run.out
+    sql(root, "UPDATE facts SET payload=? WHERE rowid=(SELECT min(rowid) FROM facts)", b'{"defs":[]}')
+    assert inproc(capsys, root).parsed() == (1, 1)
+    sql(root, "UPDATE facts SET payload='text, not bytes' WHERE rowid=(SELECT min(rowid) FROM facts)")
+    assert inproc(capsys, root).parsed() == (1, 1)
+    for payload in (b"[1]", b'{"defs":1,"imports":[],"calls":[]}', b"not json"):
+        sql(root, "UPDATE facts SET payload=?, payload_sha256=?", payload, G.hashlib.sha256(payload).hexdigest())
+        run = inproc(capsys, root)
+        assert run.code == 0 and run.parsed() == (2, 0), (payload, run.out)
+    assert db(root).stat().st_ino == inode
+
+
+KILLED = """
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+g._load("graph_store", g.SCRIPTS).BATCH_ROWS = 1
+real, seen = g._facts_of, []
+def parse(kind, data):
+    seen.append(1)
+    if len(seen) == 3:
+        if sys.argv[3] == "mid-write":
+            import sqlite3
+            con = sqlite3.connect(os.path.join(sys.argv[2], ".sdlc/state/graph/facts.sqlite"))
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("DELETE FROM facts")
+        os.kill(os.getpid(), signal.SIGKILL)
+    return real(kind, data)
+g._facts_of = parse
+g.build(sys.argv[2])
+"""
+
+
+def _kill_builder(root, how="mid-parse"):
+    done = subprocess.run([sys.executable, "-c", KILLED, str(SCRIPT), str(root), how], capture_output=True)
+    assert done.returncode == -signal.SIGKILL, done.stderr
+
+
+@posix_only
+def test_killed_builder_leaves_a_usable_store(tmp_path):
+    for how in ("mid-parse", "mid-write"):
+        root = repo(tmp_path, {"m%d.py" % i: "x = %d\n" % i for i in range(5)}, name=how)
+        _kill_builder(root, how)
+        assert (store_dir(root) / "facts.sqlite-wal").stat().st_size > 0
+        run = cli(root, "build")
+        assert run.code == 0, run.out + run.err
+        assert run.line("store") == str(db(root)) and run.parsed() == (3, 2), run.out
+        assert sql(root, "PRAGMA integrity_check") == [("ok",)]
+
+
+@posix_only
+def test_unwritable_store_falls_back_to_memory(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+    write(root, {".sdlc/state/graph": "a file where the folder should be"})
+    out = tmp_path / "f.json"
+    run = cli(root, "build", "--out", str(out))
+    assert run.code == 0 and "memory only" in run.line("store"), run.out + run.err
+    assert run.parsed() == (2, 0)
+    expected = out.read_bytes()
+    (root / ".sdlc" / "state" / "graph").unlink()
+    # A store that fails part way through: the build still finishes, from memory.
+    _raising(monkeypatch, sqlite3.OperationalError("database or disk is full"), "INSERT OR REPLACE INTO facts")
+    run = inproc(capsys, root, out=str(out))
+    assert run.code == 0 and "the store failed" in run.line("store"), run.out
+    assert run.parsed() == (2, 0) and out.read_bytes() == expected
+
+
+@posix_only
+def test_store_that_is_not_ignored_is_not_written(tmp_path, capsys):
+    root = repo(tmp_path, SIMPLE, ignore=None)
+    run = cli(root, "build")
+    assert run.code == 0 and "not ignored" in run.line("store"), run.out + run.err
+    assert not (root / ".sdlc").exists()
+    lines = [".sdlc/state/graph/" + name for name in ("facts.sqlite", "facts.sqlite-wal", "facts.sqlite-shm",
+                                                      "build.lock")]
+    for n, left_out in enumerate(lines):
+        part = repo(tmp_path, SIMPLE, name="p%d" % n, ignore="".join(x + "\n" for x in lines if x != left_out))
+        assert "not ignored" in cli(part, "build").line("store"), left_out
+        assert not (part / ".sdlc").exists()
+    whole = repo(tmp_path, SIMPLE, name="whole", ignore="".join(x + "\n" for x in lines))
+    assert cli(whole, "build").line("store") == str(db(whole))
+
+    # git itself refuses a path beyond a symlink, so fake its answer to reach the second check.
+    linked = repo(tmp_path, SIMPLE, name="linked")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (linked / ".sdlc").mkdir()
+    (linked / ".sdlc" / "state").symlink_to(outside)
+
+    def runner(argv, **kwargs):
+        if "check-ignore" in argv:
+            names = argv[argv.index("check-ignore") + 1:]
+            return types.SimpleNamespace(returncode=0, stdout="".join(x + "\n" for x in names).encode())
+        return subprocess.run(argv, **kwargs)
+
+    run = inproc(capsys, linked, runner=runner)
+    assert "leads outside" in run.line("store"), run.out
+    assert not list(outside.iterdir())
+
+
+@posix_only
+def test_old_rows_are_pruned(tmp_path, capsys):
+    root = repo(tmp_path, {"a.py": "v = 0\n", "b.py": "stable = 1\n"})
+    for version in range(12):
+        write(root, {"a.py": "v = %d\n" % version})
+        run = inproc(capsys, root)
+        assert run.code == 0 and run.parsed() == ((2, 0) if version == 0 else (1, 1)), (version, run.out)
+        assert len(rows(root)) <= 8
+    assert len(rows(root)) == 8
+    assert inproc(capsys, root).parsed() == (0, 2)
+    write(root, {"a.py": "v = 10\n"})
+    assert inproc(capsys, root).parsed() == (0, 2), "a recent row was dropped"
+    write(root, {"a.py": "v = 0\n"})
+    assert inproc(capsys, root).parsed() == (1, 1), "the oldest row was kept"
+    # A partial build prunes nothing (it saw only part of the view) and keeps what it parsed.
+    before = rows(root)
+    write(root, {"a.py": "v = 'new'\n", "b.py": "v = 'newer'\n"})
+    calls = []
+
+    def peak():
+        calls.append(1)
+        return 0 if len(calls) <= 3 else 1 << 50       # `.gitignore`, then `a.py`, then stop
+
+    assert inproc(capsys, root, peak=peak).code == 3
+    assert len(rows(root)) == len(before) + 1 and set(before) <= set(rows(root))
+
+
+def _snapshot(root):
+    if not store_dir(root).exists():
+        return None
+    return {p.name: (p.read_bytes() if not p.name.endswith("-shm") else b"") for p in store_dir(root).iterdir()}
+
+
+@posix_only
+def test_status_writes_nothing(tmp_path):
+    import fcntl
+    root = repo(tmp_path, {"m%d.py" % i: "x = %d\n" % i for i in range(5)})
+
+    def status(state):
+        before = _snapshot(root)
+        run = cli(root, "status")
+        assert run.code == 0, run.out + run.err
+        assert run.line("state").startswith(state), run.out
+        assert _snapshot(root) == before
+        return run
+
+    status("absent")
+    assert not (root / ".sdlc").exists()
+    assert cli(root, "build").code == 0
+    idle = status("ok")
+    assert idle.line("rows").startswith("5  size: ") and idle.line("cached for this view") == "5 of 5"
+    write(root, {"m0.py": "x = 'new'\n"})
+    assert status("ok").line("cached for this view") == "4 of 5"
+
+    holder = os.open(store_dir(root) / "build.lock", os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    status("locked")
+    fcntl.flock(holder, fcntl.LOCK_SH)
+    status("locked")                        # a builder that has not opened the database yet
+    with contextlib.closing(sqlite3.connect(db(root))) as builder:
+        builder.execute("SELECT count(*) FROM facts").fetchall()
+        assert status("ok").line("rows").startswith("5 ")
+    os.close(holder)
+
+    for path in store_dir(root).iterdir():
+        path.unlink()
+    _kill_builder(root)
+    killed = status("ok")
+    assert "lower bounds" in killed.line("state")
+
+    for path in store_dir(root).iterdir():
+        path.unlink()
+    db(root).write_bytes(b"")
+    status("uninitialised")
+    db(root).write_bytes(b"garbage " * 500)
+    status("damaged")
+
+    bare = repo(tmp_path, SIMPLE, name="bare", ignore=None)
+    assert cli(bare, "status").line("state").startswith("not ignored")
+    assert not (bare / ".sdlc").exists()
+
+
+# ------------------------------------------------------------------------------------------ AC-5
+
+@posix_only
+def test_two_worktrees_see_only_their_own_code(tmp_path):
+    root = repo(tmp_path, {"a.py": "def on_main():\n    pass\n", "same.py": "x = 1\n"})
+    other = tmp_path / "wt"
+    git(root, "worktree", "add", "-q", "-b", "side", str(other))
+    # The worktree's own ignore file says nothing: the store is judged in the main checkout.
+    write(other, {"a.py": "def on_side():\n    pass\n", "only.py": "", ".gitignore": "\n"})
+    commit(other)
+
+    def names(where, out):
+        run, frag = fragment(where, tmp_path, out)
+        return run, {n["name"] for n in frag["nodes"]}, frag["repo"]
+
+    _run, main_names, main_repo = names(root, "1.json")
+    run, side_names, side_repo = names(other, "2.json")
+    assert main_repo == side_repo == "proj"
+    assert run.line("store") == str(db(root)) and run.parsed()[1] == 1, run.out
+    assert "on_main" in main_names and not {"on_side", "only.py"} & main_names
+    assert "on_side" in side_names and "on_main" not in side_names
+    write(other, {"a.py": "def dirty_edit():\n    pass\n"})
+    assert "dirty_edit" in names(other, "3.json")[1]
+    assert "dirty_edit" not in names(root, "4.json")[1]
+    assert not (other / ".sdlc" / "state").exists()
+
+
+# ------------------------------------------------------------------------------------------ AC-6
+
+@posix_only
+def test_unresolved_and_unparsed_are_counted(tmp_path):
+    files = {
+        "pkg/__init__.py": "CONSTANT = 1\n",
+        "pkg/x.py": "def f():\n    pass\n",
+        "pkg/y/__init__.py": "",
+        "pkg/a.py": ("from . import x\n"                # sibling module
+                     "from . import y\n"                # sibling package
+                     "from . import CONSTANT\n"         # the package itself
+                     "from .x import f\n"
+                     "from .nope import z\n"            # missing
+                     "from ... import q\n"              # above the root: missing
+                     "import os, requests\n"            # two external
+                     "import pkg.missing\n"             # missing: the top name is local
+                     "import dup\n"                     # ambiguous
+                     "import deep.mod\n"                # unique suffix
+                     "import top\n"                     # a package at the root
+                     "import json\n"),                  # stdlib beats a same-named file elsewhere
+        "s/helper.py": "", "helper.py": "", "s/use.py": "import helper\n",
+        "t/use.py": "import helper\nfrom pkg import x\nfrom pkg import CONSTANT\nfrom os import path\n",
+        "one/dup.py": "", "two/dup.py": "", "other/json.py": "",
+        "src/deep/mod.py": "", "top/__init__.py": "",
+        "q.py": "", "run.sh": "", "web.js": "", "types.ts": "", "README.md": "", "data.json": "{}",
+    }
+    root = repo(tmp_path, files)
+    write(root, {"untracked.py": "def nope():\n    pass\n"})
+    run, frag = fragment(root, tmp_path)
+    imports = edges(frag, "imports")
+    assert {t for f, t in imports if f == "proj/pkg/a.py"} == {
+        "proj/pkg/x.py", "proj/pkg/y/__init__.py", "proj/pkg/__init__.py", "proj/src/deep/mod.py",
+        "proj/top/__init__.py"}
+    assert {t for f, t in imports if f == "proj/s/use.py"} == {"proj/s/helper.py"}
+    assert {t for f, t in imports if f == "proj/t/use.py"} == {
+        "proj/helper.py", "proj/pkg/x.py", "proj/pkg/__init__.py"}
+    assert run.counts("unresolved") == {"missing_import": 3, "ambiguous_import": 1}
+    assert run.line("external imports") == "4"
+    assert run.counts("unparsed languages") == {"sh": 1, "js": 1, "ts": 1}
+    assert run.line("untracked") == "1"
+    assert not any("untracked" in n["id"] for n in frag["nodes"])
+
+
+@posix_only
+def test_declared_loader_names_resolve(tmp_path):
+    files = {
+        "s/main.py": ('_load("helper")\n_load("only.py")\n_load("dup")\n_load("nothing")\n_load(name)\n'
+                      '_load("../x")\n_load("..x")\n_load("a/b")\n_load("a\\\\b")\n_sibling("near")\nother("helper")\n'
+                      'print("helper")\n'),
+        "s/helper.py": "", "s/near.py": "", "elsewhere/helper.py": "", "elsewhere/only.py": "",
+        "one/dup.py": "", "two/dup.py": "",
+    }
+    root = repo(tmp_path, files)
+    run, frag = fragment(root, tmp_path)
+    assert edges(frag, "imports") == set() and run.counts("unresolved") == {}
+
+    def config(value):
+        write(root, {".sdlc/config.json": json.dumps({"knowledge_graph": value})})
+
+    config({"loaders": ["_load", "_sibling", "bad name", "print", 7]})
+    run, frag = fragment(root, tmp_path)
+    assert run.parsed()[0] == 0, "a config change reparses nothing"
+    assert edges(frag, "imports") == {("proj/s/main.py", "proj/s/helper.py"),
+                                      ("proj/s/main.py", "proj/s/near.py"),
+                                      ("proj/s/main.py", "proj/elsewhere/only.py")}
+    assert run.counts("unresolved") == {"ambiguous_loader": 1, "missing_loader": 1, "non_literal_loader": 1,
+                                        "invalid_loader": 4}
+    assert run.line("rejected loader names") == "3"
+    for shape in (["_load"], "_load", 5, {"loaders": "_load"}, {"loaders": {"_load": 1}}):
+        config(shape)
+        run, frag = fragment(root, tmp_path)
+        assert edges(frag, "imports") == set() and run.line("rejected loader names") == "1", shape
+    for empty in ({}, {"loaders": []}, {"loaders": None}):
+        config(empty)
+        assert "rejected loader names" not in fragment(root, tmp_path)[0].out
+
+
+PLAN = """# Plan
+
+Some words above, with `src/decoy.py`.
+
+```
+a fenced line
+```
+
+## Files
+
+- `src/m.py`: change it
+- `./src/n.py` and `gone.py`, a plain `word`, and `src/`
+
+## Other
+- `src/decoy.py`
+"""
+
+RESEARCH = """# Research
+
+```
+| RU-9 | fenced | reuse | src/m.py | |
+```
+
+## Reuse
+**Source:** grep
+
+| ID | Capability | Decision | Evidence | Reason |
+| --- | --- | --- | --- | --- |
+| RU-1 | inner thing | reuse | src/m.py:3-4 | |
+| RU-2 | whole file | extend | `src/n.py` | |
+| RU-3 | vanished | reuse | src/gone.py:1 | |
+| RU-4 | a library | dependency | pyproject.toml | |
+| RU-5 | facts | stdlib | sqlite3 | |
+| RU-6 | brand new | new | src/decoy.py | |
+| RU-7 | another | dependency-new | pypi:x==1 | |
+| RU-8 | across two | reuse | src/m.py:4-7 | |
+"""
+
+
+@posix_only
+def test_plan_and_reuse_edges(tmp_path):
+    source = "class C:\n    def inner(self):\n        a = 1\n        return a\n\ndef later():\n    pass\n"
+    stems = ("7", "7-retro", "7-plan-review-1", "7.addendum", "895-4a2b", "0001-slug", "0001-slug-retro", "notes")
+    files = {".sdlc/plans/%s.md" % stem: PLAN for stem in stems}
+    files.update({".sdlc/research/7.md": RESEARCH, "src/m.py": source, "src/n.py": "", "src/decoy.py": "",
+                  "pyproject.toml": ""})
+    root = repo(tmp_path, files)
+    run, frag = fragment(root, tmp_path)
+    assert {n["name"] for n in frag["nodes"] if n["type"] == "Goal"} == {"7", "895", "0001-slug"}
+    assert run.counts("skipped") == {"unnamed_doc": 1}
+    planned = {t for f, t in edges(frag, "planned") if f == "proj#7"}
+    assert planned == {"proj/src/m.py", "proj/src/n.py"}
+    assert edges(frag, "reused") == {("proj#7", "proj/src/m.py::C.inner"), ("proj#7", "proj/src/n.py"),
+                                     ("proj#7", "proj/src/m.py")}
+    assert edges(frag, "contains") == {("proj/src/m.py", "proj/src/m.py::C"),
+                                       ("proj/src/m.py::C", "proj/src/m.py::C.inner"),
+                                       ("proj/src/m.py", "proj/src/m.py::later")}
+    # planned: `gone.py` and `src/` in each of the 7 named plans; reuse: RU-3 only.
+    assert run.counts("unresolved") == {"planned_path": 14, "reuse_evidence": 1}
+    checked = 0
+    for edge in frag["edges"]:
+        if edge["type"] in ("planned", "reused"):
+            for entry in edge["evidence"]:
+                line = (root / entry["file"]).read_text().splitlines()[entry["line"] - 1]
+                wanted = edge["to"].split("/", 1)[1].split("::")[0]
+                assert entry["source"] == "doc" and wanted in line, (entry, line)
+                checked += 1
+    assert checked > 3
+    inner = [e for e in frag["edges"] if e["type"] == "reused" and e["to"].endswith("C.inner")]
+    assert inner[0]["capabilities"] == ["inner thing"]
+    node = [n for n in frag["nodes"] if n["id"].endswith("::C")]
+    assert node[0]["kind"] == "class"
+
+    many = "".join("| RU-%d | %02d%s | reuse | src/n.py | |\n" % (i, i, "c" * 2100) for i in range(22))
+    write(root, {".sdlc/research/8.md": "## Reuse\n\n| ID | Capability | Decision | Evidence | Reason |\n"
+                                        "| --- | --- | --- | --- | --- |\n" + many})
+    commit(root)
+    _run, frag = fragment(root, tmp_path, "g.json")
+    crowded = [e for e in frag["edges"] if e["type"] == "reused" and e["from"] == "Goal:proj#8"][0]
+    assert [e["line"] for e in crowded["evidence"]] == list(range(5, 13))
+    assert [c[:2] for c in crowded["capabilities"]] == ["%02d" % i for i in range(20)]
+    assert {len(c) for c in crowded["capabilities"]} == {2000}
+
+    for stem, goal in (("7", "7"), ("7-retro", "7"), ("7-controls", "7"), ("7-review", "7"),
+                       ("7-plan-review", "7"), ("7-plan-review-12", "7"), ("7.addendum", "7"),
+                       ("895-4a2b", "895"), ("0001-slug", "0001-slug"), ("0001-slug-retro", "0001-slug"),
+                       ("0001-slug-controls", "0001-slug"), ("0001-slug-review", "0001-slug"),
+                       ("0001-slug-plan-review", "0001-slug"), ("0001-slug-plan-review-2", "0001-slug"),
+                       ("notes", None), ("v2-notes", None), ("7x", None)):
+        assert G.goal_of(stem) == goal, stem
+
+
+# ------------------------------------------------------------------------------------------ AC-7
+
+@posix_only
+def test_over_budget_or_oversize_is_partial(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, {"big.py": "x = 1\n" * 40000, "c.py": "import d\n", "d.py": "def d():\n    pass\n"},
+                ignore=None)
+    out = tmp_path / "f.json"
+    huge = 1 << 50
+    real_parse, real_read = G._facts_of, G._read
+    parsed, read = [], []
+    monkeypatch.setattr(G, "_facts_of", lambda kind, data: (parsed.append(1), real_parse(kind, data))[1])
+    monkeypatch.setattr(G, "_read", lambda path: (read.append(os.path.basename(path)), real_read(path))[1])
+
+    def build(peak, available=huge):
+        del parsed[:], read[:]
+        return inproc(capsys, root, out=str(out), peak=peak,
+                      sample=lambda: types.SimpleNamespace(available=available))
+
+    # One file too large: budget is half of `available`, and 240,000 bytes x PARSE_COST is above it.
+    run = build(lambda: 0, available=2 * 10 * 1024 * 1024)
+    assert run.code == 3 and "covered 2 of 3" in run.out, run.out
+    assert run.counts("skipped")["too_large"] == 1 and "big.py" not in read and not out.exists()
+
+    # Over budget before the next parse.
+    run = build(lambda: huge if parsed else 0)
+    assert run.code == 3 and "covered 1 of 3" in run.out and not out.exists(), run.out
+    assert "too_large" not in run.counts("skipped") and len(read) == 1, "the pass did not stop"
+
+    # Over budget only once every file is parsed: assembly checks too.
+    run = build(lambda: huge if len(parsed) == 3 else 0)
+    assert run.code == 3 and "covered 3 of 3" in run.out and not out.exists(), run.out
+
+    # Over budget in the middle of assembly only: the periodic check.
+    monkeypatch.setattr(G, "CHECK_EVERY", 1)
+    after = []
+
+    def spike():
+        if len(parsed) < 3:
+            return 0
+        after.append(1)
+        return huge if len(after) == 3 else 0
+
+    run = build(spike)
+    assert run.code == 3 and not out.exists(), run.out
+
+    run = build(lambda: 0)
+    assert run.code == 0 and out.exists(), run.out
+    # A budget of one byte, against the real peak reading.
+    out.unlink()
+    run = inproc(capsys, root, out=str(out), sample=lambda: types.SimpleNamespace(available=2))
+    assert run.code == 3 and "covered 0 of 3" in run.out and not out.exists()
+
+
+@posix_only
+def test_unsupported_host_refuses(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, SIMPLE)
+
+    def refused(run, words):
+        assert run.code == 2 and words in run.err, run.out + run.err
+
+    def main(*argv):
+        capsys.readouterr()
+        code = G.main(list(argv))
+        seen = capsys.readouterr()
+        return Run(code, seen.out, seen.err)
+
+    guard = G._load("resource_guard")
+
+    def no_reader():
+        raise guard.Unsupported("no reader for this test")
+
+    monkeypatch.setattr(guard, "sample", no_reader)
+    refused(main("build", str(root)), "no reader for this test")
+    monkeypatch.undo()
+    monkeypatch.delattr(sys, "stdlib_module_names")
+    refused(main("build", str(root)), "3.10")
+    monkeypatch.undo()
+
+    write(tmp_path / "nofcntl", {"sitecustomize.py": "import sys\nsys.modules['fcntl'] = None\n"})
+    env = {"PYTHONPATH": str(tmp_path / "nofcntl")}
+    helped = cli(root, "--help", env=env)
+    assert helped.code == 0 and "usage" in helped.out
+    refused(cli(root, "build", env=env), "fcntl")
+    refused(cli(root, "status", env=env), "fcntl")
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    refused(cli(plain, "build", env={"GIT_CEILING_DIRECTORIES": str(tmp_path)}), "not a git checkout")
+    empty = tmp_path / "empty"
+    subprocess.run(["git", "init", "-q", str(empty)], check=True)
+    refused(cli(empty, "build"), "no commit")
+    def no_committer(argv, **kwargs):
+        if "cat-file" in argv:
+            return types.SimpleNamespace(returncode=0, stdout=b"tree 0\n")
+        return subprocess.run(argv, **kwargs)
+
+    with contextlib.suppress(G.Refusal):
+        raise AssertionError("built with no commit time: %s" % G.build(str(root), runner=no_committer))
+    for argv in ((), ("nope",), ("build", "--out"), ("build", "a", "b"), ("status", "--out", "x")):
+        assert main(*argv).code == 2, argv
+    assert not (root / ".sdlc").exists()

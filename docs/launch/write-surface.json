@@ -401,6 +401,30 @@
       "risk": "high"
     },
     {
+      "path": "skills/sigma-kg/scripts/graph.py",
+      "function": "build",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "operator-given `--out FILE` only: writes the validated, complete fragment to that file; nothing on an invalid or partial build",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-kg/scripts/graph_store.py",
+      "function": "__init__",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "explicit `graph.py build` only, and only after git reports the database, its -wal and -shm and build.lock all ignored in the main checkout and the folder resolves inside it: creates `.sdlc/state/graph/` there",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-kg/scripts/graph_store.py",
+      "function": "_delete",
+      "rule": "fs-remove",
+      "count": 1,
+      "gate": "same gate; removes only the store's own three database files: a damaged store under the exclusive lock, or a leftover -wal/-shm when the database is absent; an operational error (locked, full, read-only, I/O) never deletes",
+      "risk": "high"
+    },
+    {
       "path": "skills/sigma-kg/scripts/kg.py",
       "function": "_write_refresh_record",
       "rule": "fs-write",
