@@ -122,6 +122,22 @@ def _unquote(value):
     return value.strip().strip("\"'").strip()
 
 
+def _scalar(raw):
+    """A raw frontmatter value without quotes or comment. The comment is cut BEFORE the quotes: `frontmatter.parse`
+    strips the line's first and last quote, which unbalances `"a" # the "b"`. Then again, for `"a # c"`."""
+    return _uncomment(_unquote(_uncomment(raw)))
+
+
+def _head(text):
+    return text[:len(text) - len(frontmatter.strip(text))].splitlines()
+
+
+def _raw(text, key):
+    """`key`'s value as written (the last one, as `frontmatter.parse` takes it); "" when absent."""
+    found = [value for name, _, value in (line.partition(":") for line in _head(text)) if name.strip() == key]
+    return found[-1].strip() if found else ""
+
+
 def _text_field(values, key):
     """None when the key is absent; "" when it is empty or a block scalar (the flat reader cannot read one)."""
     if key not in values:
@@ -130,9 +146,8 @@ def _text_field(values, key):
     return "" if _BLOCK_SCALAR.fullmatch(value) else value
 
 
-def _block_list(head):
+def _block_list(lines):
     """The `- item` lines under `applies_to:`, which the flat reader reads as an empty value."""
-    lines = head.splitlines()
     keys = [i for i, line in enumerate(lines) if line.partition(":")[0].strip() == "applies_to"]
     items = []
     for line in lines[keys[-1] + 1:]:
@@ -148,9 +163,9 @@ def _block_list(head):
 def _applies_to(text, values):
     if "applies_to" not in values:
         return []
-    value = _uncomment(values["applies_to"])
+    value = _scalar(_raw(text, "applies_to"))
     if not value:
-        items = _block_list(text[:len(text) - len(frontmatter.strip(text))])
+        items = _block_list(_head(text))
     elif _BLOCK_SCALAR.fullmatch(value):
         items = []
     else:
@@ -165,7 +180,7 @@ def record(name, text):
     outside STATUSES is None and never binds; so is every field of a file with no frontmatter (a byte-order mark
     included)."""
     values = frontmatter.parse(text)
-    status = _unquote(_uncomment(values.get("status", ""))).casefold()
+    status = _scalar(_raw(text, "status")).casefold()
     stem = posixpath.basename(name)
     return {"id": stem[:-3] if stem.endswith(".md") else stem,
             "status": status if status in STATUSES else None,
@@ -447,11 +462,13 @@ def _unmatchable(item):
     value = value.strip()
     if not value:
         return False
+    if prefix in ("path", "contract") and any(char in value for char in "\"'"):
+        return True
     if prefix == "path":
         parts = _path_glob(value).split("/")
         return any(char in value for char in "{}\\") or any(part in ("", ".", "..") for part in parts)
     if prefix == "contract":
-        return any(char in value for char in "*{}\\")
+        return any(char in value for char in "*\\")
     if prefix == "feature":
         return not _load("features")._is_unit_name(value.casefold())
     return True
@@ -462,10 +479,21 @@ def unmatchable_items(items):
     return [item for item in items if _unmatchable(item)]
 
 
+def _zero_dirs(glob):
+    """`glob` with each `**/` segment kept or dropped, since it may match no directory. 2^n patterns for n separate
+    such segments (a run counts once); a written glob has one or two."""
+    parts = re.split(r"(?<![^/])(?:\*\*/)+", glob)
+    globs = [parts[0]]
+    for part in parts[1:]:
+        globs = [made + gap + part for made in globs for gap in ("**/", "")]
+    return globs
+
+
 def _path_matches(path, glob):
-    """`glob` as written; a path under it (a directory named without `/`); `[id]` in a real file name."""
-    return any(fnmatch.fnmatchcase(path, pattern) for pattern in (glob, glob.replace("[", "[[]"))
-               for pattern in (pattern, pattern + "/*"))
+    """`glob` as written; `**/` as no directory; a path under it (a directory named without `/`); `[id]` in a real
+    file name."""
+    return any(fnmatch.fnmatchcase(path, pattern) for one in _zero_dirs(glob)
+               for made in (one, one.replace("[", "[[]")) for pattern in (made, made + "/*"))
 
 
 def _item_applies(item, unit, words, paths):

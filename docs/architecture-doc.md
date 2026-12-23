@@ -146,14 +146,16 @@ One file name may not be an accepted record in both folders.
 
 **`applies_to` items.** `everything`; `feature:<name>` (the goal's declared unit, or a local goal
 file's `Feature:` line); `path:<glob>` (a file named in the dossier or plan, or changed in the diff at
-`work.py pr`, a rename counting at both its old and new path; `*` also crosses `/`; a leading `./` or
-`/` is ignored; a directory, with or without a trailing `/`, covers everything under it);
-`contract:<name>` and a bare component name (a whole word in the goal, dossier or plan). A trailing
-` # comment` on an item, on `applies_to` or on `status` is ignored. An empty or unreadable list, an
-unknown prefix or an item that can never match (a bare name or `contract:` with a glob character, a
-`path:` with braces, a backslash or a `..` segment, a `feature:` that is not a unit name) applies
-everywhere, as does anything that cannot be read (the goal text, or its feature). Both lints report
-an item that can never match.
+`work.py pr`, a rename counting at both its old and new path; `*` also crosses `/`; a `**/` segment
+may also match no directory, so `**/*.sql` covers `schema.sql`; a leading `./` or `/` is ignored; a
+directory, with or without a trailing `/`, covers everything under it); `contract:<name>` (braces are
+literal: `contract:/users/{id}`) and a bare component name (a whole word in the goal, dossier or
+plan). A trailing ` # comment` on an item, on `applies_to` or on `status` is ignored. An empty or
+unreadable list, an unknown prefix or an item that can never match (a bare name with a glob character,
+a `contract:` with `*` or a backslash, a `path:` with braces, a backslash or a `..` segment, a `path:`
+or `contract:` with a stray quote, a `feature:` that is not a unit name) applies everywhere, as does
+anything that cannot be read (the goal text, or its feature). Both lints report an item that can never
+match.
 
 **The brief and the answers.** `decisions.py brief <goal>` prints the records that apply in full, one
 title line for every other accepted record, and the answer format. It is printed by

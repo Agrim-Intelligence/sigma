@@ -347,8 +347,8 @@ def test_each_spelling_of_applies_to_still_matches_and_only_what_it_names(applie
 @pytest.mark.parametrize("item", [
     "path:/", "path:./", "path:src/../lib/*", "path:src//pay/*", "path:src\\pay\\*", "path:src/{a}/*",
     "src/*", "b}/*", "[kafka", "contract:Order*", "feature:two words", "feature:a/b", "paths:src/*",
-    "{kafka", "kafka}", "kafka]", "ka\\fka", "path:src/{a", "path:src/a}", "path:src/./a", "contract:{a",
-    "contract:a}", "contract:a\\b",
+    "{kafka", "kafka}", "kafka]", "ka\\fka", "path:src/{a", "path:src/a}", "path:src/./a",
+    "contract:a\\b", 'path:src/"pay"/*', "path:src/it's/*", 'contract:Order"Paid', "contract:Order'Paid",
 ])
 def test_an_unmatchable_item_applies_everywhere_and_is_named(item):
     d = _decisions()
@@ -371,6 +371,65 @@ def test_lint_reports_an_unmatchable_item_and_not_a_commented_one(tmp_path):
     (repo / PDR / (STUDIO + ".md")).write_text(_text("accepted # me", applies_to="path:./src/  # all of it"))
     rc, out, err = _cli(tmp_path, repo, "lint")
     assert rc == 0, (rc, out, err)
+
+
+@pytest.mark.parametrize("applies_to", [
+    'path:src/* # the "pay" code', '"path:src/*" # the "pay" code', "'path:src/*' # the 'pay' code",
+    '[path:src/*] # the "pay" code', '["path:src/*"] # the "pay" code', '"[path:src/*]" # the "pay" code',
+    '"path:docs/*", "path:src/*" # the "pay" code', '"path:src/* # all of it"',
+    '\n  - path:src/* # the "pay" code', '\n  - "path:src/*" # the "pay" code',
+])
+def test_a_quoted_comment_on_applies_to_neither_hides_nor_widens_the_item(applies_to):
+    d = _decisions()
+    one = d.record("r.md", _text(applies_to=applies_to))
+    assert d.applicable([one], None, "nothing", ["src/pay/charge.py"]), one["applies_to"]
+    assert not d.applicable([one], None, "nothing", ["lib/a.py"]), one["applies_to"]
+    assert d.unmatchable_items(one["applies_to"]) == [], one["applies_to"]
+
+
+@pytest.mark.parametrize("status", ['"accepted" # by "me"', 'accepted # by "me"', "'accepted' # by 'me'",
+                                    '"accepted # me"'])
+def test_a_quoted_comment_on_status_still_binds(status):
+    assert _decisions().record("r.md", _text(status))["status"] == "accepted"
+
+
+@pytest.mark.parametrize("glob,path", [
+    ("**/migrations/*", "migrations/1.sql"), ("**/migrations/*", "db/migrations/1.sql"),
+    ("**/*.sql", "schema.sql"), ("src/**/*.py", "src/a.py"), ("src/**/*.py", "src/x/y/a.py"),
+    ("**/**/*.sql", "schema.sql"), ("a/**/b/**/*.py", "a/x/b/c.py"), ("a/**/b/**/*.py", "a/b/y/c.py"),
+    ("**/[id]/*", "[id]/page.tsx"), ("**/migrations", "migrations/1.sql"),
+])
+def test_a_double_star_segment_also_matches_no_directory(glob, path):
+    d = _decisions()
+    assert d.applicable([{"id": "r", "applies_to": ["path:" + glob]}], None, "nothing", [path]), (glob, path)
+
+
+@pytest.mark.parametrize("glob,path", [
+    ("**/migrations/*", "oldmigrations/1.sql"), ("src/**/*.py", "lib/a.py"), ("src/x**/a.py", "src/xa.py"),
+])
+def test_a_double_star_segment_matches_nothing_more(glob, path):
+    d = _decisions()
+    assert not d.applicable([{"id": "r", "applies_to": ["path:" + glob]}], None, "nothing", [path]), (glob, path)
+
+
+@pytest.mark.parametrize("name", ["/users/{id}", "{a", "a}"])
+def test_braces_in_a_contract_name_are_literal(name):
+    d = _decisions()
+    rec = {"id": "r", "applies_to": ["contract:" + name]}
+    assert d.unmatchable_items(rec["applies_to"]) == []
+    assert d.applicable([rec], None, "we change `%s` here" % name, []) == [rec]
+    assert d.applicable([rec], None, "nothing", []) == []
+
+
+def test_a_hash_with_no_space_before_it_is_kept():
+    one = _decisions().record("r.md", _text(applies_to="path:src/c#/*, kafka#2 # a comment"))
+    assert one["applies_to"] == ["path:src/c#/*", "kafka#2"]
+
+
+def test_a_repeated_key_takes_its_last_value_as_the_flat_reader_does():
+    text = "---\nstatus: proposed\napplies_to: redis\nstatus: accepted\napplies_to: kafka\n---\n"
+    one = _decisions().record("r.md", text)
+    assert (one["status"], one["applies_to"]) == ("accepted", ["kafka"])
 
 
 def test_an_empty_value_and_everything_are_not_reported():
