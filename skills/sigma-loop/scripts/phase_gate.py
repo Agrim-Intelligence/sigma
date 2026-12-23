@@ -243,6 +243,8 @@ def start_refusal(sdlc_dir, goal, phase):
             return refused
     if phase == "review":
         return _red_before_review(sdlc_dir, goal)
+    if phase == "plan":                        # #544: research is done; an overlap seen now waits here
+        return _load("footprint").start_plan_refusal(sdlc_dir, goal)
     if phase != "implement":
         return None
     config = _load("state").load_config(sdlc_dir)

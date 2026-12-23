@@ -1832,6 +1832,29 @@ def _dag_shadow_row(cfg, sdlc_dir, now=None):
         return None
 
 
+def _contention_row(cfg, sdlc_dir):
+    """#544: what the overlap hold is doing: mode, sharing, checked picks, would-be holds, days and held PRs.
+    Local files only. Absent (None) when `contention.mode` is `off`. Always OK: it reports, it does not gate.
+    Never raises."""
+    try:
+        fp = _load_loop_script("footprint")
+        s = fp.settings(cfg)
+        if s["mode"] == "off":
+            return None
+        st = fp.shadow_stats(sdlc_dir)
+        held = fp.held_prs(sdlc_dir)
+        text = "contention: mode %s, share %s" % (s["mode"], s["share"])
+        text += ("; %d checked picks, %d would-be holds, %d days" % (st["checked"], len(st["would"]), st["days"])
+                 if st else "; no checks logged yet")
+        if held:
+            text += "; held PRs %s (`footprint.py report` names the commands)" % ", ".join(
+                "#%s" % h["pr"] for _, h in held[:5])
+        text += ("; " + fp.TRUST_NOTE) if s["share"] == "comment" else "; covers this checkout only"
+        return _chk(text, True, "")
+    except Exception:                        # noqa: BLE001
+        return None
+
+
 def _dag_map_row(cfg, sdlc_dir, now=None):
     """#1612 LIVENESS: the stored dependency map's row. Reads the config, the map file and the small
     refresh record; no network. Absent (None) when `discovery.dag.mode` is `off`, and when the operator
@@ -5296,6 +5319,9 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
     _dsh = _dag_shadow_row(cfg, sdlc_dir)  # #1619: absent with no log or mode off
     if _dsh is not None:
         out.append(_dsh)
+    _ct = _contention_row(cfg, sdlc_dir)  # #544: absent when contention.mode is off
+    if _ct is not None:
+        out.append(_ct)
     _dcy = _dag_cycles_row(cfg, sdlc_dir)  # #1615: absent with no cycle or mode off
     if _dcy is not None:
         out.append(_dcy)

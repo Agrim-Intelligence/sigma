@@ -89,6 +89,7 @@ MARKERS = frozenset({
     "sigma:decomposed-from=", "sigma:design-filed", "sigma:design-of=",
     "sigma-qkind:", "sigma-hardstop:", "sigma-filing-goal:", "<!-- sigma:filing-cap-rearmed", "sigma-depth:", "<!-- sigma:migrate-confirmation -->",
     "<!-- sigma:upkeep-finding -->",
+    "<!-- sigma:footprint",
     "sigma:waiting-on-dependency",
 })
 
