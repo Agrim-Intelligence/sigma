@@ -1,7 +1,7 @@
 ---
 name: sigma-review
 description: "The Review phase — a thorough code-quality review: a quantitative KPI pass, then a qualitative scan across eight axes (correctness & intent, concurrency & state, performance & resources, security, observability, structure & maintainability, intelligibility, test adequacy), with a diff-review mode for PRs and a counter-review mode that grades an external reviewer (Cursor / GPT / SonarQube). Use at Review, or when the user runs /sigma-review."
-allowed-tools: Bash
+allowed-tools: Bash, Bash(gh api *)
 ---
 
 ## Codex path resolution
@@ -22,8 +22,7 @@ dump whole files or broad search output. Save bulky test or diagnostic output to
 scratch file and inspect its exit status and focused matches or a bounded tail. Do
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
-**The reviewer must not be the author** — and that is a property of how this review is RUN, not a
-claim you can make about yourself. Resolve it before judging anything:
+**The reviewer must not be the author** — a property of how this review is RUN. Resolve it before judging:
 
 `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reviewer.py" resolve .sdlc`
 
@@ -36,10 +35,9 @@ It prints one JSON object; branch on `mechanism`:
 
 **If a resolved `process`/`command` FAILS** (unauthenticated, non-zero exit, timeout, empty output) it is never an approval: park the goal (`--qkind reviewer_down`). Only the owner's `reviewer.py accept-inline` (an audit trail, not an authority check; not the maker) then allows inline.
 
-**If this brief already reached you, you ARE the resolved reviewer — do not re-resolve and do not
-dispatch again.**
+**If this brief already reached you, you ARE the resolved reviewer: do not re-resolve or dispatch.**
 
-Whatever the mechanism, the brief is the reviewer's ONLY input. `brief` prints to stdout, so redirect
+The brief is the reviewer's ONLY input. `brief` prints to stdout: redirect
 it and check the file, naming the scratch directory the maker can write:
 
 ```
@@ -59,14 +57,13 @@ python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reviewer.py" run .sdlc /tmp/b
 
 A non-zero `check` or `run` (the brief names a scratch path the maker can write, or cannot be read) blocks dispatch on every mechanism: fix the brief first.
 
-**A diff-only review misses blast radius:** the diff is the *change*, the codebase the *impact surface*. Before judging, read the code around it and grep every caller. A `reuse.py rerun` hit new since Research that this diff duplicates is a Concern.
+**Blast radius:** before judging, read the code around the diff and grep every caller. A `reuse.py rerun` hit new since Research that this diff duplicates is a Concern.
 
-**Executor:** this skill is the review; the optional `/code-review` plugin pass never replaces it or satisfies its gates.
+**Executor:** this skill; the optional `/code-review` plugin pass never replaces it or satisfies its gates.
 
-Pick the mode from the request:
+Modes:
 - **Diff review** (default before a merge) — review the branch's changes vs base.
-- **Whole-repo audit** — not this skill. A periodic sweep is
-  `/sigma-audit`.
+- **Whole-repo audit** — not this skill: `/sigma-audit`.
 - **Counter-review** — the user pasted an external review (Cursor, GPT, SonarQube, another agent):
   see Counter-review below.
 
@@ -75,13 +72,13 @@ Run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/quality_delta.py" <goal>
 If it prints `no metrics configured` or `unmeasured`, or errors, never skip: run the repo's own tools (`ruff`, `mypy`, `pytest --cov`, `eslint`, `tsc`, `git log` churn × size hotspots); never invent numbers. A tool you ran that FAILS is reported with its number; do not approve while it fails unless the configured verification command demonstrably covers that same tool.
 
 ## 2. Qualitative scan — the eight axes
-Every axis, every review, each finding with `file:line` evidence. An axis you skipped is a blind spot: say so rather than imply coverage you did not have. Name the specific fault; "this could be cleaner" is not a finding. Where an axis's boundary is unclear, decide by the harm it names. Canon: [axes](references/axes.md).
+Every axis, every review, each finding with `file:line` evidence and a specific fault. Say what you skipped. Where a boundary is unclear, decide by the harm named. Canon: [axes](references/axes.md).
 
 1. **Correctness & Intent** — *ships the wrong thing.* Walk the diff against the goal's acceptance
-   criteria, not just against itself. Name the inputs that break it: null, empty, zero, negative, max,
+   criteria. Name the inputs that break it: null, empty, zero, negative, max,
    malformed, duplicate. Half-done paths, shipped TODOs, an error path that never returns.
 2. **Concurrency & State** — *right alone, wrong together.* For every shared mutable value the change
-   touches: what guards it? Every awaitable awaited, every task's exception surfaced. Then run it twice in your head — is it idempotent, and is a retry safe? Ask-then-act across an object boundary (P8) is check-then-act.
+   touches: what guards it? Every awaitable awaited, every task's exception surfaced. Is it idempotent and retry-safe? Ask-then-act across an object boundary (P8) is check-then-act.
 3. **Performance & Resources** — *degrades under load or over time.* A query inside a loop (N+1), blocking I/O on a hot path, superlinear work on user-controlled input, unbounded growth in a long-lived collection. Every acquired resource released on the FAILURE path too, every network call with a timeout and a way to cancel.
 4. **Security** — *a hostile caller reaches something they should not.* Trace inputs -> validation -> persistence -> output: access control, injection (SQL / command / template / prompt), secrets in logs or errors, unpinned dependencies. On a real surface run `/sigma-security-review`.
 5. **Observability** — *it breaks in production and nobody can tell why.* At each new failure point: does anything record it, with enough context to diagnose and nothing sensitive? A metric or span on a new surface.
@@ -109,14 +106,22 @@ Two gates run alongside the axes:
   held: `work.py record-review` records `project_rules: not-judged (<why>)`, and doctor and session
   start flag it.
 - **Conditional-risk surfaces** — run `bash "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/risk-detect.sh"`
-  (read-only, fail-open, secret-safe: location only, never a matched value) over the change.
+  (read-only, fail-open) over the change.
   For each category in its `matched`, ALSO run the dedicated review it names — `migration` →
   `/sigma-migration-check`, `contract` → `/sigma-contract-check`, `sensitive` → `/sigma-security-review`.
-  The detector names the risk; the skill judges it.
+  The skill judges what the detector names.
+  For `new-infra`, run from the goal worktree (`remote`, `base`, `worktree`, `pr`: the main checkout's work record):
+  ```
+  cd <worktree>
+  git log --reverse <remote>/<base>..HEAD --format='%s%n%n%b' > <body-file>   # no PR yet
+  gh api repos/<owner>/<repo>/pulls/<pr> --jq .body > <body-file>   # PR open; owner/repo: the remote's URL
+  python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/infra_scan.py" check --base <remote>/<base> --body <body-file>
+  ```
+  Exit 1 or 2 is a blocking **Bug**. Fix, before a commit: `work.py commit --message` naming the covering ADR id (all committed already: it says "nothing to commit", so add the id to the PR description). No accepted record covers it: park; never write `accepted`.
   **On a committed branch or PR add `--base <base-ref>`**: without it only uncommitted, staged and untracked files are read, so an empty `matched` clears nothing. If the base failed, decide each category from `git diff --name-only <base>...HEAD`.
 
 ## 3. Verdict + findings
-Open with **how this review was run** — `Reviewed by: dispatched subagent | fresh process (<host>) |
+Open with **how it ran** — `Reviewed by: dispatched subagent | fresh process (<host>) |
 operator command | inline, author self-review` — then an **overall verdict** (**APPROVE**, **SEND-BACK** or **BLOCK**: the words `work.py record-review` takes; as a PR review the caller maps APPROVE→`approve`, SEND-BACK or BLOCK→`block`; you return `unblock` only when clearing a prior loop block, never inferred from APPROVE; `post-review` refuses it with no earlier block), then findings by
 category, most-severe first:
 **Bug** (will misbehave) · **Concern** (design risk) · **Coverage** (untested behavior) · **Missing**
@@ -124,7 +129,7 @@ category, most-severe first:
 (`file:line`), why it matters, and the fix. Only the owners named in the repository's CODEOWNERS may waive a finding, of any class; you report it and never waive it. A waiver is their decision, recorded with their stated reason. Unattended, a finding that would need one parks for a human.
 
 ### Before you report it
-**A finding is a claim in prose, and a claim in prose is not evidence** (north-star Standing Rule 1). Before reporting one, state its
+**A claim in prose is not evidence** (north-star Standing Rule 1). Before reporting a finding, state its
 **failing case**: the inputs or the sequence, and the wrong behaviour they produce. If you cannot
 write that case it is no **Bug**, only a question — ask it as a **Concern**, or drop it.
 
@@ -140,7 +145,7 @@ A maker edit to a sealed test (the acceptance proof): **Bug**.
 - A design-principle non-finding: a factory, builder or fluent chain (not Demeter, P8); a feature diff touching a logic class and its repository (not SRP, P1); equal-looking functions owned by different rules (not Duplicate Code, P10); a single-implementation interface where a plan-review force applies.
 
 ### Blocking, or follow-up
-A blocking finding costs a full fix -> push -> re-review round, and `work.max_review_cycles` (default 3) **parks the goal** once they run out.
+Each blocking finding costs a fix round, and `work.max_review_cycles` (default 3) **parks the goal** once they run out.
 - **Blocking** — you wrote the failing case, and it is a **Bug** or **Missing**; a risk review
   returned `critical`/`high`; or a project-rule violation (quote the rule). With `review.test_review`
   on, a [test review](references/test-review.md) finding blocks too. Your reasons ARE the fix instructions: write them so the next pass can act.
@@ -150,12 +155,12 @@ A blocking finding costs a full fix -> push -> re-review round, and `work.max_re
   your report and let the goal keep it as a slice (`work.py add-slice`, see `skills/sigma-orchestrate/references/follow-ups.md`);
   `handoff.py track` refuses it in that mode unless it is another feature or past the cap.
 
-Reporting a real finding as follow-up is a judgement you may make, except for a project-rule violation: that blocks unless the owners waive it. The failing-case rule binds this general review's findings; a dedicated risk review's `critical`/`high`
-blocks without one. A **Missing** with no failing case is Follow-up, never dropped.
+You may judge a real finding follow-up, except for a project-rule violation: that blocks unless the owners waive it. The failing-case rule binds this general review's findings; a dedicated risk review's `critical`/`high`
+blocks without one.
 
 ## Counter-review
-For each finding of an external review: **accept** (correct), **downgrade / reframe** (overstated) or **reject** (wrong), with evidence; then add the **stronger findings it missed**. End with a one-line read on its overall signal.
+Per external finding: **accept**, **downgrade / reframe** or **reject**, with evidence; add the **stronger findings it missed**; end with one line on its signal.
 
 ## In the loop
-Findings feed the Review phase; a real bug is a **SEND-BACK** (back to Implement). Verify any "fixed"
+A real bug: **SEND-BACK** to Implement. Verify any "fixed"
 claim with `sigma-verify` before moving on.

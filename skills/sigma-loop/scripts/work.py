@@ -152,6 +152,28 @@ ENFORCEMENT_GATES = (
      "condition": "holds only when `contention.mode` is written `on`, the goal has a `## Footprint` list and Sigma "
                   "would merge (`auto_merge` not `off`); a hand merge is not stopped; `footprint.py allow` lets a "
                   "pair through"},
+    {"control": "Accepted decision records change only through a person", "function": "_adr_record_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
+     "settings": ("architecture.system_root",),
+     "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) when the branch accepts a decision record under "
+                  "`<architecture.system_root>/decisions/`, or changes, supersedes, deprecates, deletes or renames an "
+                  "accepted one, judged against the PR base and the default branch; `proposed` drafts pass; a record "
+                  "that cannot be judged is refused",
+     "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
+                  "`system_root` is read from the local config; a repository-URL `system_root` is not checked and "
+                  "says so; the default-branch copy is as fresh as the last fetch"},
+    {"control": "New infrastructure needs an accepted decision record", "function": "_new_infra_review_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
+     "settings": ("architecture.system_root", "architecture.new_infra"),
+     "mechanism": "writes an approving PR review (`approve` or `unblock`) as `block` when the reviewed diff adds a "
+                  "listed broker, datastore, cache, queue, identity provider or observability backend "
+                  "(`infra-components.json`) and the PR description names no accepted decision record whose "
+                  "`applies_to` lists that component; anything it cannot read is a block",
+     "condition": "on by default, for PR reviews of a goal with a work record; only listed names in manifests, "
+                  "Dockerfiles, compose files, charts and values are seen (not lockfiles, `docs/**` or `.sdlc/**`); "
+                  "`architecture.new_infra.exclude` is read from the local, agent-editable config, so the gate is as "
+                  "strong as that file; a repository-URL `system_root` is not judged and says so; the default-branch "
+                  "copy is as fresh as the last fetch"},
     {"control": "Acceptance criteria are append-only", "function": "_acceptance_append_only_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",), "settings": (),
      "mechanism": "refuses `work.py commit`, `work.py pr`, `merge()` and the `work.py rebase` force-push (exit 4 "
@@ -1229,6 +1251,49 @@ def _known_flakes_review_refusal(sdlc_dir, goal, review_text):
             "review with `KNOWN-FLAKES: accept - <why>` or `KNOWN-FLAKES: reject - <why>`")
 
 
+def _new_infra_review_refusal(sdlc_dir, manifest):
+    """#665: None, or why an approving PR review may not stand: the generation's diff adds listed infrastructure
+    (`infra_scan.py`) that no accepted decision record both applies to and is named by id in the PR description.
+    Scans `base_ref...head_sha` of the generation, never the record's bare `base` (a local branch that may be stale or
+    absent). No PR or no worktree -> None; no hit -> None with no `gh` call; a repository-URL system_root is not judged
+    (nothing local could satisfy it). Anything that cannot be read is a refusal."""
+    pr_number = manifest.get("pr")
+    rec = _record(sdlc_dir, manifest.get("goal")) or {}
+    path = rec.get("worktree")
+    if pr_number is None or not path:
+        return None
+    tail = f" Unattended: run `git fetch {rec.get('remote') or 'origin'}`, then park the goal; do not retry."
+    try:
+        infra, decisions = _load("infra_scan"), _load("decisions")
+        url, _folder = decisions.records_folder(sdlc_dir, path)
+        if url:
+            print(f"work: decision records live at {url}: new-infra not judged", file=sys.stderr)
+            return None
+        base, head = manifest.get("base_ref"), manifest.get("head_sha")
+        if not base or not head:
+            raise ValueError("the review generation names no base_ref or head_sha")
+        hits = infra.scan(path, base, head, sdlc_dir)[0]
+        if not hits:
+            return None
+        slug, repo_refusal = _pr_repo(state.load_config(sdlc_dir), rec, _run)
+        if repo_refusal:
+            raise ValueError(repo_refusal)
+        body = _run(path, ["gh", "api", f"repos/{slug}/pulls/{pr_number}", "--jq", ".body"], errors="replace")
+        default = _default_branch(path, _run)
+        if not default:
+            raise ValueError("could not read the default branch")
+        bound = decisions.binding(path, sdlc_dir, rec["remote"], default)
+        missing = infra.uncovered(hits, bound.records, body)
+    except Exception as exc:                  # noqa: BLE001 - an unjudged change is never approved
+        return f"could not judge new-infra: {exc}.{tail}"
+    if not missing:
+        return None
+    return ("this PR adds infrastructure no accepted decision record covers: "
+            + "; ".join(infra.describe(hit, covering) for hit, covering in missing)
+            + ". Get an ADR whose `applies_to` names each component accepted, and add its id to the PR description "
+              "(an existing PR body is not rebuilt from later commits)." + tail)
+
+
 #: Under GitHub's 65,536-character comment limit with room for post_review's own header and marker.
 _MAX_POSTED_REASON = 60000
 
@@ -1256,6 +1321,10 @@ def _write_review_result(sdlc_dir, manifest, resolution_path, verdict, reason, w
             verdict, reason = "block", refusal + "\n\n" + (reason or "")
         elif partial:
             reason = (reason or "") + "\n\n" + partial      # where the owner reads the result
+        unrecorded = _new_infra_review_refusal(sdlc_dir, manifest)     # #665
+        if unrecorded:
+            print(f"work: the new-infra gate turned this review into a block:\n{unrecorded}", file=sys.stderr)
+            verdict, reason = "block", unrecorded + "\n\n" + (reason or "")
     result = {"generation_id": manifest["generation_id"], "brief_sha256": manifest["brief_sha256"],
               "pr": manifest.get("pr"), "head_sha": manifest.get("head_sha"),
               "resolution_sha256": hashlib.sha256(pathlib.Path(resolution_path).read_bytes()).hexdigest(),
@@ -2106,7 +2175,7 @@ _GIT_LOCATION_ENV = frozenset((
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"))
 
 
-def _run(cwd, argv):
+def _run(cwd, argv, errors=None):
     """Run `argv` in `cwd`. sync.py's runner is git-only and prepends the binary; this one carries
     it, because the merge gate needs `gh` as well and one injection point beats two.
 
@@ -2116,7 +2185,10 @@ def _run(cwd, argv):
     diagnosis instead of leaving a caller to guess from the raw `gh` text alone. A `git` failure (or
     any `gh` failure that ISN'T this proxy block) never matches, so this is a no-op for every other
     error this function has always raised — the raw detail is still there, just no longer the whole
-    story when there's a better one to tell."""
+    story when there's a better one to tell.
+
+    `errors`: decode the output as UTF-8 with this handler instead of strictly in the locale's encoding, for text a
+    person wrote (#665)."""
     post_guard.check(argv)                 # #375: opt-in; a no-op unless SIGMA_LEAK_PATTERNS is set
     env = None
     if str(argv[0]) == "git":
@@ -2125,7 +2197,8 @@ def _run(cwd, argv):
         # this worktree's own. Both must see the same repository: the one `cwd` names (#589).
         env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
     try:
-        proc = subprocess.run([str(a) for a in argv], cwd=str(cwd), capture_output=True, text=True, env=env)
+        proc = subprocess.run([str(a) for a in argv], cwd=str(cwd), capture_output=True, text=True, env=env,
+                              encoding="utf-8" if errors else None, errors=errors)
     except FileNotFoundError as exc:
         # #1246: a MISSING PROGRAM (filename is the program) is a first-run condition with a fix;
         # a vanished cwd (filename is the directory) stays the FileNotFoundError `finish`'s
@@ -5545,6 +5618,52 @@ def _pr_repo(config, rec, run):
     return slug, ""
 
 
+def _unquote_path(line):
+    """One path as git prints it under `core.quotePath=true`, read as UTF-8 (a byte that is not: U+FFFD)."""
+    if not line.startswith('"'):
+        return line
+    return line[1:-1].encode("ascii").decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
+
+
+def _adr_record_refusal(sdlc_dir, rec, run):
+    """#665: None or the refusal for a branch that accepts a decision record, or changes, supersedes, deprecates, deletes
+    or renames an accepted one (`decisions.change_refusals`); proposed drafts pass. Acceptance is a person's act: that
+    PR is opened outside `work.py pr`. A branch that touches no record costs one `git diff`. Cannot tell is refused."""
+    decisions = _load("decisions")
+    path, remote, base = rec["worktree"], rec["remote"], rec["base"]
+    tail = (f" (nothing pushed). Unattended: run `git fetch {remote}`, then park the goal; do not retry.")
+    try:
+        url, folder = decisions.records_folder(sdlc_dir, path)
+        if url:
+            print(f"work: decision records live at {url}: not checked", file=sys.stderr)
+            return None
+        # No pathspec: inherited GIT_*_PATHSPECS settings can make git refuse one. Filtered here instead. C-quoted
+        # (no -z), so the output is ASCII and a file name in any encoding survives `run`'s strict decode.
+        listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
+                            f"{remote}/{base}...HEAD", "--"])
+        touched = [name for name in map(_unquote_path, (listed or "").splitlines()) if name.startswith(f"{folder}/")]
+        if not touched:
+            return None
+        if any("\ufffd" in name for name in touched):        # its blobs would all read as "not there"
+            raise decisions.CannotTell(f"a file name under {folder}/ is not UTF-8")
+        default = _default_branch(path, run)
+        if not default:
+            raise decisions.CannotTell("could not read the default branch")
+        default_ref = f"refs/remotes/{remote}/{default}"
+        run(path, ["git", "rev-parse", "--verify", default_ref])     # an unknown rev reads as "not there" below
+        merge_base = run(path, ["git", "merge-base", f"{remote}/{base}", "HEAD"])
+        specs = [f"{rev}:{name}" for name in touched for rev in (merge_base, "HEAD", default_ref)]
+        blobs = decisions.read_blobs(path, specs)
+        refused = decisions.change_refusals(
+            [(name, *blobs[3 * i:3 * i + 3]) for i, name in enumerate(touched)])
+    except Exception as exc:                  # noqa: BLE001 - an unjudged record change is never pushed
+        return f"REFUSED: cannot tell whether this branch changes an accepted decision record: {exc}{tail}"
+    if not refused:
+        return None
+    return (f"REFUSED: this branch accepts or changes an accepted decision record: {'; '.join(refused)}; a person "
+            f"opens that PR, not `work.py pr`{tail}")
+
+
 def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
     """Push the branch and open (or re-find) its PR. Refuses on an unclean or empty branch — or one
     missing the plan or research dossier it is meant to be read against (#1548, #1801) — rather than
@@ -5663,6 +5782,9 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
     if sealed_refusal:
         return sealed_refusal
 
+    adr_refusal = _adr_record_refusal(sdlc_dir, rec, run)     # #665: before anything leaves this machine
+    if adr_refusal:
+        return adr_refusal
     refusal = (_hs_push_stop(sdlc_dir, config, rec, f"git push -u {remote} {rec['branch']}")
                or _hs_diff_stop(config, run, path, ["git", "diff", f"{remote}/{base}...HEAD"], ("tamper_oversight",)))
     if refusal:

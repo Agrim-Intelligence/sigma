@@ -31,6 +31,9 @@ USAGE = ("usage: sysgraph.py validate <file> [--max-bytes N]\n"
 _VERSION_RE = re.compile(r"^[0-9]{1,3}\.[0-9]{1,3}$")
 _TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+#: Unanchored on purpose: used with fullmatch only, because `$` accepts a trailing newline.
+_BLOB_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _SCHEME_RE = re.compile(r"^https?://")
 
@@ -185,10 +188,11 @@ def _check_entry(entry, schema, where, out):
         if not (isinstance(t, str) and len(t) <= 20 and _TIME_RE.match(t)):
             bad("extracted_at", "must be YYYY-MM-DDTHH:MM:SSZ (got %s)" % json.dumps(_echo(t)))
     requires = rule["requires"] if rule is not None else []
-    if "file" in entry or "file" in requires:
+    # A blob names the bytes of one file, so it means nothing without `file`.
+    if "file" in entry or "file" in requires or "blob" in entry:
         f = entry.get("file")
         if "file" not in entry:
-            bad("file", "required for %s evidence" % source)
+            bad("file", "required for %s evidence" % source if "file" in requires else "required with blob")
         elif not isinstance(f, str) or not f or len(f) > lim["file"]:
             bad("file", "must be a non-empty string of at most %d characters" % lim["file"])
         elif f.startswith("/") or f.startswith("\\") or _DRIVE_RE.match(f) or ".." in f.replace("\\", "/").split("/"):
@@ -198,13 +202,14 @@ def _check_entry(entry, schema, where, out):
             bad("line", "required for %s evidence" % source)
         elif type(entry["line"]) is not int or entry["line"] < 1:
             bad("line", "must be an integer of at least 1 (got %s)" % _echo(entry["line"]))
-    commit_ok = False
     if "commit" in entry:
         c = entry["commit"]
-        if isinstance(c, str) and len(c) == 40 and _COMMIT_RE.match(c):
-            commit_ok = True
-        else:
+        if not (isinstance(c, str) and len(c) == 40 and _COMMIT_RE.match(c)):
             bad("commit", "must be 40 lowercase hex characters (got %s)" % json.dumps(_echo(c)))
+    if "blob" in entry:
+        b = entry["blob"]
+        if not (isinstance(b, str) and _BLOB_RE.fullmatch(b)):
+            bad("blob", "must be 40 or 64 lowercase hex characters (got %s)" % json.dumps(_echo(b)))
     if "url" in entry:
         u = entry["url"]
         if not isinstance(u, str) or len(u) > lim["url"]:
@@ -223,9 +228,78 @@ def _check_entry(entry, schema, where, out):
             bad("version", "must be a non-empty string of at most %d characters" % lim["version"])
     url_ok = isinstance(entry.get("url"), str) and bool(entry.get("url"))
     ver_ok = isinstance(entry.get("version"), str) and bool(entry.get("version"))
-    if not (commit_ok or (url_ok and ver_ok)) and "commit" not in entry:
-        out.add("%s: anchor: needs commit, or url with version (url present: %s, version present: %s)"
-                % (where, "url" in entry, "version" in entry))
+    url_anchor = rule is None or rule.get("url_anchor", True)
+    # `commit` or `blob` anchors an entry; a bad one already has its own finding, and so does a blob without `file`.
+    if "commit" not in entry and "blob" not in entry and not (url_ok and ver_ok and url_anchor):
+        if url_anchor:
+            out.add("%s: anchor: needs commit, blob, or url with version (url present: %s, version present: %s)"
+                    % (where, "url" in entry, "version" in entry))
+        else:
+            out.add("%s: anchor: needs commit or blob; url with version does not anchor %s evidence"
+                    % (where, source))
+
+
+def _attribute_problem(value, rule, limits):
+    """Why `value` breaks a node attribute rule, or None."""
+    def is_text(v):
+        return isinstance(v, str) and 1 <= len(v) <= limits["text"]
+
+    kind = rule["kind"]
+    if kind == "text":
+        return None if is_text(value) else "must be a string of 1 to %d characters" % limits["text"]
+    if kind == "texts":
+        if isinstance(value, list) and len(value) <= limits["list"] and all(is_text(v) for v in value):
+            return None
+        return "must be a list of at most %d strings of 1 to %d characters" % (limits["list"], limits["text"])
+    if kind == "enum":
+        return None if value in rule["values"] else "must be one of %s" % ", ".join(rule["values"])
+    if kind == "date":
+        return None if isinstance(value, str) and _DATE_RE.fullmatch(value) else "must be YYYY-MM-DD"
+    return "has no rule this reader knows"
+
+
+def _check_attributes(node, ntype, schema, where, out):
+    for name, rule in schema["attributes"].get(ntype, {}).items():
+        if name not in node:
+            if rule["required"]:
+                out.add('%s: "%s": required for %s nodes' % (where, name, ntype))
+            continue
+        problem = _attribute_problem(node[name], rule, schema["limits"])
+        if problem:
+            out.add('%s: "%s": %s (got %s)' % (where, name, problem, json.dumps(_echo(node[name]))))
+
+
+def _endpoint_problem(etype, src, dst, rule):
+    """The finding text when two well-formed ids are outside `etype`'s endpoint set, or None.
+
+    Types are read from the id prefixes, so an end outside the fragment is checked too.
+    """
+    froms = rule.get("from", rule.get("members"))
+    tos = rule.get("to", rule.get("members"))
+    a, b = src.partition(":")[0], dst.partition(":")[0]
+    same = rule.get("same_type", False)
+    if a in froms and b in tos and (a == b or not same):
+        return None
+    return "endpoints: %s cannot join %s -> %s (from: %s; to: %s%s)" % (
+        etype, a, b, ", ".join(froms), ", ".join(tos), "; same type" if same else "")
+
+
+def _check_supersession(decisions, incoming, required, schema, out):
+    """A decision's `superseded` status and the `supersedes` edges pointing at it must agree.
+
+    Only nodes in this fragment are judged. A status outside the enum on a targeted node is left to the
+    attribute finding that already names it.
+    """
+    for nid, (i, node) in decisions.items():
+        where = "nodes[%d] (%s)" % (i, _echo(nid))
+        status = node.get("status")
+        if status == "superseded":
+            if nid not in incoming:
+                out.add('%s: "status": is superseded but no supersedes edge points to it' % where)
+        elif nid in required:
+            if "status" in node and status not in schema["attributes"][node["type"]]["status"]["values"]:
+                continue
+            out.add('%s: "status": must be superseded, because edges[%d] supersedes it' % (where, required[nid]))
 
 
 def _validate(fragment, schema):
@@ -248,6 +322,9 @@ def _validate(fragment, schema):
         out.add('"edges": must be a list')
         edges = []
     ids = set()
+    decisions = {}  # id -> (index, node) for the types that can be superseded
+    incoming = set()  # ids some supersedes edge points at
+    required = {}  # id -> index of the first well-typed supersedes edge pointing at it
     for i, node in enumerate(nodes):
         where = "nodes[%d]" % i
         if not isinstance(node, dict):
@@ -263,7 +340,11 @@ def _validate(fragment, schema):
             out.add('%s: "type": %s does not match id prefix %s' % (where, ntype, nid.partition(":")[0]))
         if not (isinstance(node.get("name"), str) and node["name"]):
             out.add('%s: "name": must be a non-empty string' % where)
+        if isinstance(ntype, str) and ntype in schema["node_types"]:
+            _check_attributes(node, ntype, schema, where, out)
         if problem is None:
+            if ntype in schema["superseding"] and nid.partition(":")[0] == ntype:
+                decisions.setdefault(nid, (i, node))
             if nid in ids:
                 out.add('%s: "id": duplicate node id %s' % (where, json.dumps(_echo(nid))))
             ids.add(nid)
@@ -277,12 +358,25 @@ def _validate(fragment, schema):
         where = "edges[%d] (%s)" % (i, ident)
         if not (isinstance(etype, str) and etype in schema["edge_types"]):
             out.add('%s: "type": unknown edge type %s' % (where, json.dumps(_echo(etype))))
+        good = {}
         for label, end in (("from", src), ("to", dst)):
             problem = _id_problem(end, schema)
             if problem:
                 out.add('%s: "%s": %s' % (where, label, problem))
-            elif end not in ids:
+                continue
+            good[label] = end
+            if end not in ids:
                 dangling += 1
+        rule = schema["endpoints"].get(etype) if isinstance(etype, str) else None
+        mismatch = None
+        if rule is not None and len(good) == 2:
+            mismatch = _endpoint_problem(etype, src, dst, rule)
+            if mismatch:
+                out.add("%s: %s" % (where, mismatch))
+        if etype == "supersedes" and "to" in good:
+            incoming.add(dst)
+            if len(good) == 2 and not mismatch:
+                required.setdefault(dst, i)
         evidence = edge.get("evidence")
         if evidence is None or evidence == [] or evidence == {}:
             out.add("%s: no evidence" % where)
@@ -293,6 +387,7 @@ def _validate(fragment, schema):
         else:
             for j, entry in enumerate(evidence):
                 _check_entry(entry, schema, "edges[%d].evidence[%d] (%s)" % (i, j, ident), out)
+    _check_supersession(decisions, incoming, required, schema, out)
     return out, dangling
 
 
@@ -306,7 +401,11 @@ _SCHEMA_CACHE = {}
 
 
 def premise_eligible(edge, schema=None):
-    """True only if at least one evidence entry comes from a premise-eligible (non-model) source."""
+    """True only if at least one evidence entry comes from a premise-eligible (non-model) source.
+
+    A source marked `intent_only` (`doc`) counts only on an edge type listed in `intent_edges`: a written
+    record says what was meant, not what the code does.
+    """
     if not isinstance(edge, dict) or not isinstance(edge.get("evidence"), list):
         return False
     if schema is None:
@@ -314,11 +413,14 @@ def premise_eligible(edge, schema=None):
             _SCHEMA_CACHE[1] = load_schema(1)
         schema = _SCHEMA_CACHE[1]
     sources = schema["evidence"]["sources"]
+    etype = edge.get("type")
+    intent = isinstance(etype, str) and etype in schema["intent_edges"]
     for entry in edge["evidence"]:
         if isinstance(entry, dict):
             s = entry.get("source")
             if isinstance(s, str) and s in sources and sources[s]["premise_eligible"]:
-                return True
+                if intent or not sources[s].get("intent_only"):
+                    return True
     return False
 
 
