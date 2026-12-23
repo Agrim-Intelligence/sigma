@@ -16,9 +16,9 @@
       "sha256": "efe57bf4b2612b3c544a5476c7ddce904b79ac36a7e6f22a12dfbdfdaefbf1de"
     },
     "witness.jsonl": {
-      "bytes": 64304,
-      "lines": 177,
-      "sha256": "e9a49a6c5cd8a069bc5f3e49fcf2beb999b77b34af36c600b00c2c1f7c90f0c2"
+      "bytes": 73943,
+      "lines": 202,
+      "sha256": "ccf679afa1f3faed34171450075c844c9071d99c7415c0a64a7c5e17c781089f"
     }
   },
   "goal": "2488"
