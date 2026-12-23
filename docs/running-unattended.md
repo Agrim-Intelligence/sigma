@@ -18,6 +18,8 @@ In the drill, 3 of 5 loop runs worked around it and 2 stopped with nothing done.
 - **Headless runs:** pre-allow the loop's own commands, `Bash(python3 *)`, `Bash(git *)` and `Bash(gh *)`,
   in the project's `.claude/settings.local.json` (a gitignored, per-machine file), and pass a literal
   numeric pid for `--session-pid` instead of `"$PPID"`. Run it on a scratch or trusted repository first.
+  These three rules allow far more than the loop's commands: `/sigma-doctor` and `loop.py start` report
+  them as host config rule R6. It is a report, not a block.
 - **Never** add a wildcard delete such as `Bash(rm -rf *)` to make prompts go away. A narrow rule scoped to
   a scratch directory is the safe form.
 - A repository you did not write can carry its own `.sdlc/config.json`. Sigma now refuses repository-supplied
