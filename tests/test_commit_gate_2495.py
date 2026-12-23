@@ -194,11 +194,9 @@ def test_ordinary_code_and_prose_neither_refuse_nor_warn(stops, warns, path):
 
 
 def test_a_template_with_a_literal_glued_on_is_still_judged(stops):
-    for row in ('token = f"{prefix}-%s"', 'token = "${prefix}%s"', 'token = "%%s-%s"', 'token = "{{ x }}%s"',
-                'token = "$(cmd)%s"', 'token = "[REDACTED]%s"', 'token = "<name>%s"', 'token = "%%(x)s%s"',
-                'token = "$NAME-%s"'):
-        assert stops(TEST, row % _secret()) == [1], row
-        assert stops(CODE, row % _word(8)) == [1], row
+    for form in ("{prefix}-", "${prefix}", "%s-", "{{ x }}", "$(cmd)", "[REDACTED]", "<name>", "%(x)s", "$NAME-"):
+        assert stops(TEST, f'token = "{form}{_secret()}"') == [1], form
+        assert stops(CODE, f'token = "{form}{_word(8)}"') == [1], form
 
 
 def test_every_template_form_alone_passes(stops):
@@ -278,11 +276,11 @@ def test_an_open_value_in_a_comment_does_not_run_into_the_code_below(stops):
 
 def test_a_shell_default_is_a_literal_and_a_variable_default_is_not(stops):
     for path in ("docker-compose.yml", "run.sh"):
-        for row in ('password: "${APP_X:-%s}"', "password=${APP_X:-%s}", 'password="${APP_X-%s}"', "password=${APP_X:=%s}"):
+        for row in ('password: "${X:-%s}"', "password=${X:-%s}", 'password="${X-%s}"', "password=${X:=%s}"):
             assert stops(path, row % _word()) == [1], row
             assert stops(path, row % _secret()) == [1], row
         for default in ("", "$OTHER_NAME", "${OTHER_NAME}"):
-            assert stops(path, f'password: "${{APP_LONG_NAME:-{default}}}"') == [], default
+            assert stops(path, 'password: "${%s:-%s}"' % ("APP_LONG_NAME", default)) == [], default
     assert stops("a.ts", "const token = `${total-discount}`;") == []
 
 
