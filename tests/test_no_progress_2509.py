@@ -69,7 +69,7 @@ class Project:
         (self.sdlc / "goals" / (GOAL + ".md")).write_text("---\nstatus: in_progress\n---\nfix it\n")
         (self.root / "a.txt").write_text("a\n")
         git(self.root, "init", "-q")
-        git(self.root, "config", "user.email", "t@example.test")
+        git(self.root, "config", "user.email", "t@example.com")
         git(self.root, "config", "user.name", "t")
         git(self.root, "config", "commit.gpgsign", "false")
         git(self.root, "add", "a.txt")
@@ -177,12 +177,12 @@ def test_park_text_publishes_ids_without_parameters_or_home_paths(p):
     """Ids reach a public comment: the parameter part and home paths do not; the local block keeps them whole."""
     ids = ("tests/t.py::test_load[" + HOME + "/secret-project/cfg.yml]",
            HOME + "/work/acme/tests/test_y.py::test_a",
-           "tests/t.py::test_h[build-box-17.internal-jdoe@corp.example]",
-           "tests/t.py::test_s[build-box-18.internal - zed@corp.example]")
+           "tests/t.py::test_h[build-box-17.internal-jdoe@example.com]",
+           "tests/t.py::test_s[build-box-18.internal - zed@example.com]")
     p.set(out=ids_output(*ids).replace("AssertionError", "OSError: tail-marker-41 /srv/tail-dir"))
     assert reds(p, 3).returncode == 7
     queue = p.queue()
-    for piece in ("jdoe", "secret-project", "acme", "build-box", "corp.example", "zed", "tail-marker-41",
+    for piece in ("jdoe", "secret-project", "acme", "build-box", "example.com", "zed", "tail-marker-41",
                   "tail-dir"):
         assert piece not in queue
     for shown in ("tests/t.py::test_load[…]", "tests/t.py::test_h[…]", "tests/t.py::test_s[…]", "[path]"):
