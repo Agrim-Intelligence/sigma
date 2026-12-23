@@ -245,7 +245,7 @@ def commit_relaxed_path(path, weak=()):
 
 def commit_verdict(kind, path, weak=()):
     """"stop", "warn" or "" for one finding's kind in one file. `None` as the kind is any other rule. `weak` is
-    `commit_relaxed_path`'s: it can turn only `literal` and `word` into a warning."""
+    `commit_relaxed_path`'s: of what stops, it turns only `literal` and `word` into a warning."""
     if kind in (None, "random"):
         return "stop"
     relaxed = commit_relaxed_path(path, weak)

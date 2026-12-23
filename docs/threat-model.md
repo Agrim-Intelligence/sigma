@@ -244,8 +244,9 @@ refusal says how many entries it ignored. The refusal never prints a line hash.
 repo-relative directories such as `pkg/scripts`, for test tooling that lives inside a package. Under one, the two
 weak rows of the table (a quoted literal, or an unquoted whole value, of 8 or more characters) warn as they do in a
 test. A value that looks random, a provider key, a secret-shaped name and every other rule still refuse there. The
-cost: a real but weak password committed under a listed directory is only warned about, so list test tooling, never
-product code. An entry is an OPERATOR ruling, as above: an agent never writes one itself. It matches whole path
+cost: under a listed directory a real but weak password is only warned about, and so is a quoted random value that does
+not look real: 25% of values of 8 random letters and digits, 6% at 16, and 32% of 16-character values with symbols
+(measured, 5,000 each). So list test tooling, never product code. `/sigma-doctor` flags an entry that is no directory. An entry is an OPERATOR ruling, as above: an agent never writes one itself. It matches whole path
 parts, case-sensitively, so `pkg/scripts` covers neither `pkg/scripts2` nor `other/pkg/scripts`; one trailing slash
 is allowed. A glob character, an empty string or part, `.`, `..`, an absolute or `~` path, a backslash, outer white
 space or anything but a string is ignored and counted in the refusal and by `/sigma-doctor`, and opens nothing.

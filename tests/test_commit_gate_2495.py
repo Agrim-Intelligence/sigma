@@ -428,13 +428,20 @@ def test_the_weak_path_setting_is_an_operators_everywhere_it_is_named(warns):
         assert "work.weak_secret_paths" in (ROOT / page).read_text(), page
 
 
-def test_the_doctor_shows_the_weak_path_setting_only_when_it_is_written():
+def test_the_doctor_shows_the_weak_path_setting_only_when_it_is_written(tmp_path):
     doctor = _mod("../../sigma-doctor/scripts/doctor")
     assert doctor.weak_secret_path_rows({}) == [] and doctor.weak_secret_path_rows(_weak_cfg([])) == []
     good, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts"]))
     assert good["ok"] and "pkg/scripts" in good["name"]
     bad, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts", "*"]))
     assert not bad["ok"] and "1" in bad["name"] and "weak_secret_paths" in bad["fix"]
+    (tmp_path / "pkg" / "scripts").mkdir(parents=True)
+    (tmp_path / "pkg" / "a.py").write_text("")
+    good, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts"]), tmp_path)
+    assert good["ok"]
+    for entry in ("pkg/a.py", "pkg/script"):                       # a file and a mistyped name cover nothing
+        row, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts", entry]), tmp_path)
+        assert not row["ok"] and entry in row["fix"] and "pkg/scripts," not in row["fix"], entry
 
 
 # --- 6. the gesture: work.py commit in a real repository -------------------------------------------
