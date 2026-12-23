@@ -173,7 +173,7 @@ separators are `=`, `:`, `:=`, `=>` and TypeScript's `?:` and `!:`.
 - **A warning** is one stderr line per file from `work.py commit`: rule, file, line and column, never the
   value. The commit lands. `work.py checkpoint` applies the same refusals and prints no warnings.
 - **A value that goes on** (an open bracket or quote, or a trailing `\`, `=`, `??`, `||`, `&&`, `+`, `?:`, `or`,
-  `and`, `if`, `else`, `do`) is read on into the next adjacent added rows, 20 at most after the last secret-like name, and a literal there is refused
+  `and`, `if`, `else`, `do`) is read on into the next adjacent added rows, 20 at most, and a literal there is refused
   where it stands. The key line of a wrapped call passes. A `,` or `;`, or a closing bracket, ends the value,
   and so does a `{` directly after the separator: a mapping's fields have names of their own.
 
@@ -192,12 +192,12 @@ fixed seed, before and after. The earlier gate refused each shape below unless a
 - A `$` followed by a word, at the start of a password or after a symbol, reads as a variable, so `"$<word><2 digits>"`
   passes. A weak `<word>` or `{word}` reads as a placeholder.
 - A weak literal given to another argument (`<key> = f(name="<word>")`), any literal after a `,` that ends the
-  value, a mapping's own fields, and a value more than 20 rows below the last secret-like name.
+  value, a mapping's own fields, and a value more than 20 rows below its key.
 - A weak word in a YAML flow list (`<key>: [<word>]`), and an unquoted value in config with a quote in its middle
   when neither side of it is random or long enough on its own.
 - A random value after a secret-like name in a comment of a code file, unquoted: judged as a name, so only a strongly
   random one is refused (83.3% at 20 letters and digits).
-- A run of 7 to 12 lower-case hex characters that is not the first word of an unquoted value reads as an abbreviated
+- In code and documents, a run of 7 to 12 lower-case hex characters that is not the first word of an unquoted value reads as an abbreviated
   commit hash.
 - A weak `name=value` inside a string of a code file, such as a connection string, under 8 characters or
   with no digit.

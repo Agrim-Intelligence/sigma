@@ -177,6 +177,7 @@ COMMIT_FIXTURE_VALUES = frozenset({"AKIAIOSFODNN7EXAMPLE"})  # leak-scan: allow 
 #   mixed    an unquoted value that `looks_real` but may be a name (`token2`), and
 #   word     any other unquoted value of `WEAK_LENGTH`+ characters that is the whole value: a literal in
 #            config, shell and unlisted files, a name in a code file.
+#   hash     7 to 12 lower-case hex characters later in an unquoted value: a commit hash in code and documents.
 # What this lets through on purpose is listed in docs/threat-model.md.
 WEAK_LENGTH = 8
 #: Rows a value left open may run on for; past it the scan gives up rather than read a whole file as one value.
@@ -249,7 +250,7 @@ def commit_verdict(kind, path):
             return ""
         if str(path or "").endswith(_PROSE_SUFFIXES):
             return "warn" if kind == "mixed" and relaxed else ""
-        if kind == "mixed":
+        if kind in ("mixed", "hash"):
             return "stop"
     return "warn" if relaxed else "stop"
 
@@ -330,8 +331,9 @@ def _unquoted_kind(text, start, end, in_string, commented):
     if _strongly_random(left):
         return "random"
     whole = bool(_ENDS.match(text, match.end()))
-    if len(left) >= 4 and looks_real(left):
-        if in_string and len(left) >= WEAK_LENGTH and "(" not in match.group():
+    head = _without_templates(re.split(r"[&<>]", match.group(), maxsplit=1)[0]).strip(",;:()[]{}")
+    if len(head) >= 4 and looks_real(head):     # `<value>&next=1`: the part before the symbol is a value too
+        if in_string and len(head) >= WEAK_LENGTH and "(" not in match.group():
             return "random"                 # text inside a string literal is no name, whatever the file
         return "mixed" if whole or not commented else None
     if (whole and len(left) >= WEAK_LENGTH
@@ -358,9 +360,9 @@ _TOKEN = re.compile(r"(?P<block>/\*.*?(?:\*/|\Z))|(?P<comment>//|(?:^|(?<=\s))#)
 #: after a `?` (a ternary); alone it ends a Python block opener or a YAML key.
 _TRAILING_OPERATOR = re.compile(r"(?:\\|=|\?:?|:|\+|\|\||&&|(?<![\w.$])(?:or|and|if|else|do(?:[ \t]{0,8}\|[^|]{0,40}\|)?))\Z")
 _COMMENT_LEAD = re.compile(r"[ \t]*(?:#|//|\*)?")
-#: An abbreviated commit hash later in a value is a reference (`token: see commit <hash>`), not a secret.
+#: In code and documents an abbreviated commit hash later in a value is a reference (`token: see commit <hash>`).
 _COMMIT_HASH = re.compile(r"[0-9a-f]{7,12}")
-_KINDS = (None, "random", "literal", "mixed", "word")          # strictest first
+_KINDS = (None, "random", "hash", "literal", "mixed", "word")          # strictest first
 
 
 def _fixture(text):
@@ -393,11 +395,13 @@ def _keys(text):
 
 class _Value:
     """One value being read: `column` of its key, the bracket `depth` it started at, `direct` while the next
-    literal IS the value (only openers since the separator or an assigning `=`), `asked` after a `?`."""
-    __slots__ = ("column", "depth", "direct", "asked")
+    literal IS the value (only openers since the separator or an assigning `=`), `asked` after a `?`, and the
+    `rows` it may still go on for."""
+    __slots__ = ("column", "depth", "direct", "asked", "rows")
 
     def __init__(self, column, depth):
         self.column, self.depth, self.direct, self.asked = column, depth, True, False
+        self.rows = CARRY_ROWS
 
 
 class CommitRows:
@@ -405,12 +409,11 @@ class CommitRows:
 
     It keeps what one row cannot show: a value left open (a bracket, a quote, a trailing operator) goes on
     in the next ADJACENT added row, so the literal of a wrapped call is judged where it stands (#2495).
-    `new_file()` starts afresh. Work is linear in the row: each key is judged once and one scan visits each
-    token once."""
+    `new_file()` starts afresh. Work is linear in the row, each key judged once and each token visited once, and linear in the rows,
+    because a value is open for `CARRY_ROWS` rows at most."""
 
     def __init__(self):
-        self._line, self._left, self._commented, self._in_comment = None, 0, False, False
-        self._private = False
+        self._line, self._commented, self._in_comment, self._private = None, False, False, False
         self._stack, self._depth, self._quote = [], 0, None
 
     def new_file(self):
@@ -439,17 +442,16 @@ class CommitRows:
 
     def _values(self, line, text):
         self._commented = bool(_COMMENT_ROW.match(text))
-        if (self._line is None or line != self._line + 1 or self._left <= 0
+        if (self._line is None or line != self._line + 1
                 or self._in_comment and not self._commented and not self._private):  # the comment ended
             self._stack, self._depth, self._quote = [], 0, None
-        self._line = line
+        self._line, self._stack = line, [value for value in self._stack if value.rows > 0]
         keys = _keys(text)
         if not keys and not self._stack:
             return []
         if not self._stack:
             # `#name` may be a commented-out line or a JavaScript private field: either way it goes on
             self._in_comment, self._private = self._commented, bool(_PRIVATE_FIELD.match(text))
-        self._left = CARRY_ROWS if keys else self._left - 1        # counted from the last key
         return self._direct(text, keys) + self._scan(text, keys)
 
     def _direct(self, text, keys):
@@ -479,6 +481,7 @@ class CommitRows:
         out, stack, depth, pos, index, ended = [], self._stack, self._depth, 0, 0, None
         for value in stack:
             value.column = None             # a literal on this row is reported where it stands
+            value.rows -= 1
         closing, self._quote = self._quote, None
         if stack and not closing and self._in_comment:
             pos = _COMMENT_LEAD.match(text).end()
@@ -536,9 +539,9 @@ class CommitRows:
                 stack = []
             elif what in ("word", "other", "ask") and token.group() not in ("\\", "&"):
                 run = _SEGMENT.match(text, token.start()) if what == "word" else None
-                if (run and _strongly_random(run.group()) and not _fixture(run.group())
-                        and not _COMMIT_HASH.fullmatch(run.group())):
-                    out.append((token.start() if top.column is None else top.column, "random"))
+                if (run and _strongly_random(run.group()) and not _fixture(run.group())):
+                    out.append((token.start() if top.column is None else top.column,
+                                "hash" if _COMMIT_HASH.fullmatch(run.group()) else "random"))
                 top.direct, top.asked = False, top.asked or what == "ask"
         stack, depth, code = ended or (stack, depth, text)
         code = code.rstrip()

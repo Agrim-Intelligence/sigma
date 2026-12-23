@@ -301,9 +301,31 @@ def test_symbols_and_wrappers_do_not_hide_a_value(stops):
 
 
 def test_a_commit_hash_in_prose_is_no_secret_but_a_longer_word_is(stops):
+    for path in (CONFIG, "tests/app.yml"):                         # in config it is a value
+        assert stops(path, "Authorization: Token a1b2c3d4e5f6") == [1], path
     for length in (7, 12):
         assert stops("README.md", "token: see commit a1b2c3d4e5f6"[:18 + length]) == [], length
     assert stops("README.md", f"token: see {_secret(13, '0123456789abcdef')}") == [1]
+
+
+def test_a_value_before_an_ampersand_is_judged_on_its_own(stops):
+    for path in (CODE, TEST):
+        assert stops(path, f'u = "https://h.example/?token={_dated()}&a=1"') == [1], path
+    assert stops("tests/run.sh", f"token={_dated()}&& run") == [1]
+    assert stops("run.sh", "tool --token=$TOKEN>/tmp/out1") == []
+    assert stops(CODE, 'x = "token:<b1>value2</b1>"') == []
+
+
+def test_values_that_never_close_do_not_pile_up():
+    for row in ("token = (", "token = x or"):
+        took = []
+        for count in (1000, 8000):
+            rows, started = S.CommitRows(), time.perf_counter()
+            for n in range(1, count + 1):
+                rows.findings(n, row)
+            took.append(time.perf_counter() - started)
+            assert len(rows._stack) <= S.CARRY_ROWS + 1, row        # and its own row
+        assert took[1] < 24 * took[0], (row, took)
 
 
 # --- 5. which files only warn -----------------------------------------------------------------------
