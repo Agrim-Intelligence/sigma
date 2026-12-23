@@ -61,6 +61,8 @@ def _plant(rule, home, proj):
     elif rule == "R4":
         _put(proj / ".mcp.json", {"mcpServers": {"a": {"command": "/opt/tool/bin/run",
                                                        "env": {"SERVICE_API_KEY": _filler()}}}})
+    elif rule == "R6":
+        _put(proj / ".claude" / "settings.json", {"permissions": {"allow": ["Bash(git push:*)"]}})
     elif rule == "R5":
         (home / ".codex").mkdir()
         (home / ".codex" / "config.toml").write_text('approval_policy = "never"\nsandbox_mode = "danger-full-access"\n')
@@ -75,7 +77,7 @@ def _clean(home, proj):
     (home / ".codex" / "config.toml").write_text('approval_policy = "on-request"\nsandbox_mode = "workspace-write"\n')
 
 
-@pytest.mark.parametrize("rule", ["R1", "R2", "R3", "R4", pytest.param("R5", marks=NEEDS_TOMLLIB)])
+@pytest.mark.parametrize("rule", ["R1", "R2", "R3", "R4", pytest.param("R5", marks=NEEDS_TOMLLIB), "R6"])
 def test_each_rule_fires_alone(tmp_path, rule):
     home, proj = _dirs(tmp_path)
     _plant(rule, home, proj)
@@ -345,3 +347,64 @@ def test_doctor_scanner_fault_is_one_unknown_row(tmp_path, monkeypatch):
     assert rows == [{"name": "host config scan: not scanned: scanner error", "ok": False,
                      "fix": "run host_config_scan.py directly to see the fault", "level": "UNKNOWN"}]
     assert _SENTINEL not in json.dumps(rows)
+
+
+# #2504: R6. The names are literals here, never read from the module, so removing a name from the
+# module cannot also remove its own case.
+_BROAD_NAMES = ["python", "python3", "python3.12", "python*", "node", "bash", "sh", "npx", "uv", "uv run",
+                "git", "git push", "gh", "gh api"]
+_WILDCARDS = [" *", ":*", "*"]
+_SETTINGS = [("proj", "settings.json", ".claude/settings.json"),
+             ("proj", "settings.local.json", ".claude/settings.local.json"),
+             ("home", "settings.json", "~/.claude/settings.json")]
+
+
+@pytest.mark.parametrize("where,name,shown", _SETTINGS, ids=["project", "local", "user"])
+@pytest.mark.parametrize("wildcard", _WILDCARDS)
+@pytest.mark.parametrize("command", _BROAD_NAMES)
+def test_r6_reports_each_broad_rule(tmp_path, command, wildcard, where, name, shown):
+    home, proj = _dirs(tmp_path)
+    base = proj if where == "proj" else home
+    _put(base / ".claude" / name, {"permissions": {"allow": ["Bash(%s%s)" % (command, wildcard)]}})
+    result = _mod().scan(proj, home=home)
+    assert [(f["rule"], f["severity"], f["file"]) for f in result["findings"]] == [("R6", "medium", shown)], result
+
+
+@pytest.mark.parametrize("allow", [
+    "Bash(git status:*)", "Bash(git status *)", "Bash(gh pr *)", "Bash(gh api repos/o/r *)",
+    "Bash(python3 script.py)", "Bash(python3)", "Bash(git)", "Bash(uv run)", "Bash(gitk *)",
+    "Bash(shellcheck *)", "Bash(nodemon:*)", "Bash(git pushx *)", "Bash(uv runx *)",
+    "Bash(python3-config *)", "Bash(git *) x", "NotBash(git *)", "Read(git *)"])
+def test_r6_narrow_rules_are_silent(tmp_path, allow):
+    home, proj = _dirs(tmp_path)
+    _put(proj / ".claude" / "settings.json", {"permissions": {"allow": [allow]}})
+    assert _mod().scan(proj, home=home)["findings"] == []
+
+
+def test_r6_skips_non_string_entry(tmp_path):
+    home, proj = _dirs(tmp_path)
+    _put(proj / ".claude" / "settings.json", {"permissions": {"allow": [5, None, "  Bash(git *)  "]}})
+    result = _mod().scan(proj, home=home)
+    assert _rules(result) == ["R6"] and result["not_scanned"] == [], result
+
+
+def test_r6_value_is_not_echoed(tmp_path):
+    home, proj = _dirs(tmp_path)
+    _put(proj / ".claude" / "settings.json", {"permissions": {"allow": ["Bash(python3.12 *)"]}})
+    m = _mod()
+    result = m.scan(proj, home=home)
+    assert len(result["findings"]) == 1, result
+    finding = result["findings"][0]
+    assert sorted(finding) == ["file", "fix", "rule", "severity"] and finding["fix"] == m.RULES["R6"][2]
+    assert "python3.12" not in json.dumps(result) + "\n".join(m.lines(result))
+
+
+def test_r6_is_documented():
+    skill = ROOT / "skills" / "sigma-doctor"
+    reference = skill / "references" / "host-config.md"
+    assert reference.is_file()
+    text = reference.read_text(encoding="utf-8")
+    assert "R6" in text
+    assert "\n## Not detected\n" in text
+    assert "(references/host-config.md)" in (skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "R6" in (ROOT / "docs" / "running-unattended.md").read_text(encoding="utf-8")
