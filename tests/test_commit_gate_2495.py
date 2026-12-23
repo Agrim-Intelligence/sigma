@@ -439,7 +439,7 @@ def test_the_doctor_shows_the_weak_path_setting_only_when_it_is_written(tmp_path
     (tmp_path / "pkg" / "a.py").write_text("")
     good, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts"]), tmp_path)
     assert good["ok"]
-    for entry in ("pkg/a.py", "pkg/script"):                       # a file and a mistyped name cover nothing
+    for entry in ("pkg/a.py", "pkg/script", "x" * 5000):           # a file, a mistyped name, a name no disk holds
         row, = doctor.weak_secret_path_rows(_weak_cfg(["pkg/scripts", entry]), tmp_path)
         assert not row["ok"] and entry in row["fix"] and "pkg/scripts," not in row["fix"], entry
 

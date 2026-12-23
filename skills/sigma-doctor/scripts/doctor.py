@@ -5731,7 +5731,7 @@ def weak_secret_path_rows(cfg, root=None):
         return []
     if not prefixes and not ignored:
         return []
-    absent = [p for p in prefixes if root is not None and not (pathlib.Path(root) / p).is_dir()]
+    absent = [p for p in prefixes if root is not None and not os.path.isdir(os.path.join(root, p))]
     fixes = []
     if ignored:
         fixes.append("%d entr%s opened nothing: a valid one is an exact repo-relative directory such as pkg/scripts, "
