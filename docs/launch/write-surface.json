@@ -1577,6 +1577,38 @@
       "risk": "medium"
     },
     {
+      "path": "skills/sigma-loop/scripts/footprint.py",
+      "function": "_comment_for_pick",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "contention.mode not `off` (default `shadow`) and contention.share written `comment` (default `none`); reached only at pick, for another in-flight issue with an updatedAt, when the picked goal has a declared footprint; writes one cache file, .sdlc/state/footprints/_comments.cache, bounded to the in-flight goals",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/footprint.py",
+      "function": "_log",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "contention.mode not `off` (default `shadow`, so on by default) and the goal has a footprint (at pick and plan start a declared one; at `work.py pr`/`merge` a declared or recorded one); writes .sdlc/state/contention-shadow.jsonl, rotated once at 1 MiB, and its .meta.json",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/footprint.py",
+      "function": "_prune",
+      "rule": "fs-remove",
+      "count": 1,
+      "gate": "contention.mode not `off` (default `shadow`, so on by default); reached only at pick for a goal with a declared footprint; unlinks only .sdlc/state/footprints/*.json older than 30 days whose goal is neither in flight nor the one being picked",
+      "risk": "high"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/footprint.py",
+      "function": "save_record",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "writes only .sdlc/state/footprints/<goal>.json, refusing an unsafe goal name; reached on a new claim, plan start and `work.py pr`/`merge` only when contention.mode is not `off` (default `shadow`, so on by default), and from the explicit `footprint.py allow` command in any mode",
+      "risk": "medium"
+    },
+    {
       "path": "skills/sigma-loop/scripts/gh_api.py",
       "function": "_write_cache",
       "rule": "fs-remove",
@@ -2295,6 +2327,14 @@
       "count": 2,
       "gate": "discovery.source == github; reached only from the watcher's board back-fill, which requires project.enabled; touches only one file under .sdlc/state",
       "risk": "low"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/sources.py",
+      "function": "footprint_comment",
+      "rule": "gh-api-write",
+      "count": 2,
+      "gate": "contention.share written `comment` (default `none`) and contention.mode not `off`; one marked comment on the goal's own issue, behind the foreign-issue hard stop",
+      "risk": "medium"
     },
     {
       "path": "skills/sigma-loop/scripts/sources.py",

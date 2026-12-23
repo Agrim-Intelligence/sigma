@@ -6,6 +6,8 @@
 # JSON object naming which conditional-risk categories the change touches:
 #   migration -> sigma-migration-check · contract -> sigma-contract-check
 #   sensitive -> sigma-security-review
+#   new-infra -> an accepted decision record, named in the PR (#665; infra_scan.py and its
+#                infra-components.json, needs python3; "not scanned" is said on stderr, never silent)
 # It detects the TRIGGER only; it does not run the risk skills and cannot verify
 # they ran. Consumed by the loop's Research (blast-radius) and Review phases,
 # whose SKILL prose surfaces the matching /sdlc-<risk>-check when a category matches.
@@ -54,6 +56,8 @@ set -uo pipefail
 # the deterministic choice for everything below (byte-wise awk/grep/sort/glob). Guarded by
 # tests/test_risk_detect.py::test_locale_is_pinned_once_and_never_changed_in_a_forked_shell.
 export LC_ALL=C
+# Inherited, these turn `:(glob)` pathspecs literal or make git refuse them, which reads as "nothing found" (#665).
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 SCHEMA="risk-detect/v1"
 
@@ -183,10 +187,12 @@ done < <( {
 # v1 LIMITATION: the `+++` header has no raw/-z form, so a hit on a file whose
 # NAME contains `"`/`\`/control bytes carries git's C-quoted literal in `file`
 # (valid JSON, findable location, not the raw path).
+# QUOTE, DIFF and SPEC say how one feed renders; the new-infra feed below changes all three.
+QUOTE=(); DIFF=(--no-color -U0); SPEC=("${EXCL[@]}")
 emit_combined_diff() {
-  git -C "$PROJECT_DIR" diff --no-color -U0 "${EXCL[@]}" 2>/dev/null
-  git -C "$PROJECT_DIR" diff --cached --no-color -U0 "${EXCL[@]}" 2>/dev/null
-  [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" diff --no-color -U0 "$BASE_RANGE" "${EXCL[@]}" 2>/dev/null
+  git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
+  git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff --cached "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
+  [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff "${DIFF[@]}" "$BASE_RANGE" "${SPEC[@]}" 2>/dev/null
   while IFS= read -r -d '' f; do
     [ -f "$PROJECT_DIR/$f" ] || continue
     grep -Iq . -- "$PROJECT_DIR/$f" 2>/dev/null || continue   # skip binary (C locale, pinned at top)
@@ -194,7 +200,7 @@ emit_combined_diff() {
     # block too — an untracked file gets exactly one hunk, all-added.
     printf 'diff --git a/%s b/%s\n+++ b/%s\n@@ -0,0 +1 @@\n' "$f" "$f" "$f"
     awk '{ print "+" $0 }' "$PROJECT_DIR/$f" 2>/dev/null
-  done < <(git -C "$PROJECT_DIR" ls-files --others --exclude-standard -z "${EXCL[@]}" 2>/dev/null)
+  done < <(git -C "$PROJECT_DIR" ls-files --others --exclude-standard -z "${SPEC[@]}" 2>/dev/null)
   # Completion marker (sigma#244). No diff line can be a bare "#..." (git headers never start with
   # "#", content lines carry a +/-/space prefix), so this can only come from here. If it never
   # reaches the reader, a process in this pipeline DIED, and that must not read as "nothing found".
@@ -265,6 +271,30 @@ done < <(
     }
   '
 )
+
+# -- new infrastructure (#665): its own feed, read by the matcher the review gate uses ------
+# Only the files infra_scan.py can read (`pathspecs`), so no other blob is loaded: the cost grows with the bytes of
+# changed manifests and image files. --text there, so a `-diff`/`binary` attribute or a NUL byte cannot hide a
+# dependency; a user's diff driver, textconv, prefix, rename or inter-hunk settings must not change what is parsed.
+case "$0" in */*) SCRIPT_DIR="${0%/*}" ;; *) SCRIPT_DIR=. ;; esac
+infra_hits() {
+  local specs s
+  specs="$(python3 "$SCRIPT_DIR/infra_scan.py" pathspecs)" && [ -n "$specs" ] || return 1
+  QUOTE=(-c core.quotePath=false)   # as infra_scan.py's _DIFF: a non-ASCII path is reported as it is named
+  DIFF=(-U0 --inter-hunk-context=0 --find-renames --no-ext-diff --no-textconv --no-color --text
+        --src-prefix=a/ --dst-prefix=b/)
+  SPEC=(--)
+  while IFS= read -r s; do SPEC+=("${s%$'\r'}"); done <<< "$specs"
+  emit_combined_diff | python3 "$SCRIPT_DIR/infra_scan.py" detect --repo-root "$PROJECT_DIR"
+}
+if command -v python3 >/dev/null 2>&1 && INFRA="$(infra_hits)"; then
+  while IFS= read -r hline; do
+    [ -n "$hline" ] || continue
+    add_cat "${hline%%$'\t'*}"; append HITS "${hline#*$'\t'}"
+  done <<< "$INFRA"
+else
+  echo "risk-detect: new-infra was not scanned (python3 missing, or infra_scan.py failed)" >&2
+fi
 
 # Still FAIL-OPEN (valid JSON, exit 0), but never SILENT: a dead content scan is named on stderr so
 # a missing category can be told apart from an absent one. Location-free: no path, no diff text.

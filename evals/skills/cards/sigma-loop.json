@@ -18,6 +18,14 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/decisions.py",
+      "role": "gesture"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/infra_scan.py",
+      "role": "gesture"
+    },
+    {
       "path": "skills/sigma-loop/scripts/before_run.py",
       "role": "gesture"
     },
@@ -639,6 +647,10 @@
     },
     {
       "path": "skills/sigma-loop/scripts/render.py",
+      "role": "gesture"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/footprint.py",
       "role": "gesture"
     },
     {
