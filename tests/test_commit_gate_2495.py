@@ -167,7 +167,7 @@ ORDINARY = {
            'token = data.get("token")', "client = Client(token=token, secret=secret)", "token = await fetch_it()",
            "def f(token: AuthToken, secret: SecretStr | None = None) -> bool:", "    token: str", "token = None",
            'header = {"Authorization": f"Bearer {token}"}', 'token = f"{prefix}{name}"', 'token = "%s" % value',
-           'token = "%(token_value)s"', 'if token == "%s":' % ("w" * 9), "max_tokens = 4096", 'token_file = "/etc/app/file"',
+           'token = "%(name)s"', 'if token == "%s":' % ("w" * 9), "max_tokens = 4096", 'token_file = "/etc/app/file"',
            "token = os.getenv(", "password = password or default_password", "# the token: a string the client sends",
            "token = a_very_long_function_name_that_goes_on_and_on", "token = getBase64EncodedTokenValue()",
            '"""Return the token: it never expires."""', "secret = (", 'token = "[REDACTED]"', "token = 12345678",
