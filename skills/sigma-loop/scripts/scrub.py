@@ -446,6 +446,8 @@ class CommitRows:
                 or self._in_comment and not self._commented and not self._private):  # the comment ended
             self._stack, self._depth, self._quote = [], 0, None
         self._line, self._stack = line, [value for value in self._stack if value.rows > 0]
+        if not self._stack:
+            self._depth, self._quote = 0, None
         keys = _keys(text)
         if not keys and not self._stack:
             return []

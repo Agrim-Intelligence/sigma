@@ -328,6 +328,26 @@ def test_values_that_never_close_do_not_pile_up():
         assert took[1] < 24 * took[0], (row, took)
 
 
+def test_a_string_longer_than_the_carry_limit_does_not_break_the_scan(stops):
+    for path, quote in ((CODE, '"""'), ("a.ts", "`")):
+        rows = [f"token = {quote}", *["plain text"] * 25, quote, "token = other_name"]
+        assert stops(path, *rows) == [], quote
+        assert stops(path, *rows[:26], "token = other_name", f'token = "{_secret()}"') == [28], quote
+
+
+def test_no_sequence_of_rows_raises():
+    """An exception refuses the whole commit without naming a line, so no input may raise one."""
+    pieces = ["token", "password", " = ", ": ", "=", "(", ")", "[", "]", "{", "}", '"', "'", "`", '"""', "'''", "\\",
+              '\\"', ",", ";", "#", "//", "/*", "*/", "${", "}", ":-", "$X", "%s", "<a>", "&", "?", " or", " ", "\t", "\r",
+              "word", "a1b2c3", "f", "=>", ":=", "x['token'] = "]
+    rng = random.Random(2495)
+    for _ in range(400):
+        rows = S.CommitRows()
+        for n in range(1, 60):
+            for _rule, column, kind in rows.findings(n, "".join(rng.choices(pieces, k=rng.randint(0, 9)))):
+                assert column >= 1 and kind in S._KINDS
+
+
 # --- 5. which files only warn -----------------------------------------------------------------------
 
 def test_tests_scripts_and_docs_are_told_from_product_files_by_path():
