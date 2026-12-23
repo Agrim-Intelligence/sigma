@@ -99,7 +99,8 @@ def test_a_random_literal_later_in_the_same_value_is_refused(stops):
                     f'token = f(password=cfg.x, default="{_secret()}")',
                     f'token = os.getenv("NAME", "{_dated()}")', f"token = f(name) or {_secret()}"):
             assert stops(path, row) == [1], row[:20]
-    for row in ('token = get("https://api.example.com/v1/token")', 'token = f(name, "step 1 of 2")',
+    for row in ('token = get("https://api.example.com/v1/token")', 'token = get("api/v1/token")',
+                'token = run("password = getBase64EncodedValue()")', 'token = f(name, "step 1 of 2")',
                 f'token = f(name, "{_word(4)}123")'):       # a path, a sentence, and 7 characters
         assert stops(CODE, row) == [], row
 
@@ -117,8 +118,10 @@ def test_the_strong_test_has_three_ways_to_fire_on_an_unquoted_value_in_code(sto
 # --- 2. a weak literal refuses in product code and config ------------------------------------------
 
 def test_a_weak_quoted_literal_refuses_in_product_files_and_warns_elsewhere(stops, warns):
+    short = _word(4) + "12"
     for path in EVERYWHERE:                                    # a word and a year looks real: never only a warning
         assert stops(path, f'password = "{_dated()}"') == [1], path
+        assert stops(path, f'password = "{short}"') == [1], path
         assert stops(path, f'run("DB_PASSWORD={_dated()}")') == [1], path
     for value in (_word(8), _word(12), "changeme", "correct horse battery", _word(4) + "&" + _word(4)):
         for path in PRODUCT:
@@ -265,6 +268,44 @@ def test_a_value_left_open_in_one_file_does_not_run_into_the_next(tmp_path):
     assert tw.work._added_secret_hits(repo) == {"a.py": [(RULE, 2, 5)]}
 
 
+def test_an_open_value_in_a_comment_does_not_run_into_the_code_below(stops):
+    code = 'password = "correct horse battery"'
+    for comment in ("# password: see the docs (internal", "# token: only read if"):
+        assert stops(CODE, comment, code) == [2], comment
+        assert stops(CODE, comment, f'digest = "{_secret()}"') == [], comment
+    assert stops(CODE, "token = f(", "    # the first one", f'    "{_secret()}")') == [3]
+
+
+def test_a_shell_default_is_a_literal_and_a_variable_default_is_not(stops):
+    for path in ("docker-compose.yml", "run.sh"):
+        for row in ('password: "${APP_X:-%s}"', "password=${APP_X:-%s}", 'password="${APP_X-%s}"', "password=${APP_X:=%s}"):
+            assert stops(path, row % _word()) == [1], row
+            assert stops(path, row % _secret()) == [1], row
+        for default in ("", "$OTHER_NAME", "${OTHER_NAME}"):
+            assert stops(path, f'password: "${{APP_LONG_NAME:-{default}}}"') == [], default
+    assert stops("a.ts", "const token = `${total-discount}`;") == []
+
+
+def test_a_nested_key_has_its_own_twenty_rows(stops):
+    rows = ["token = f(", *["    name,"] * 19, "    password=g(", f'        "{_secret()}"),']
+    assert stops(CODE, *rows) == [22]
+
+
+def test_symbols_and_wrappers_do_not_hide_a_value(stops):
+    half = _secret(10)
+    for value in ("~" + _secret(20), f"{half}&{_word(5)}", f"{_word(5)}<{half}", f"{half}>{half}", f"{_word(5)}&{_word(5)}"):
+        assert stops(ENV, f"PASSWORD={value}") == [1]
+    assert stops("a.tsx", f"<Login password={{`{_secret()}`}} />") == [1]
+    assert stops("a.ts", f'const password: Record<string, string> = "{_secret()}";') == [1]
+    assert stops("a.pl", f'if ($token =~ "{_secret()}")') == []
+
+
+def test_a_commit_hash_in_prose_is_no_secret_but_a_longer_word_is(stops):
+    for length in (7, 12):
+        assert stops("README.md", "token: see commit a1b2c3d4e5f6"[:18 + length]) == [], length
+    assert stops("README.md", f"token: see {_secret(13, '0123456789abcdef')}") == [1]
+
+
 # --- 5. which files only warn -----------------------------------------------------------------------
 
 def test_tests_scripts_and_docs_are_told_from_product_files_by_path():
@@ -303,6 +344,11 @@ def test_existing_allowlist_entries_still_clear_and_never_hurt(warns):
             out, err = warns(TEST, row, cfg=_cfg([{"rule": RULE, "reason": "made up", **entry}]))
             assert (out, err) == (COMMITTED, ""), (row[:8], entry)
     assert warns(TEST, random_row)[0].startswith("REFUSED")
+    # an entry on one argument clears that row only
+    first, second = (f'    "{_secret()}",' for _ in "12")
+    entry = {"rule": RULE, "reason": "made up", "line_sha256": _sha(first)}
+    out, _err = warns(CODE, "password = f(", first, second, cfg=_cfg([entry]))
+    assert out.startswith("REFUSED") and f"{CODE}:3:" in out and f"{CODE}:2:" not in out
     # an entry on a key row whose value goes on clears the rows it goes on to, as it did before
     wrapped = ("token = f(", f'    "NAME", "{_secret()}")')
     assert warns(CODE, *wrapped)[0].startswith("REFUSED")
@@ -322,7 +368,8 @@ def test_every_word_of_an_unquoted_value_is_judged(stops):
 
 
 def test_a_name_inside_a_value_is_not_a_template_and_a_random_template_is_judged(stops):
-    assert stops(TEST, f'password = "{_word(2)}${_word(6)}9{_word(2)}"') == [1]
+    glued = _word(2) + "$" + _dated()
+    assert stops(TEST, f'password = "{glued}"') == [1]
     for form in ('token = "{%s}"', 'token = "<%s>"', 'token = "$%s"'):
         assert stops(TEST, form % _secret()) == [1], form
 

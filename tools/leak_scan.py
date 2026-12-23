@@ -311,7 +311,6 @@ _SECRET_FILE = re.compile(
     r"|[._]netrc|\.pgpass|\.git-credentials|credentials\.json|service[-_]?account.*\.json"
     r"|\.env(?:\.(?!(?:example|sample|template|dist|defaults)$)[^/]+)?)$")
 
-#: A kebab/snake identifier (`feature-classify-tier1`): words, each at most two trailing digits.
 #: scrub.py's `looks_real`, the kit's one "is this a credential value?" test, shared with the commit gate
 #: (#2495). `_scrub_rules` sets it, or refuses: a scan never runs without it.
 _is_real_value = None

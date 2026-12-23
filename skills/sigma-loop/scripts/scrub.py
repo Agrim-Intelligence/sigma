@@ -184,6 +184,7 @@ CARRY_ROWS = 20
 
 _PLACEHOLDER_VALUE = re.compile(r"(?i)(?:your[-_ ].*|.*[-_]here|changeme|change[-_]me|example|"
                                 r"placeholder|dummy|redacted|x{3,}|\*{3,}|\.{3,}|none|null)")
+#: A kebab/snake identifier (`feature-classify-tier1`): words, each at most two trailing digits.
 _IDENTIFIER = re.compile(r"[A-Za-z]+\d{0,2}(?:[-_.][A-Za-z]+\d{0,2})+")
 
 
@@ -255,14 +256,17 @@ def commit_verdict(kind, path):
 
 #: The redactor's suffix names (`credential-assignment-suffix`) without a bare `auth`, and `authorization`.
 #: No left boundary, so `EXAMPLE_TOKEN` and `dbPassword` count; a name that goes on (`max_tokens`) does not.
-#: Each separator is refused when it is half of another operator: `==`, `=~`, `::`.
+#: Each separator is refused when it is half of another operator: `==`, `=~ `, `::`.
 _KEY = re.compile(r"(?i)(?:api[_-]?key|secret[_-]?key(?:[_-]?base)?|private[_-]?key|client[_-]?secret|"
                   r"access[_-]?(?:token|key)|authorization|credentials?|token|secret|password|passwd|pwd|"
-                  r"passphrase)(\\{0,4}[\"'])?(\])?[ \t]{0,64}(?:[?!](?=:))?(?::=|=>|=(?![=~>])|:(?![:=]))[ \t]*")
+                  r"passphrase)(\\{0,4}[\"'])?(\])?[ \t]{0,64}(?:[?!](?=:))?(?::=|=>|=(?![=>]|~[ \t])|:(?![:=]))[ \t]*")
 _NAME_CHARS = re.compile(r"[A-Za-z0-9_.$-]*\Z")
 #: What a template substitutes, and Sigma's own redaction markers: removed before a value is judged.
 _TEMPLATE = re.compile(r"\$\{[^{}]*\}|\$\([^()]*\)|\{\{[^{}]*\}\}|\{[A-Za-z_][^{}\"']*\}|(?<![A-Za-z0-9])\$[A-Za-z_][A-Za-z0-9_]*"
                        r"|%\([A-Za-z_]\w*\)[a-z]|%[sdrf]|<[A-Za-z][A-Za-z0-9_ .-]*>|\[REDACTED(?::[a-z-]+)?\]")
+#: A shell default, `${NAME:-text}`: the text is a literal. A bare `-` counts after an upper-case name only,
+#: because `${total-discount}` is arithmetic in a JavaScript template.
+_SHELL_DEFAULT = re.compile(r"\$\{(?:[A-Za-z_]\w*:[-=]|[A-Z_][A-Z0-9_]*[-=])([^{}]*)\}")
 _CONSTANT = re.compile(r"(?i)true|false|none|null|nil|undefined|yes|no")
 _SECRET_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk_live_", "sk_test_",
                     "rk_live_", "rk_test_", "AKIA", "ASIA", "AIza", "eyJ", "xox")
@@ -286,7 +290,10 @@ def _strongly_random(text):
 
 
 def _without_templates(text):
-    """`text` with every template form removed, except one whose own text is strongly random."""
+    """`text` with every template form removed, except a shell default's text and a form whose own text is
+    strongly random."""
+    if "${" in text:
+        text = _SHELL_DEFAULT.sub(r"\1", re.sub(r"(?<=[-=])\$\{\w+\}", "", text))
     return _TEMPLATE.sub(lambda m: m.group() if _strongly_random(m.group()) else "", text)
 
 
@@ -307,9 +314,10 @@ def _operand_random(body):
                                           and looks_real(left))
 
 
-#: An unquoted value: the anchored rule's own characters. Then, for `word`, nothing but closers and a comment.
-_RUN = re.compile(r"[^\s\"'`<>&]+")
+#: An unquoted value: up to a space or a quote. Then, for `word`, nothing but closers and a comment.
+_RUN = re.compile(r"[^\s\"'`]+")
 _ENDS = re.compile(r"[ \t\r]*(?:[#;].*|//.*)?\Z", re.DOTALL)
+_PRIVATE_FIELD = re.compile(r"[ \t]*#\w")
 _COMMENT_ROW = re.compile(r"[ \t]*(?:#|//|\*|--|;)")
 
 
@@ -323,10 +331,11 @@ def _unquoted_kind(text, start, end, in_string, commented):
         return "random"
     whole = bool(_ENDS.match(text, match.end()))
     if len(left) >= 4 and looks_real(left):
-        if in_string and len(left) >= WEAK_LENGTH and "(" not in left:
+        if in_string and len(left) >= WEAK_LENGTH and "(" not in match.group():
             return "random"                 # text inside a string literal is no name, whatever the file
         return "mixed" if whole or not commented else None
-    if (whole and len(left) >= WEAK_LENGTH and match.group()[0] not in "$/!*|%~.[{("
+    if (whole and len(left) >= WEAK_LENGTH
+            and (match.group()[0] not in "$/!*|%~.[{(<&>" or _SHELL_DEFAULT.match(match.group()))
             and not _CONSTANT.fullmatch(left)
             and (left.lower().startswith("change") or not _PLACEHOLDER_VALUE.fullmatch(left))):
         return "word"
@@ -335,7 +344,7 @@ def _unquoted_kind(text, start, end, in_string, commented):
 
 #: An opening quote where a value or an operand starts: any string prefix, a serialised `\"`, `"""` or `'''`.
 _OPEN_QUOTE = re.compile(r"(?:[bBrRuUfF]{1,2}(?=[\"'`])|@)?(\\{0,4}(?:\"{3}|'{3}|[\"'`]))")
-_BEFORE_LITERAL = re.compile(r"[ \t(]*")
+_BEFORE_LITERAL = re.compile(r"[ \t(]*(?:\{(?=`))?")           # `{` before a backtick: a JSX attribute
 _BODY = {quote: re.compile(r"(?:[^%s\\]|\\.)*" % quote, re.DOTALL) for quote in "\"'`"}
 #: Every string of a row, each never failing (unterminated runs to the end) and an apostrophe inside a word
 #: opening none, so one `finditer` is linear.
@@ -343,12 +352,14 @@ _STRINGS = re.compile(r'\\.|"(?:[^"\\]|\\.)*(?:"|\\?\Z)|(?<![A-Za-z0-9])[bBrRuUf
                       r"|`(?:[^`\\]|\\.)*(?:`|\\?\Z)", re.DOTALL)
 #: One token of the value scan. A word is one token, so an apostrophe inside it opens nothing.
 _TOKEN = re.compile(r"(?P<block>/\*.*?(?:\*/|\Z))|(?P<comment>//|(?:^|(?<=\s))#)|(?P<open>[(\[{])|(?P<close>[)\]}])"
-                    r"|(?P<end>[,;])|(?P<assign>(?<![=!<>:+*/%&|^-])=(?![=>~]))|(?P<ask>\?(?![?.:]))|(?P<space>\s+)"
+                    r"|(?P<end>[,;])|(?P<assign>(?<![=!<>:+*/%&|^-])=(?![=>~]))|(?P<ask>\?(?![?.:]))|(?P<generic>(?<=\w)<[A-Za-z][\w ,.|\[\]]{0,80}>)|(?P<space>\s+)"
                     r"|(?P<word>[A-Za-z0-9_$]+(?:'[A-Za-z]+)*)|(?P<other>.)", re.DOTALL)
 #: The operators that, ending a row's code, carry the next row's operand into the value. A `:` counts only
 #: after a `?` (a ternary); alone it ends a Python block opener or a YAML key.
 _TRAILING_OPERATOR = re.compile(r"(?:\\|=|\?:?|:|\+|\|\||&&|(?<![\w.$])(?:or|and|if|else|do(?:[ \t]{0,8}\|[^|]{0,40}\|)?))\Z")
 _COMMENT_LEAD = re.compile(r"[ \t]*(?:#|//|\*)?")
+#: An abbreviated commit hash later in a value is a reference (`token: see commit <hash>`), not a secret.
+_COMMIT_HASH = re.compile(r"[0-9a-f]{7,12}")
 _KINDS = (None, "random", "literal", "mixed", "word")          # strictest first
 
 
@@ -398,7 +409,8 @@ class CommitRows:
     token once."""
 
     def __init__(self):
-        self._line, self._left, self._commented = None, 0, False
+        self._line, self._left, self._commented, self._in_comment = None, 0, False, False
+        self._private = False
         self._stack, self._depth, self._quote = [], 0, None
 
     def new_file(self):
@@ -426,15 +438,18 @@ class CommitRows:
         return [(rule, column, kind) for (rule, column), kind in found.items()]
 
     def _values(self, line, text):
-        if self._line is None or line != self._line + 1 or self._left <= 0:
+        self._commented = bool(_COMMENT_ROW.match(text))
+        if (self._line is None or line != self._line + 1 or self._left <= 0
+                or self._in_comment and not self._commented and not self._private):  # the comment ended
             self._stack, self._depth, self._quote = [], 0, None
         self._line = line
         keys = _keys(text)
         if not keys and not self._stack:
             return []
         if not self._stack:
-            self._left, self._commented = CARRY_ROWS + 1, bool(_COMMENT_ROW.match(text))
-        self._left -= 1
+            # `#name` may be a commented-out line or a JavaScript private field: either way it goes on
+            self._in_comment, self._private = self._commented, bool(_PRIVATE_FIELD.match(text))
+        self._left = CARRY_ROWS if keys else self._left - 1        # counted from the last key
         return self._direct(text, keys) + self._scan(text, keys)
 
     def _direct(self, text, keys):
@@ -465,7 +480,7 @@ class CommitRows:
         for value in stack:
             value.column = None             # a literal on this row is reported where it stands
         closing, self._quote = self._quote, None
-        if stack and not closing and self._commented:
+        if stack and not closing and self._in_comment:
             pos = _COMMENT_LEAD.match(text).end()
         while pos < len(text):
             while index < len(keys) and keys[index][0] < pos:
@@ -521,7 +536,8 @@ class CommitRows:
                 stack = []
             elif what in ("word", "other", "ask") and token.group() not in ("\\", "&"):
                 run = _SEGMENT.match(text, token.start()) if what == "word" else None
-                if run and _strongly_random(run.group()) and not _fixture(run.group()):
+                if (run and _strongly_random(run.group()) and not _fixture(run.group())
+                        and not _COMMIT_HASH.fullmatch(run.group())):
                     out.append((token.start() if top.column is None else top.column, "random"))
                 top.direct, top.asked = False, top.asked or what == "ask"
         stack, depth, code = ended or (stack, depth, text)

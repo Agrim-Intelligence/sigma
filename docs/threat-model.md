@@ -163,7 +163,7 @@ separators are `=`, `:`, `:=`, `=>` and TypeScript's `?:` and `!:`.
   known provider prefix, 3 or more letter/digit changes, or 24 or more characters with 4 or more digits.
 - **Templates and Sigma's own redaction markers** (`${...}`, `$(...)`, `{{...}}`, `{name}`, `$NAME`, `%s`,
   `<a placeholder>`, `[REDACTED:<rule>]`) are taken out first and the rest is judged. One whose own text is strongly
-  random stays in.
+  random stays in, and so does a shell default's text (`${NAME:-<text>}`), which is a literal.
 - **A code file** is one whose basename has a stem and whose last suffix, compared case-sensitively, is in
   `scrub.COMMIT_CODE_SUFFIXES`. There an unquoted value is a name; in every other file it is a literal.
 - **Tests, scripts and docs** are told by path (`scrub.commit_relaxed_path`): a `test`, `tests`, `__tests__`,
@@ -173,7 +173,7 @@ separators are `=`, `:`, `:=`, `=>` and TypeScript's `?:` and `!:`.
 - **A warning** is one stderr line per file from `work.py commit`: rule, file, line and column, never the
   value. The commit lands. `work.py checkpoint` applies the same refusals and prints no warnings.
 - **A value that goes on** (an open bracket or quote, or a trailing `\`, `=`, `??`, `||`, `&&`, `+`, `?:`, `or`,
-  `and`, `if`, `else`, `do`) is read on into the next adjacent added rows, 20 at most, and a literal there is refused
+  `and`, `if`, `else`, `do`) is read on into the next adjacent added rows, 20 at most after the last secret-like name, and a literal there is refused
   where it stands. The key line of a wrapped call passes. A `,` or `;`, or a closing bracket, ends the value,
   and so does a `{` directly after the separator: a mapping's fields have names of their own.
 
@@ -192,7 +192,13 @@ fixed seed, before and after. The earlier gate refused each shape below unless a
 - A `$` followed by a word, at the start of a password or after a symbol, reads as a variable, so `"$<word><2 digits>"`
   passes. A weak `<word>` or `{word}` reads as a placeholder.
 - A weak literal given to another argument (`<key> = f(name="<word>")`), any literal after a `,` that ends the
-  value, a mapping's own fields, and a value more than 20 rows below its key.
+  value, a mapping's own fields, and a value more than 20 rows below the last secret-like name.
+- A weak word in a YAML flow list (`<key>: [<word>]`), and an unquoted value in config with a quote in its middle
+  when neither side of it is random or long enough on its own.
+- A random value after a secret-like name in a comment of a code file, unquoted: judged as a name, so only a strongly
+  random one is refused (83.3% at 20 letters and digits).
+- A run of 7 to 12 lower-case hex characters that is not the first word of an unquoted value reads as an abbreviated
+  commit hash.
 - A weak `name=value` inside a string of a code file, such as a connection string, under 8 characters or
   with no digit.
 
@@ -220,8 +226,9 @@ checkout on it) until the edit is committed. Two entry forms, narrowest first:
   worktree's copy without showing the line, shaped like
   `python3 <sigma>/skills/sigma-loop/scripts/work.py line-hash <worktree>/<path> <line>`. The hash
   is the sha256 of the stripped line; a CRLF line hashes as its LF twin, and bytes that are not
-  UTF-8 decode to U+FFFD on both sides. An entry on a key line whose value goes on also clears the rows it
-  goes on to, so an entry written before #2495 still works.
+  UTF-8 decode to U+FFFD on both sides. An entry on the line where a value
+  starts also clears the rows it goes on to, so an entry written before #2495 still works; an entry on one of
+  those rows clears that row only.
 - `{"rule": "credential-assignment", "path": "<exact repo-relative path>", "reason": "<why>"}` is
   WIDE: it clears every current and future `credential-assignment` hit in that file, a real literal
   added there later included, so it is for a file of fixtures only.

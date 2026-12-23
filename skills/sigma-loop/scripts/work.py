@@ -4020,14 +4020,17 @@ def _row_hits(line, text, line_hashes=frozenset(), rows=None):
     """`[(rule, line, column, kind)]` for one added row, or None. Location only; the text is not kept. `rows`
     is the diff's `scrub.CommitRows`, which carries an unfinished value into the next row. A row whose
     stripped text hashes to an operator's `line_sha256` entry loses its `credential-assignment` findings,
-    and ONLY those, with whatever its value goes on to hold: another rule on the same row still refuses.
+    and ONLY those: another rule on the same row still refuses. When the row is where a value STARTS, the
+    entry clears the rows that value goes on to as well; an entry on one of those rows clears that row only.
     The hash is computed only while hash entries exist, for a row with such a finding or an open value."""
     rows = rows or scrub_module.CommitRows()
+    continued = rows.is_open
     found = rows.findings(line, text)
     if (line_hashes and (rows.is_open or any(rule == _CONTENT_RULE for rule, _column, _kind in found))
             and _line_sha256(text) in line_hashes):
         found = [hit for hit in found if hit[0] != _CONTENT_RULE]
-        rows.new_file()
+        if not continued:
+            rows.new_file()
     return [(rule, line, column, kind) for rule, column, kind in found] or None
 
 
