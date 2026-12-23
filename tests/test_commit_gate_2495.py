@@ -195,8 +195,8 @@ def test_ordinary_code_and_prose_neither_refuse_nor_warn(stops, warns, path):
 
 def test_a_template_with_a_literal_glued_on_is_still_judged(stops):
     for form in ("{prefix}-", "${prefix}", "%s-", "{{ x }}", "$(cmd)", "[REDACTED]", "<name>", "%(x)s", "$NAME-"):
-        assert stops(TEST, f'token = "{form}{_secret()}"') == [1], form
-        assert stops(CODE, f'token = "{form}{_word(8)}"') == [1], form
+        for path, value in ((TEST, form + _secret()), (CODE, form + _word(8))):
+            assert stops(path, f'token = "{value}"') == [1], (path, form)
 
 
 def test_every_template_form_alone_passes(stops):
