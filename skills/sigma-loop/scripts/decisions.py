@@ -1,26 +1,36 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Technology decision records (#665): the one record parser and the one default-branch reader.
+"""Decision records (#665, #2482): the one record parser, the one default-branch reader and the one answer check.
 
-A record is `<architecture.system_root>/decisions/YYYY-MM-DD-<slug>.md`; the format is in `docs/architecture-doc.md`.
+An ADR is `<architecture.system_root>/decisions/YYYY-MM-DD-<slug>.md`, a PDR `<product.decisions_dir>/` the same; the
+format, the `applies_to` forms and the answer lines are in `docs/architecture-doc.md`.
 ONLY the default branch's copy binds, so `binding` reads `refs/remotes/<remote>/<default>` through git and never the
 working tree. The ref is as fresh as the last fetch; nothing here fetches. Every failure raises `CannotTell`: "no
 records" is only ever said about a ref that was read.
 
     python3 skills/sigma-loop/scripts/decisions.py binding [--base <ref>] [--sdlc D] [--repo-root R]
     python3 skills/sigma-loop/scripts/decisions.py check-design <artifact> --component <name> [--component <name>]
+    python3 skills/sigma-loop/scripts/decisions.py brief <goal> | check <goal> [--stage research|plan] | lint
+        [--sdlc D] [--repo-root R]
 
-`check-design` reports each component of a design that is not ring `adopt` in the Technology inventory, has no accepted
+`brief` prints the records that apply to a goal in full, a title line for every other accepted one, and the answer
+format; `check` judges the goal's `## Governing decisions` answers; `lint` lints the PDR folder in the working tree.
+Exit 0: clean; 1: findings; 2: usage, or it cannot tell. `check-design` reports each component of a design that is not ring `adopt` in the Technology inventory, has no accepted
 record listing it in `applies_to`, and is not named under the artifact's `## Blockers`. Exit 0: `binding` listed the
 records, or `check-design` found nothing to report; 1: it did; 2: usage, or it cannot tell.
 
-COST: the reader is two git processes at any record count; the bytes read grow linearly with the records, each capped
-at the linter's READ_CAP. No lock, table, network write or background process; recovery is "run it again".
+COST: at any record or branch count, resolving the ref is three git processes (the remotes, the ref listing and, when
+the default cannot be settled, one probe of every fetched ref) and each record folder two more, plus one `gh`
+default-branch read per gate. The listing, the probe input (refs x 2 lines), the bytes read and the brief's title lines
+grow linearly; each record is capped at the linter's READ_CAP. No lock, table, network write or background process;
+recovery is "run it again".
 """
 from __future__ import annotations
 
 import datetime
+import fnmatch
 import importlib.util
+import json
 import os
 import pathlib
 import posixpath
@@ -57,11 +67,33 @@ ACCEPTED = "accepted"
 _RECORD_NAME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})-[a-z0-9]+(?:-[a-z0-9]+)*\.md")
 _BLOCK_SCALAR = re.compile(r"[|>][0-9+-]*(?:\s+#.*)?")
 USAGE = ("usage: decisions.py binding [--base <ref>] [--sdlc D] [--repo-root R] | "
-         "check-design <artifact> --component <name> [--component <name> ...]")
+         "check-design <artifact> --component <name> [--component <name> ...] | "
+         "brief <goal> | check <goal> [--stage research|plan] | lint [--sdlc D] [--repo-root R]")
+
+PDR_DEFAULT = "docs/product/decisions"
+_PARK_TIMEOUT_S = 180
+HEADING = "Governing decisions"
+#: A unit or a goal text that could not be read. Never "none": the records that would depend on it apply.
+UNREADABLE = object()
+_ANSWER = re.compile(r"- ([^\s:]+):(?:[ \t](.*))?")
+_PATHISH = re.compile(r"[A-Za-z0-9_./@+-]+")
 
 
 class CannotTell(Exception):
     """The records could not be read. Never to be read as "there are none"."""
+
+
+class Accepted(NamedTuple):
+    records: List[dict]      # accepted ADRs and PDRs, each with `kind` and `text`
+    note: str
+
+
+class Judged(NamedTuple):
+    applicable: List[dict]
+    errors: List[str]
+    conflicts: List[str]
+    note: str
+    without_paths: List[dict] = []     # those that apply with no diff path: what a plan-review could have listed
 
 
 class Binding(NamedTuple):
@@ -148,14 +180,20 @@ def records_folder(sdlc_dir, repo_root):
     return None, posixpath.normpath(posixpath.join(resolved.value, "decisions"))
 
 
-def _git(repo_root, args, data=None):
-    env = {k: v for k, v in os.environ.items() if k not in _LOCATION_VARS | PATHSPEC_VARS}
+def _git(repo_root, args, data=None, quiet=False):
+    """`quiet`: any stderr is a failure too, since git skips a broken ref with a warning and exit 0. Tracing is
+    therefore switched off (`GIT_TRACE2*=0` also overrides a `trace2.*` config target)."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in _LOCATION_VARS | PATHSPEC_VARS and not k.startswith("GIT_TRACE")}
+    env.update(GIT_TRACE2="0", GIT_TRACE2_PERF="0", GIT_TRACE2_EVENT="0")
     try:
         proc = subprocess.run(["git", "-C", str(repo_root), *args], input=data, capture_output=True, env=env)
     except OSError as exc:
         raise CannotTell("git could not run: %s" % exc)
     if proc.returncode != 0:
         raise CannotTell("git %s failed: %s" % (args[0], proc.stderr.decode("utf-8", "replace").strip()))
+    if quiet and proc.stderr:
+        raise CannotTell("git %s warned: %s" % (args[0], proc.stderr.decode("utf-8", "replace").strip()))
     return proc.stdout
 
 
@@ -203,12 +241,8 @@ def read_blobs(repo_root, specs):
     return _cat(repo_root, specs)
 
 
-def binding(repo_root, sdlc_dir, remote, default):
-    """The accepted records on `refs/remotes/<remote>/<default>`. An absent folder on a readable ref is no records."""
-    url, folder = records_folder(sdlc_dir, repo_root)
-    if url:
-        return Binding([], "decision records live at %s: not read" % url)
-    ref = "refs/remotes/%s/%s" % (remote, default)
+def _read_folder(repo_root, ref, folder):
+    """[(name, text)] of the record files directly in `folder` at `ref`; an absent folder is no records."""
     listing = _git(repo_root, ["ls-tree", "-l", "-z", "--full-tree", ref, "--", folder + "/"])
     names, oids = [], []
     for entry in listing.split(b"\0"):
@@ -222,8 +256,418 @@ def binding(repo_root, sdlc_dir, remote, default):
         _capped(int(size), "%s:%s/%s" % (ref, folder, name))
         names.append(name)
         oids.append(oid.decode("ascii"))
-    records = [record(name, blob.decode("utf-8", "replace")) for name, blob in zip(names, _cat(repo_root, oids))]
+    return [(name, blob.decode("utf-8", "replace")) for name, blob in zip(names, _cat(repo_root, oids))]
+
+
+def binding(repo_root, sdlc_dir, remote, default):
+    """The accepted ADRs on `refs/remotes/<remote>/<default>` (PDRs never count here: the infra gate asks for a
+    technology record). An absent folder on a readable ref is no records."""
+    url, folder = records_folder(sdlc_dir, repo_root)
+    if url:
+        return Binding([], "decision records live at %s: not read" % url)
+    ref = "refs/remotes/%s/%s" % (remote, default)
+    records = [record(name, text) for name, text in _read_folder(repo_root, ref, folder)]
     return Binding([r for r in records if r["status"] == ACCEPTED], "")
+
+
+def pdr_folder(sdlc_dir):
+    """`product.decisions_dir`, repository-relative. A config that cannot be read is CannotTell, not the default."""
+    config, reason = architecture_doc._read_config(str(sdlc_dir))
+    if config is None and reason != "missing":
+        raise CannotTell("the config is %s, so product.decisions_dir is unknown" % reason)
+    product = (config or {}).get("product", {})
+    value = product.get("decisions_dir", PDR_DEFAULT) if isinstance(product, dict) else None
+    if (not isinstance(value, str) or not value.strip() or os.path.isabs(value)
+            or ".." in value.replace("\\", "/").split("/") or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+        raise CannotTell("product.decisions_dir must be a relative folder inside the repository (got %r)" % (value,))
+    folder = posixpath.normpath(value.replace("\\", "/"))
+    if folder == ".":
+        raise CannotTell("product.decisions_dir must be a folder, not the repository root")
+    return folder
+
+
+def record_folders(sdlc_dir, repo_root):
+    """([(kind, folder)], note): the folders records are read from. A repository-URL system_root has no local ADRs."""
+    folder = pdr_folder(sdlc_dir)
+    url, adr = records_folder(sdlc_dir, repo_root)
+    if url:
+        return [("PDR", folder)], "architecture decision records live at %s: not read" % url
+    if posixpath.normpath(adr) == folder:
+        raise CannotTell("product.decisions_dir is the ADR folder %s: point it at its own folder" % adr)
+    return [("ADR", adr), ("PDR", folder)], ""
+
+
+def _tree_holds_record(oid, data):
+    """True when a raw tree object lists a regular file named like a record."""
+    pos, width = 0, len(oid) // 2
+    while pos < len(data):
+        nul = data.index(b"\0", pos)
+        mode, _, name = data[pos:nul].partition(b" ")
+        pos = nul + 1 + width
+        if mode in (b"100644", b"100755") and is_record_name(name.decode("utf-8", "replace")):
+            return True
+    return False
+
+
+def _probe(repo_root, refs, folders):
+    """The first ref whose record folder holds a record, else None. One `cat-file --batch` for every ref and folder."""
+    specs = ["%s:%s" % (ref, folder) for ref in refs for _, folder in folders]
+    if not specs:
+        return None
+    if any("\n" in spec for spec in specs):
+        raise CannotTell("a path holds a newline")
+    out = _git(repo_root, ["cat-file", "--batch"], "".join(spec + "\n" for spec in specs).encode("utf-8"))
+    pos = 0
+    for spec in specs:
+        end = out.index(b"\n", pos)
+        header, pos = out[pos:end], end + 1
+        if header.endswith(b" missing"):
+            continue
+        oid, kind, size = header.split()
+        if kind == b"tree" and _tree_holds_record(oid, out[pos:pos + int(size)]):
+            return spec.partition(":")[0]
+        pos += int(size) + 1
+    return None
+
+
+def _listed(repo_root, prefix):
+    """[(refname, symref target)] under `prefix`."""
+    out = _git(repo_root, ["for-each-ref", "--format=%(objecttype) %(refname) %(symref)", prefix], quiet=True)
+    return [(parts[1], parts[2] if len(parts) > 2 else "")
+            for parts in (line.split(" ") for line in out.decode("utf-8", "replace").splitlines())]
+
+
+def default_ref(repo_root, sdlc_dir, remote, ask, strict=False):
+    """(the ref of the default branch, or None; note): the ONE resolver for every gate and CLI verb. `ask()` names the
+    default branch ("" when it cannot). `strict` (`work.py pr`, which has just fetched) takes only that name.
+    None means nothing can bind; CannotTell means a record may exist and the default cannot be settled."""
+    root = pathlib.Path(repo_root).resolve()
+    if not any((folder / ".git").exists() for folder in (root, *root.parents)):
+        return None, "no git repository at %s, so there is no default branch and no record binds" % root
+    remotes = _git(repo_root, ["remote"]).decode("utf-8", "replace").split()
+    if not remotes:
+        return None, "no git remote, so there is no default branch and no record binds"
+    folders, _ = record_folders(sdlc_dir, repo_root)
+    if remote not in remotes:
+        hit = _probe(repo_root, [ref for ref, _ in _listed(repo_root, "refs/remotes/")], folders)
+        missing = "%s is not a configured remote (remotes: %s)" % (remote, ", ".join(remotes))
+        if hit:
+            raise CannotTell("%s but %s holds decision records: set work.remote, so that refs/remotes/%s/%s exists"
+                             % (missing, hit, remote, ask() or "<default>"))
+        return None, "%s and no fetched remote ref holds a decision record, so none binds" % missing
+    prefix = "refs/remotes/%s/" % remote
+    listing = _listed(repo_root, prefix)
+    refs = [ref for ref, _ in listing]
+    head = next((target[len(prefix):] for ref, target in listing
+                 if ref == prefix + "HEAD" and target.startswith(prefix)), "")
+    name = ask()
+    if strict:
+        settled = name
+    elif name and head:
+        settled = name if name == head else ""
+    else:
+        settled = name or head
+    if settled and prefix + settled in refs:
+        return prefix + settled, ""
+    if strict and name:
+        raise CannotTell("%s%s is not there: the default branch %r was not fetched" % (prefix, name, name))
+    if settled:
+        why = "%s%s was not fetched" % (prefix, settled)
+    elif name and head:
+        why = "gh says the default branch is %r and %sHEAD says %r: they disagree" % (name, prefix, head)
+    else:
+        why = "the default branch of %s could not be named" % remote
+    hit = _probe(repo_root, refs, folders)
+    if hit:
+        raise CannotTell("%s, and %s holds decision records; run `git fetch %s %s` and "
+                         "`git remote set-head %s --auto`" % (why, hit, remote, name or "<default>", remote))
+    return None, ("the default branch of %s was not read (%s); no fetched ref holds a decision record, so none binds"
+                  % (remote, why))
+
+
+def accepted(sdlc_dir, repo_root, remote, ask, strict=False):
+    """The accepted ADRs and PDRs on the default branch. The ref is resolved first: where nothing can bind (no git,
+    no remote) the config is not read at all."""
+    ref, why = default_ref(repo_root, sdlc_dir, remote, ask, strict=strict)
+    if ref is None:
+        return Accepted([], why)
+    folders, note = record_folders(sdlc_dir, repo_root)
+    found, seen = [], {}
+    for kind, folder in folders:
+        for name, text in _read_folder(repo_root, ref, folder):
+            one = record(name, text)
+            if one["status"] != ACCEPTED:
+                continue
+            if one["id"] in seen:
+                raise CannotTell("%s is accepted in both %s and %s: rename one" % (one["id"], seen[one["id"]], folder))
+            seen[one["id"]] = folder
+            found.append(dict(one, kind=kind, text=text))
+    if not found:
+        note = "; ".join(x for x in (note, "no accepted record in %s at %s" % (
+            " or ".join(folder for _, folder in folders), ref)) if x)
+    return Accepted(found, note)
+
+
+def _without_answers(text):
+    """`text` without any `## Governing decisions` section: an answer is not evidence that a record applies."""
+    kept, fenced, inside = [], None, False
+    for line in text.splitlines():
+        fence = architecture_doc._FENCE.match(line)
+        if fence:
+            char = fence.group(1)[0]
+            fenced = None if fenced == char else char if fenced is None else fenced
+        elif not fenced and line.startswith("## "):
+            inside = line == "## " + HEADING
+        if not inside:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _word_in(name, text):
+    return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(name.casefold()), text) is not None
+
+
+def _item_applies(item, unit, words, paths):
+    """One `applies_to` item. No value or an unknown prefix applies: a record is never silently skipped."""
+    prefix, colon, value = item.partition(":")
+    if not colon:
+        return item.casefold() == "everything" or words is UNREADABLE or _word_in(item, words)
+    value = value.strip()
+    if not value:
+        return True
+    if prefix == "feature":
+        return unit is UNREADABLE or (unit or "").casefold() == value.casefold()
+    if prefix == "path":
+        return words is UNREADABLE or any(fnmatch.fnmatchcase(path, value) for path in paths)
+    if prefix == "contract":
+        return words is UNREADABLE or _word_in(value, words)
+    return True
+
+
+def applicable(records, unit, text, paths=()):
+    """The records that apply to a goal of `unit` whose text (goal, dossier, plan) is `text`, touching `paths`."""
+    words, named = text, list(paths)
+    if text is not UNREADABLE:
+        clean = _without_answers(text)
+        words = clean.casefold()
+        named += [token.rstrip(".").removeprefix("./") for token in _PATHISH.findall(clean)]
+    return [one for one in records
+            if not one["applies_to"] or any(_item_applies(i, unit, words, named) for i in one["applies_to"])]
+
+
+def _goal_file(sdlc_dir, goal):
+    stem = _load("work").stem(goal)
+    for path in (pathlib.Path(sdlc_dir, "goals", str(goal)), pathlib.Path(sdlc_dir, "goals", stem + ".md"),
+                 pathlib.Path(str(goal))):
+        if path.is_file():
+            return path
+    return None
+
+
+def goal_unit(config, sdlc_dir, goal, run, cwd):
+    """The goal's declared feature, None, or UNREADABLE."""
+    try:
+        work = _load("work")
+        if work._reads_a_declaration(config, goal):
+            unit, _, read_ok = work._declared_unit(config, goal, run, cwd)
+            return unit if read_ok else UNREADABLE
+        path = _goal_file(sdlc_dir, goal)
+        return UNREADABLE if path is None else _load("features").parse_body(path.read_text(encoding="utf-8"))
+    except Exception:                       # noqa: BLE001 - an unread unit applies every feature record
+        return UNREADABLE
+
+
+def goal_text(config, sdlc_dir, goal):
+    """The goal's own words: the local goal file, or the issue. UNREADABLE when neither can be read."""
+    try:
+        if _load("work")._reads_a_declaration(config, goal):
+            rc = _load("review_context")
+            return rc._issue_text(rc._fetch_issue(sdlc_dir, _load("work").stem(goal))) or UNREADABLE
+        path = _goal_file(sdlc_dir, goal)
+        return UNREADABLE if path is None else path.read_text(encoding="utf-8")
+    except Exception:                       # noqa: BLE001 - unreadable text applies every word-matched record
+        return UNREADABLE
+
+
+def _context(sdlc_dir, goal, records, documents, extra_paths, repo_root, run, config):
+    """(`applicable` over the goal's unit and text, the same without `extra_paths`). Each is read only when a record
+    depends on it."""
+    items = [i for one in records for i in one["applies_to"]]
+    unit = (goal_unit(config, sdlc_dir, goal, run, repo_root)
+            if any(i.startswith("feature:") for i in items) else None)
+    text = ""
+    if any(i != "everything" and not i.startswith("feature:") for i in items):
+        rc = _load("review_context")
+        parts = [_load("reuse").dossier_text(sdlc_dir, goal), rc._phase_doc(sdlc_dir, goal, "plans"), *documents]
+        own = goal_text(config, sdlc_dir, goal)
+        text = UNREADABLE if own is UNREADABLE else "\n\n".join([own, *parts])
+    return applicable(records, unit, text, extra_paths), applicable(records, unit, text)
+
+
+def _config_of(sdlc_dir):
+    try:
+        return _load("state").load_config(sdlc_dir)
+    except Exception:                       # noqa: BLE001 - no config is the default config here; pdr_folder refuses
+        return {}                           # an unreadable one
+
+
+def read_applicable(sdlc_dir, goal, documents=(), extra_paths=(), repo_root=None, remote=None, run=None,
+                    strict=False, ask=None):
+    """(all accepted, those that apply, those that apply without `extra_paths`, note) for one goal. `ask` names the
+    default branch when the caller has already read it."""
+    work = _load("work")
+    config = _config_of(sdlc_dir)
+    repo_root = str(repo_root or work.project_root(sdlc_dir))
+    remote = remote or (config.get("work") or {}).get("remote") or "origin"
+    run = run or work._run
+    ask = ask or (lambda: work._default_branch(repo_root, run))
+    found = accepted(sdlc_dir, repo_root, remote, ask, strict=strict)
+    records = found.records
+    apply, plain = (_context(sdlc_dir, goal, records, documents, extra_paths, repo_root, run, config)
+                    if records else ([], []))
+    return records, apply, plain, found.note
+
+
+def answers(text):
+    """[(id, verdict, reason, rest)] of EVERY `## Governing decisions` section, fences ignored."""
+    reuse = _load("reuse")
+    lines = reuse._section_lines(text or "", HEADING, every=True)
+    found = []
+    for rid, rest in reuse._bullets(lines or (), _ANSWER):
+        verdict, _, reason = rest.partition(" -- ")
+        found.append((rid, " ".join(verdict.split()), reason.strip()))
+    return found
+
+
+def _squash(text):
+    return " ".join(text.split())
+
+
+def _quoted(reason, text):
+    """(quote, the reason after it), the quote being the longest `"..."` prefix found in the record; else None."""
+    if not reason.startswith('"'):
+        return None
+    record_text = _squash(text)
+    for end in [i for i, char in enumerate(reason) if char == '"' and i][::-1]:
+        quote = _squash(reason[1:end])
+        if quote and quote in record_text:
+            return quote, reason[end + 1:].strip()
+    return None
+
+
+def _answer_findings(rid, verdict, reason, text):
+    """(error or None, conflict or None) for one answer about the record whose text is `text`."""
+    if verdict.casefold().startswith("conflict"):
+        quoted = _quoted(reason, text)
+        conflict = "%s: conflicts with this decision record: %s" % (rid, reason or "(nothing quoted)")
+        if verdict != "conflicts":
+            return "%s: unknown verdict %r" % (rid, verdict), conflict
+        if quoted is None:
+            return "%s: a conflicts answer must quote a sentence of the record, in double quotes" % rid, conflict
+        if not quoted[1]:
+            return "%s: the answer has no reason" % rid, conflict
+        return None, '%s: "%s" %s' % (rid, quoted[0], quoted[1])
+    if verdict not in ("complies", "not relevant"):
+        return "%s: unknown verdict %r (complies, conflicts or not relevant, then ' -- <reason>')" % (rid, verdict), None
+    return (None if reason else "%s: the answer has no reason" % rid), None
+
+
+def judge(sdlc_dir, goal, documents, extra_paths=(), repo_root=None, remote=None, run=None, strict=False,
+          unmatched=(), ask=None):
+    """(applicable, errors, conflicts, note): the ONE check behind every gate. `documents` is
+    [(label, text, required)]: every answer is judged for form and conflict, and a `required` group (same label) must
+    answer every applicable id between its texts. Texts whose label is in `unmatched` do not decide what applies. Every exception becomes one `could not read decisions` error."""
+    try:
+        records, found, plain, note = read_applicable(
+            sdlc_dir, goal, [text for label, text, _ in documents if label not in unmatched], extra_paths,
+            repo_root, remote, run, strict, ask)
+        if not records:
+            note = "no decision records exist (%s)" % note
+        by_id = {one["id"]: one for one in records}
+        wanted = {one["id"] for one in found}
+        errors, conflicts, answered = [], [], {}
+        for label, text, required in documents:
+            given = answered.setdefault(label, set()) if required else set()
+            for rid, verdict, reason in answers(text):
+                given.add(rid)
+                if rid not in by_id:
+                    continue
+                error, conflict = _answer_findings(rid, verdict, reason, by_id[rid]["text"])
+                if conflict:
+                    conflicts.append(conflict)
+                if error and (rid in wanted or conflict):
+                    errors.append("%s (%s)" % (error, label))
+        for label, given in answered.items():
+            errors += ["%s: no answer under ## %s (%s)" % (one["id"], HEADING, label)
+                       for one in found if one["id"] not in given]
+        return Judged(found, errors, list(dict.fromkeys(conflicts)), note, plain)
+    except Exception as exc:                # noqa: BLE001 - unreadable is a refusal, never an empty list
+        return Judged([], ["could not read decisions: %s" % exc], [], "")
+
+
+def plan_documents(sdlc_dir, goal, plan_path):
+    """The `judge` documents for the plan side. A plan whose bytes already carry a recorded review need not change for
+    a record accepted since: the dossier's answer then counts for it, and a fresh review of the same plan covers it."""
+    plan = pathlib.Path(plan_path).read_text(encoding="utf-8") if plan_path else ""
+    documents = [("the plan", plan, True)]
+    try:
+        recorded = json.loads(_load("work").plan_review_record_path(sdlc_dir, goal).read_text(encoding="utf-8"))
+        if recorded["plan_hash"] == _load("review_context").plan_sha256(plan_path):
+            documents.append(("the plan", _load("reuse").dossier_text(sdlc_dir, goal), True))
+    except Exception:                       # noqa: BLE001 - no readable record: the plan alone answers
+        pass
+    return documents
+
+
+def park(sdlc_dir, goal, conflicts):
+    """Park the goal for its owner through `loop.py record`, with the quoted sentences. Raises when it did not land."""
+    ref = goal
+    if not _load("work")._reads_a_declaration(_config_of(sdlc_dir), goal):
+        ref = str(_goal_file(sdlc_dir, goal) or goal)        # the local backlog parks a goal file
+    proc = subprocess.run(
+        [sys.executable, str(_HERE / "loop.py"), "record", str(sdlc_dir), ref, "parked",
+         " ".join("; ".join(conflicts).split()), "--qkind", "needs_decision"],
+        capture_output=True, text=True, timeout=_PARK_TIMEOUT_S)
+    if proc.returncode != 0:
+        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        raise RuntimeError(lines[-1] if lines else "loop.py record exit %d" % proc.returncode)
+
+
+ANSWER_FORMAT = """## Required answers
+Write a `## Governing decisions` section with one bullet per record id above:
+- <id>: complies -- <reason>
+- <id>: not relevant -- <reason>
+- <id>: conflicts -- "<one sentence quoted from the record>" <reason>
+A conflict parks the goal for its owner. Read the north-star (`.sdlc/context/north-star.md`) too."""
+
+
+def brief(sdlc_dir, goal, repo_root=None, remote=None, run=None):
+    """(state, text): state is "records" (some apply), "rest" (none of them apply), "none" or "unreadable"."""
+    try:
+        records, found, _, note = read_applicable(sdlc_dir, goal, (), (), repo_root, remote, run)
+    except Exception as exc:                # noqa: BLE001 - unreadable is never "none"
+        return "unreadable", "could not read decisions: %s" % exc
+    if not records:
+        return "none", "no decision records exist\n(%s)" % note if note else "no decision records exist"
+    parts = ["## Decision records that apply to goal %s (accepted on the default branch)" % goal]
+    parts += ["### %s (%s)\n%s" % (one["id"], one["kind"], one["text"].strip()) for one in found]
+    if not found:
+        parts.append("No record applies to this goal by its `applies_to`.")
+    wanted = {one["id"] for one in found}
+    others = ["- %s (%s): %s" % (one["id"], one["kind"], one["statement"] or "")
+              for one in records if one["id"] not in wanted]
+    if others:
+        parts.append("## Other accepted decision records\n" + "\n".join(others))
+    if note:
+        parts.append(note)
+    parts.append(ANSWER_FORMAT if found else "If one of the other records does apply, answer it anyway.")
+    return ("records" if found else "rest"), "\n\n".join(parts)
+
+
+def lint(sdlc_dir, repo_root):
+    """Findings for the PDR folder in the working tree, or [] when there is none."""
+    folder = os.path.join(str(repo_root), pdr_folder(sdlc_dir))
+    return architecture_doc._check_record_folder(str(repo_root), folder, need_must_not=True)
 
 
 def _accepted(data):
@@ -301,16 +745,19 @@ def missing_blockers(artifact_text, components, ring_of, records):
 
 
 def _parse_args(args):
-    """(verb, options, artifact, components), or None for a usage error."""
+    """(verb, options, artifact or goal, components), or None for a usage error."""
     opts = {"--base": "", "--sdlc": "", "--repo-root": ""}
-    if not args or args[0] not in ("binding", "check-design"):
+    if not args or args[0] not in ("binding", "check-design", "brief", "check", "lint"):
         return None
     verb, rest, artifact, components = args[0], args[1:], "", []
-    if verb == "check-design":
+    if verb in ("check-design", "brief", "check"):
         if not rest or rest[0].startswith("-"):
             return None
         artifact, rest = rest[0], rest[1:]
+    if verb == "check-design":
         opts["--component"] = ""
+    if verb == "check":
+        opts["--stage"] = ""
     if len(rest) % 2 or any(flag not in opts for flag in rest[::2]):
         return None
     for flag, value in zip(rest[::2], rest[1::2]):
@@ -319,7 +766,42 @@ def _parse_args(args):
             components.append(value)
     if verb == "check-design" and not components:
         return None
+    if opts.get("--stage") not in (None, "", "research", "plan"):
+        return None
     return verb, opts, artifact, components
+
+
+def _goal_documents(sdlc_dir, goal, stage):
+    dossier = _load("reuse").dossier_text(sdlc_dir, goal)
+    plan = _load("review_context")._phase_doc(sdlc_dir, goal, "plans")
+    if stage == "research":
+        return [("dossier", dossier, True)]
+    if stage == "plan":
+        return [("plan", plan, True), ("dossier", dossier, False)]
+    return [("dossier or plan", dossier, True), ("dossier or plan", plan, True)]
+
+
+def _records_verb(verb, opts, goal, sdlc_dir, repo_root):
+    if verb == "lint":
+        findings = lint(sdlc_dir, repo_root)
+        for path, line, _, message in findings:
+            print("%s:%d: %s" % (path, line, message))
+        print("decisions lint: %d finding(s)" % len(findings))
+        return 1 if findings else 0
+    if verb == "brief":
+        state, text = brief(sdlc_dir, goal, repo_root)
+        print(text, file=sys.stderr if state == "unreadable" else sys.stdout)
+        return 2 if state == "unreadable" else 0
+    judged = judge(sdlc_dir, goal, _goal_documents(sdlc_dir, goal, opts["--stage"]), repo_root=repo_root)
+    for line in judged.errors + judged.conflicts:
+        print(line)
+    if any(line.startswith("could not read decisions") for line in judged.errors):
+        return 2
+    if judged.errors or judged.conflicts:
+        return 1
+    print("check: %d applicable record(s) answered" % len(judged.applicable) if judged.applicable
+          else judged.note or "no decision record applies")
+    return 0
 
 
 def main(argv):
@@ -335,18 +817,21 @@ def main(argv):
         repo_root = opts["--repo-root"] or _git(os.getcwd(), ["rev-parse", "--show-toplevel"]).decode(
             "utf-8", "replace").rstrip("\n")
         sdlc_dir = opts["--sdlc"] or owning_sdlc(repo_root)
+        if verb in ("brief", "check", "lint"):
+            return _records_verb(verb, opts, artifact, sdlc_dir, repo_root)
         work = _load("work")
         remotes = _git(repo_root, ["remote"]).decode("utf-8", "replace").split()
         prefix = opts["--base"].partition("/")[0]
         remote = prefix if prefix in remotes else "origin"
-        default = work._default_branch(repo_root, work._run)
-        if not default:
-            raise CannotTell("could not read the default branch of %s" % remote)
+        ref, why = default_ref(repo_root, sdlc_dir, remote, lambda: work._default_branch(repo_root, work._run))
+        if ref is None:
+            raise CannotTell(why)
+        default = ref[len("refs/remotes/%s/" % remote):]
         bound = binding(repo_root, sdlc_dir, remote, default)
         if verb == "check-design":
             text = pathlib.Path(artifact).read_text(encoding="utf-8", errors="replace")
             missing = missing_blockers(text, components, rings(repo_root, sdlc_dir), bound.records)
-    except (CannotTell, OSError) as exc:
+    except (CannotTell, architecture_doc.Refusal, OSError) as exc:
         print("decisions: cannot tell which records are accepted: %s" % exc, file=sys.stderr)
         return 2
     if bound.note:

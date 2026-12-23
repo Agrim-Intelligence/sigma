@@ -816,6 +816,25 @@ def _known_flakes_facts(sdlc_dir, goal):
         return ""
 
 
+_DECISION_PHASES = ("plan-review", "code-review", "pr-review")
+_FINDINGS_FIRST = "State findings first, then end with "
+_DECISIONS_FIRST = ("State `## Governing decisions` first, answering every id, then findings, then end with ")
+
+
+def _decision_section(sdlc_dir, goal, phase):
+    """#2482: (the sentence that opens the reviewer's reply, extra section or ""). With no applicable record the brief
+    is unchanged. The answers come first so the receipt's findings cap keeps them."""
+    if phase not in _DECISION_PHASES:
+        return _FINDINGS_FIRST, ""
+    try:
+        state, text = _load("decisions").brief(sdlc_dir, goal)
+    except Exception as exc:                          # noqa: BLE001 - said, never silently skipped
+        state, text = "unreadable", "could not read decisions: %s" % exc
+    if state == "records":
+        return _DECISIONS_FIRST, text
+    return _FINDINGS_FIRST, "## Decision records\n%s" % text if state == "unreadable" else ""
+
+
 def brief(sdlc_dir, goal, phase, artifact="", repo_root=".", source=None):
     """The independent reviewer's context pack: who they are, what the project is for, what to review,
     and the one rule that separates a real review from a rubber-stamp. Returns a string ready to hand a
@@ -860,6 +879,7 @@ def brief(sdlc_dir, goal, phase, artifact="", repo_root=".", source=None):
         artifact_text = (_artifact_issue(sdlc_dir, artifact, source)
                          if phase == "goal-review" and artifact else None)
     artifact_is_pointer = phase == "goal-review" and bool(artifact) and not artifact_text
+    opening, decision_section = _decision_section(sdlc_dir, number or goal, phase)
 
     parts = [
         "# Independent review brief - %s" % phase,
@@ -871,7 +891,7 @@ def brief(sdlc_dir, goal, phase, artifact="", repo_root=".", source=None):
         "brief through which it could arrive. You have full READ access to the whole "
         "repository: trace every caller and assess the blast radius from the code itself, not just the "
         "changed files. The diff is the change; the codebase is the impact surface. Try to break it; a "
-        "review that only agreed did not review. State findings first, then end with exactly one "
+        "review that only agreed did not review. " + opening + "exactly one "
         "standalone line: `VERDICT: approve` when there are no blocking findings, or `VERDICT: block` "
         "when there are blocking findings or a required input is absent. Do not use any other verdict "
         "spelling.",
@@ -882,6 +902,8 @@ def brief(sdlc_dir, goal, phase, artifact="", repo_root=".", source=None):
         identity = _plan_identity(sdlc_dir, goal)
         if identity:
             parts.append(identity)
+    if decision_section:
+        parts.append(decision_section)
     if project:
         parts.append("## What the project is for (judge the change against this)\n%s" % project)
     if goal_text:

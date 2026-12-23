@@ -127,11 +127,64 @@ revisit_when: One partition can no longer hold the order stream.
 | --- | --- | --- |
 | `status` | yes | `proposed`, `accepted`, `superseded` or `deprecated`. Quotes and letter case are ignored; any other value never binds. |
 | `statement` | yes | The decision, on one line. |
-| `applies_to` | yes | The components the record names: `everything`, a comma list, `[a, b]`, or a block list of `- a` lines. |
-| `must_not` | no | What the decision rules out, on one line. |
+| `applies_to` | yes | Where the record applies (below): one item, a comma list, `[a, b]`, or a block list of `- a` lines. |
+| `must_not` | ADR no, PDR yes | What the decision rules out, on one line. |
 | `revisit_when` | no | What would reopen the decision, on one line. |
 
 A field that is present may not be empty or a block scalar (`|`, `>`).
+
+**Product decision records (PDRs).** The same file name, frontmatter and statuses, with `must_not`
+required, under `product.decisions_dir` (default `docs/product/decisions/`; it may not be the ADR
+folder). A PDR says how the product must behave and what a part must never be used for. An accepted
+PDR without `must_not` still binds, and `decisions.py lint` reports it:
+
+```sh
+python3 skills/sigma-loop/scripts/decisions.py lint
+```
+
+One file name may not be an accepted record in both folders.
+
+**`applies_to` items.** `everything`; `feature:<name>` (the goal's declared unit, or a local goal
+file's `Feature:` line); `path:<glob>` (a file named in the dossier or plan, or changed in the diff at
+`work.py pr`; `*` also crosses `/`); `contract:<name>` and a bare component name (a whole word in the
+goal, dossier or plan). An empty or unreadable list, or an unknown prefix, applies everywhere, and so
+does anything that cannot be read (the goal text, or its feature).
+
+**The brief and the answers.** `decisions.py brief <goal>` prints the records that apply in full, one
+title line for every other accepted record, and the answer format. It is printed by
+`phase_report.py start` for research, plan, plan-review and review, and carried by the reviewer briefs,
+only when a record applies. The dossier, the plan and the reviewer each answer under a
+`## Governing decisions` heading, one bullet per id:
+
+```markdown
+## Governing decisions
+- 2026-01-03-templates-in-studio: complies -- this goal only sends templates
+- 2026-01-02-use-kafka: not relevant -- no message is published
+- 2026-01-04-no-per-customer: conflicts -- "Do not create an authoring environment per customer." the goal asks for one
+```
+
+Code checks that every applicable id is answered, the verdict is one of the three, the reason is not
+empty and a conflict quotes a sentence that is in the record; a model judges whether the answer is true.
+
+| Point | What refuses |
+| --- | --- |
+| `phase_report.py end research` | a missing or wrong answer; a `conflicts` answer also parks the goal for its owner |
+| `phase_report.py start plan` / `start implement` | a missing answer or a `conflicts` answer |
+| `work.py record-plan-review` (approving) | the plan or the reviewer omits an id (`--review-output <file>` on subagent and inline routes), any conflict, unreadable records |
+| `work.py pr` | an applicable id, diff paths included, answered in neither dossier nor plan; any conflict; with `gates.plan_review`, an id the recorded review did not answer; an unfetchable default branch |
+
+`reuse.py check-plan` names the plan's missing ids earlier. `decisions.py check <goal> [--stage
+research|plan]` judges the answers by hand: exit `0` clean, `1` findings, `2` cannot tell. A record
+accepted after a plan was reviewed may be answered in the dossier; a fresh review of the unchanged plan
+then covers it. A repository with no records passes and says `no decision records exist`; records that
+cannot be read say `could not read decisions` and refuse. There is no off switch.
+
+**Limits.** The local copy of the default branch is as fresh as the last fetch outside `work.py pr`.
+With no remote nothing can bind. A default branch that is not fetched, with no record on any fetched
+ref, passes with a note until `pr` fetches it; with no `gh` answer `pr` fetches nothing. `system_root`
+and `decisions_dir` come from local, agent-editable config. On subagent and inline routes the maker
+writes the `--review-output` file. A record that applies only through a diff path never needs a
+reviewer answer. Merge and later pushes are not re-checked.
 
 **Only the default branch binds.** A record counts only as the copy on the remote default branch with
 status `accepted`, as of the last fetch. A goal branch, a feature branch and an uncommitted edit change
@@ -143,7 +196,7 @@ python3 skills/sigma-loop/scripts/decisions.py binding
 
 It exits `2`, and says it cannot tell, when the default branch cannot be read.
 
-**Who accepts.** A goal may draft a `proposed` record. Accepting one, and superseding, deprecating,
+**Who accepts.** This holds for both kinds. A goal may draft a `proposed` record. Accepting one, and superseding, deprecating,
 editing, renaming or deleting an accepted one, is a pull request a person opens outside `work.py pr`,
 which refuses such a branch. To supersede, add the new record and set the old one's status to
 `superseded`; keep the old file.

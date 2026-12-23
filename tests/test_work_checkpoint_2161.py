@@ -451,6 +451,8 @@ def test_a_pr_that_fails_after_the_push_can_be_retried_with_a_new_commit(env):
                 return "acme/app"
             if state["fail"]:
                 raise RuntimeError("gh: HTTP 502")
+            if ".default_branch" in line:
+                return "main"           # #2482: `pr` fetches this name, so the fake must not answer it with "7"
             return "7"
         return base(cwd, argv)
     try:

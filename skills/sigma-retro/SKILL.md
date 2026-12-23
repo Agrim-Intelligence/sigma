@@ -53,8 +53,8 @@ and inspect a bounded excerpt.
   *structural* defer (a missing primitive — promote to a recommendation).
 - **Rule alignment** — did the work reinforce a standing rule (cite it), or reveal one worth adding or
   retiring?
-- **Unrecorded decisions** — list each architecturally significant choice made during implementation that no
-  accepted ADR records; draft each as a `proposed` ADR in the goal worktree (never the root checkout) for human approval.
+- **Unrecorded decisions** — list each significant implementation choice that no
+  accepted ADR or PDR records; draft each as a `proposed` ADR in the goal worktree (never the root checkout) for human approval (product rule: PDR).
 - **Design principles** ([canon](../sigma-plan/references/design-principles.md)): a *second real* variant arrived (provider, EHR, specialty)? Recommend the extension point now (P2). Another copy of a rule found or created (P10 A)? Recommend consolidation. Coincidental duplicates merged that later diverged (P10 B)? Record the lesson. The same principle finding across goals? Propose a project rule via Rule alignment.
 
 ## 2. Product reflection — the gaps the work revealed

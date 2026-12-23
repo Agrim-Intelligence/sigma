@@ -176,6 +176,8 @@ def test_the_binding_verb_takes_the_remote_from_a_base_that_names_one(tmp_path):
 def test_the_binding_verb_exits_2_and_never_says_none_when_it_cannot_tell(tmp_path, default):
     repo = _world(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
     assert _cli(tmp_path, repo, "binding")[0] == 0
+    if not default:
+        _git(repo, "remote", "set-head", "origin", "-d")       # #2482: else `origin/HEAD` names the default
     rc, out, err = _cli(tmp_path, repo, "binding", default=default)
     assert rc == 2 and out == "" and "cannot tell" in err, (rc, out, err)
 

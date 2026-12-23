@@ -233,7 +233,14 @@ def start_refusal(sdlc_dir, goal, phase):
     code is written; a live run recorded the verdict seconds after starting implement.
 
     #2116: `phase_report.py start review` is refused, with `verify.enforce` on, while a planned pytest selector has
-    no red row -- the red record exists before Review, not rebuilt by hand at `work.py pr`."""
+    no red row -- the red record exists before Review, not rebuilt by hand at `work.py pr`.
+
+    #2482: `start plan` and `start implement` are first refused while a decision record that applies is unanswered or
+    answered `conflicts`, whatever `gates.phase_record` says."""
+    if phase in ("plan", "implement"):
+        refused = _decision_refusal(sdlc_dir, goal, phase)
+        if refused:
+            return refused
     if phase == "review":
         return _red_before_review(sdlc_dir, goal)
     if phase != "implement":
@@ -248,6 +255,25 @@ def start_refusal(sdlc_dir, goal, phase):
             "before code): run the plan-review, record its verdict with `work.py record-plan-review "
             "<sdlc> <goal> --verdict SOUND|SOUND-WITH-REFINEMENTS --plan-sha256 <brief sha> --agent-id "
             "<reviewer agentId>`, then start implement (plan-review cannot be waived)")
+
+
+def _decision_refusal(sdlc_dir, goal, phase):
+    """#2482: None, or why the phase may not start: `plan` judges the dossier's answers, `implement` those of the
+    dossier and plan. It returns text and never raises (the caller treats an exception as non-fatal)."""
+    try:
+        decisions = _load("decisions")
+        documents = [("dossier", _load("reuse").dossier_text(sdlc_dir, goal), True)]
+        if phase == "implement":
+            plan = _load("review_context")._phase_doc(sdlc_dir, goal, "plans")
+            documents = [("dossier or plan", documents[0][1], True), ("dossier or plan", plan, True)]
+        judged = decisions.judge(sdlc_dir, goal, documents)
+        problems = judged.errors + ["conflicts with a decision record: %s" % c for c in judged.conflicts]
+    except Exception as exc:                # noqa: BLE001 - unreadable is a refusal, never a pass
+        problems = ["could not read decisions: %s" % exc]
+    if not problems:
+        return None
+    return ("decision records: %s (answer each under `## Governing decisions`; `decisions.py brief %s` lists them)"
+            % ("; ".join(problems), goal))
 
 
 def _before_run_refusal(sdlc_dir, goal):

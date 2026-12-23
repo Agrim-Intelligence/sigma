@@ -41,6 +41,8 @@ def _run(cwd, argv):
         return done.stdout.strip()
     if argv[:2] == ["gh", "api"] and any("pulls?head=" in a for a in argv):
         return "9"
+    if argv[:2] == ["gh", "api"] and argv[-1] == ".default_branch":
+        return "main"                   # #2482: `pr` fetches this name, so the fake must not answer it with a slug
     if argv[:3] == ["gh", "api", "repos/{owner}/{repo}"]:
         # #2165: `work._pr_repo` asks gh which repo `{owner}/{repo}` resolves to and refuses unless it is
         # the configured one. This fake models a gh whose default repo IS this checkout's `origin`: the
