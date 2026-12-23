@@ -5357,6 +5357,7 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
                         "would refuse, and the run would stop). Add each to .gitignore (or "
                         ".git/info/exclude); if one is a deliberate fixture, name its exact path in "
                         'work.allow_secret_paths in .sdlc/config.json.'))
+    out += weak_secret_path_rows(cfg, base.parent)
 
 
     # companions (optional): code-review is an extra Review pass when present; Sigma's own
@@ -5744,6 +5745,29 @@ def _ignore_mechanism(repo_root):
 
 #: The row name, referenced by the check and by its tests — one spelling, not two.
 _SECRET_COVERAGE_ROW = "secret-shaped files are ignored (nothing for `git add -A` to stage)"
+
+
+def weak_secret_path_rows(cfg, root=None):
+    """The row for `work.weak_secret_paths` (#2495), or none when nothing is written: the setting loosens the
+    commit gate, so an operator should see what it covers. Read by work.py's own reader, never a copy. With
+    `root`, an entry that is no directory there (a file, a mistyped name) is named: it covers nothing."""
+    try:
+        prefixes, ignored = _load_loop_script("work")._weak_secret_paths(cfg)
+    except Exception:                        # noqa: BLE001 - a load failure has its own rows
+        return []
+    if not prefixes and not ignored:
+        return []
+    absent = [p for p in prefixes if root is not None and not os.path.isdir(os.path.join(root, p))]
+    fixes = []
+    if ignored:
+        fixes.append("%d entr%s opened nothing: a valid one is an exact repo-relative directory such as pkg/scripts, "
+                     "with no glob, `.`, `..` or leading slash." % (ignored, "y" if ignored == 1 else "ies"))
+    if absent:
+        fixes.append("not a directory here, so nothing is covered: %s." % ", ".join(absent))
+    return [_chk("weak secret paths (the operator's list): a weak value only warns at commit under %s%s"
+                 % (", ".join(prefixes) or "no directory", "; %d ignored" % ignored if ignored else ""), not fixes,
+                 "`work.weak_secret_paths` in .sdlc/config.json: %s The list is an operator's: an agent never edits "
+                 "it." % " ".join(fixes))]
 
 
 def _secret_file_coverage(repo_root, cfg, run):

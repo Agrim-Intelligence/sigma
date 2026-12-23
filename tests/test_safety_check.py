@@ -264,13 +264,13 @@ def test_commit_expect_disagreement_is_named():
     blind = _fake(commit_secret_hits=lambda line: [])
     found = c.check_commit_outcomes(blind, c.TABLE)
     assert any("gh-token" in f for f in found) and any("authorization-header" in f for f in found)
-    assert not any("credential-assignment-suffix" in f for f in found)
+    assert any("credential-assignment-suffix" in f for f in found)       # refused since #2495
 
 
 def test_redactor_only_entries_carry_measured_outcomes():
     c = _check()
     assert _row("authorization-header")[3] == "refused-by:credential-assignment"
-    assert _row("credential-assignment-suffix")[3] == "accepted"
+    assert _row("credential-assignment-suffix")[3] == "refused-by:credential-assignment"
     assert {"authorization-header", "credential-assignment-suffix"} == set(_REAL._REDACTOR_ONLY)
     assert c.check_commit_outcomes(_fake(), c.TABLE) == []
 
@@ -574,13 +574,13 @@ def test_sinks_red_when_a_shape_is_removed_from_scrub(tmp_path):
 
 
 def test_sinks_red_when_the_commit_refusal_is_a_noop(tmp_path):
-    # Since #961 work.commit reads `commit_secret_findings`, and `commit_secret_hits` wraps it, so this
+    # Since #2495 work.commit reads `CommitRows.findings`, and `commit_secret_hits` wraps it, so this
     # one no-op disarms the commit sink. A no-op of `commit_secret_hits` alone leaves the sink armed.
-    noop = "\n\ndef commit_secret_findings(*a, **k):\n    return []\n"
+    noop = "\n\nCommitRows.findings = lambda *a, **k: []\n"
     done = _gesture_in(tmp_path, scrub_edit=lambda t: t + noop)
     assert done.returncode == 1, done.stdout + done.stderr
     assert "commit-sink private-key" in done.stdout and "commit-sink aws-key" in done.stdout
-    assert "commit-sink credential-assignment-suffix" not in done.stdout   # pinned accepted: still accepted
+    assert "commit-sink credential-assignment-suffix" in done.stdout       # refused since #2495
 
 
 def test_sinks_red_when_a_sink_cuts_before_scrubbing(tmp_path):

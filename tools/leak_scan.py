@@ -268,8 +268,6 @@ _CONFIG_CRED = re.compile(r"(?i)(?<![A-Za-z0-9_.$-])[\"']?" + _CRED_KEY + r"[\"'
 #: Dockerfile's space form, `ENV KEY value` / `ARG KEY value`.
 _DOCKER_CRED = re.compile(r"(?im)^[ \t]*(?:ENV|ARG)[ \t]+" + _CRED_KEY + r"[ \t]+" + _CRED_VALUE
                           + r"[ \t]*$")
-_PLACEHOLDER_VALUE = re.compile(r"(?i)(?:your[-_ ].*|.*[-_]here|changeme|change[-_]me|example|"
-                                r"placeholder|dummy|redacted|x{3,}|\*{3,}|\.{3,}|none|null)")
 #: A private key body that lost its header or its END (see `key-body`). Per line, ONE alternative matches:
 #:  b = a CANDIDATE: a whole line of 40+ base64 chars (`=` padding, outer spaces/tabs and a CR allowed,
 #:      nothing else); a BLOCK is a run of adjacent candidate lines.
@@ -313,8 +311,9 @@ _SECRET_FILE = re.compile(
     r"|[._]netrc|\.pgpass|\.git-credentials|credentials\.json|service[-_]?account.*\.json"
     r"|\.env(?:\.(?!(?:example|sample|template|dist|defaults)$)[^/]+)?)$")
 
-#: A kebab/snake identifier (`feature-classify-tier1`): words, each at most two trailing digits.
-_IDENTIFIER = re.compile(r"[A-Za-z]+\d{0,2}(?:[-_.][A-Za-z]+\d{0,2})+")
+#: scrub.py's `looks_real`, the kit's one "is this a credential value?" test, shared with the commit gate
+#: (#2495). `_scrub_rules` sets it, or refuses: a scan never runs without it.
+_is_real_value = None
 _ALLOW = re.compile(r"leak-scan:[ \t]*allow\b(.*)$", re.M)
 FILE_RULES = ("secret-file", "opaque-binary", "oversize", "unreadable")
 
@@ -330,12 +329,17 @@ def _load(rel, name):
 def _scrub_rules():
     """-> `[(name, rx)]` from scrub.py's `SHAPE_RULES` + the labelled `_SECRET_PATTERNS`. scrub.py's
     unlabelled generic key:value redactor is skipped (see `config-credential` in the module
-    docstring). Refuses (SystemExit 2) when either table is absent or empty."""
+    docstring). Also sets `_is_real_value`. Refuses (SystemExit 2) when a table is absent or empty, or
+    `looks_real` is absent."""
+    global _is_real_value
     rel = "skills/sigma-loop/scripts/scrub.py"
     try:
         mod = _load(rel, "sigma_scrub_for_leak_scan")
         shape = tuple(mod.SHAPE_RULES)
         patterns = tuple(mod._SECRET_PATTERNS)
+        _is_real_value = mod.looks_real
+        if not callable(_is_real_value):
+            raise ValueError("looks_real is not a function")
         # A table that loads but is not made of (name, compiled-regex) pairs is no rule set (#435).
         if not all(isinstance(r, tuple) and len(r) == 2 and isinstance(r[0], str)
                    and hasattr(r[1], "finditer") for r in shape) \
@@ -413,16 +417,6 @@ def _placeholder(name):
     return (name in _PLACEHOLDER_USERS or len(name) == 1  # `/home/u/...`: a one-letter stand-in
             or name.startswith(("$", "<", "%", ".", "nosuch"))
             or not name.strip("."))
-
-
-def _is_real_value(value):
-    value = value.strip().strip("\"'`,;").strip()
-    if not value or value.startswith(("<", "${", "$", "{{", "%", "/")) or re.search(r"[?&]", value):
-        return False  # a placeholder, a template, or a URL path/query -- not a credential
-    if _PLACEHOLDER_VALUE.fullmatch(value):
-        return False
-    return bool(re.search(r"\d", value) and re.search(r"[A-Za-z]", value)
-                and not _IDENTIFIER.fullmatch(value))
 
 
 def _allowed(line):
