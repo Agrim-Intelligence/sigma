@@ -343,7 +343,7 @@ def test_auto_refresh_on_with_a_built_graph_is_ok():
     d = _doc()
     with tempfile.TemporaryDirectory() as t:
         base = _sdlc(t, {"knowledge_graph": {"enabled": True, "builder": "graphify",
-                                             "auto_refresh": True}})
+                                             "auto_refresh": True, "scope": "research"}})
         out = pathlib.Path(t) / "graphify-out"; out.mkdir(); (out / "graph.json").write_text("{}")
         c = _by_name(d.check(base, run=_runner(builder="graphify 1.0")))
         assert c["knowledge graph auto-refresh is working"]["ok"] is True
@@ -384,7 +384,7 @@ def test_graph_newer_than_the_corpus_is_fresh_not_stale():
     d = _doc()
     with tempfile.TemporaryDirectory() as t:
         base = _sdlc(t, {"knowledge_graph": {"enabled": True, "builder": "graphify",
-                                             "auto_refresh": True}})
+                                             "auto_refresh": True, "scope": "research"}})
         research = pathlib.Path(base) / "knowledge" / "research"; research.mkdir(parents=True)
         doc = research / "old-finding.md"; doc.write_text("# old corpus doc\n")
         old = time.time() - 3600
@@ -402,7 +402,7 @@ def test_a_quiet_corpus_is_not_stale():
     d = _doc()
     with tempfile.TemporaryDirectory() as t:
         base = _sdlc(t, {"knowledge_graph": {"enabled": True, "builder": "graphify",
-                                             "auto_refresh": True}})
+                                             "auto_refresh": True, "scope": "research"}})
         research = pathlib.Path(base) / "knowledge" / "research"; research.mkdir(parents=True)
         doc = research / "old-finding.md"; doc.write_text("# old corpus doc\n")
         very_old = time.time() - (86400 * 30)
@@ -7106,6 +7106,60 @@ def test_a_garbage_refresh_record_reads_as_none_recorded():
         (pathlib.Path(base) / "state" / "kg-refresh.json").write_text("{not json")
         row = _by_name(d.check(base, run=_runner(builder="graphify 1.0")))["knowledge graph auto-refresh is working"]
         assert "none recorded" in row["fix"]
+
+
+# ---------------------------------------------------------------- #2487: a refresh that can never run
+
+_SCOPE_ROW = "knowledge graph auto-refresh can run at this scope"
+
+
+@pytest.mark.parametrize("kg", [
+    {"enabled": True, "auto_refresh": True, "scope": "full"},
+    {"enabled": True, "auto_refresh": True},                  # the absent scope is full
+    {"enabled": True, "auto_refresh": "yes", "scope": "full"},  # truthy, as kg.py build_plan reads it
+], ids=["full", "scope-absent", "truthy"])
+def test_flags_auto_refresh_with_scope_full(kg):
+    d = _doc()
+    with tempfile.TemporaryDirectory() as t:
+        base = _sdlc(t, {"knowledge_graph": kg})
+        rows = _by_name(d.check(base, run=_runner(builder="graphify 1.0")))
+        assert _SCOPE_ROW in rows
+        row = rows[_SCOPE_ROW]
+        assert row["ok"] is False
+        assert '"scope": "research"' in row["fix"]
+        assert '"auto_refresh": false' in row["fix"] and "/sigma-kg" in row["fix"]
+        # the option that keeps the code graph comes first, and the other one says what it costs
+        assert row["fix"].index('"auto_refresh": false') < row["fix"].index('"scope": "research"')
+        assert "notes only, not code" in row["fix"] and "stops using the graph" in row["fix"]
+
+
+@pytest.mark.parametrize("kg", [
+    {"enabled": True, "auto_refresh": True, "scope": "research"},
+    {"enabled": True, "auto_refresh": False, "scope": "full"},
+    {"enabled": False, "auto_refresh": True, "scope": "full"},
+    "x",
+], ids=["research", "off", "disabled", "malformed"])
+def test_no_scope_row_when_refresh_can_run_or_is_off(kg):
+    """pin: absence of the row holds on base."""
+    d = _doc()
+    with tempfile.TemporaryDirectory() as t:
+        base = _sdlc(t, {"knowledge_graph": kg})
+        assert _SCOPE_ROW not in _by_name(d.check(base, run=_runner(builder="graphify 1.0")))
+
+
+@pytest.mark.parametrize("scope", ["full", None], ids=["full", "scope-absent"])
+def test_no_working_ok_row_beside_the_scope_row(scope):
+    """A built, current graph must not read "is working" when no refresh will ever run at this scope."""
+    d = _doc()
+    kg = {"enabled": True, "builder": "graphify", "auto_refresh": True}
+    if scope:
+        kg["scope"] = scope
+    with tempfile.TemporaryDirectory() as t:
+        base = _sdlc(t, {"knowledge_graph": kg})
+        out = pathlib.Path(t) / "graphify-out"; out.mkdir(); (out / "graph.json").write_text("{}")
+        names = _by_name(d.check(base, run=_runner(builder="graphify 1.0")))
+        assert "knowledge graph auto-refresh is working" not in names
+        assert names[_SCOPE_ROW]["ok"] is False
 
 
 def test_verify_trap_fix_names_the_one_line_gesture():

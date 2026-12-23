@@ -95,3 +95,17 @@ def test_the_page_states_its_limits():
     section = _section(page, "What these checks do not guarantee")
     for phrase in ("only warned", "does not contact the registry", "last fetch", "shadowed", "500-file", "50-branch"):
         assert phrase in section, phrase
+
+
+def test_the_pages_say_the_graph_adds_to_plain_search():
+    """#2487: one assert per phrase, and the old sentences must stay gone."""
+    page = _page()
+    kg = (ROOT / "docs" / "knowledge-graph.md").read_text(encoding="utf-8")
+    section = _section(page, "Graph and plain search")
+    assert "adds to plain search and never replaces it" in section
+    assert "A `grep` Source is accepted with a usable graph" in page
+    assert "cannot confirm that either search was run" in page
+    assert "adds to plain search and never replaces it" in kg
+    assert "`/sigma-doctor` reports `auto_refresh: true` with `scope: full`" in kg
+    assert "## Graph or plain search" not in page
+    assert "It cannot confirm the agent queried it." not in page

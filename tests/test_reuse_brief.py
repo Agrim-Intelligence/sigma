@@ -94,7 +94,7 @@ def test_research_brief_prints_the_source_line_for_grep_mode(tmp_path, monkeypat
     assert "Source for this goal:\n**Source:** " + m.source_line(_grep("graph not built")) + "\n**Searched at:** " in text
     assert "**Source:** grep (graph not built)\n" in text
     assert "Search the repository with git grep.\n" in text
-    assert "Search the knowledge graph first." not in text
+    assert "Search both." not in text
     assert text.splitlines()[0] == "# Reuse and test design: write this into the research dossier"
     assert ("Add this line under the dossier's header line:\n**Risk**: none\n") in text
     for value in m.RISKS[1:]:
@@ -108,7 +108,7 @@ def test_research_brief_lists_delta_files_in_graph_mode(tmp_path, monkeypatch):
     _stub(m, monkeypatch, source=_graph(files))
     text = _brief(m, sdlc, GOAL, now=NOW)
     assert "**Source:** graph@" + GRAPH_COMMIT[:12] + "\n" in text
-    block = "Search the knowledge graph first. Then search these 4 files, changed since the graph was built:\n" \
+    block = "These 4 files changed since the graph was built, so the graph does not cover them:\n" \
             + "".join("- %s\n" % name for name in files)
     assert block in text
     assert "... and" not in text
@@ -124,13 +124,37 @@ def test_research_brief_lists_delta_files_in_graph_mode(tmp_path, monkeypatch):
     assert "- x [31mred" in text
 
 
+def test_research_brief_asks_for_graph_results_and_a_plain_search(tmp_path, monkeypatch):
+    """#2487: each line is asserted on its own, so deleting any one of them is seen."""
+    sdlc, _, _ = _project_with_head(tmp_path)
+    m = _reuse()
+    files = ["docs/a.md", "src/b.py"]
+    _stub(m, monkeypatch, source=_graph(files))
+    text = _brief(m, sdlc, GOAL, now=NOW)
+    assert "Search both." in text
+    assert "never replaces it" in text
+    assert "Query the knowledge graph." in text
+    assert "Also run a plain `git grep` of the whole repository." in text
+    assert "These 2 files changed since the graph was built, so the graph does not cover them:\n" in text
+    for name in files:
+        assert "- %s\n" % name in text
+    assert "Search the knowledge graph first" not in text
+    _stub(m, monkeypatch, source=_grep("graph not built"))
+    text = _brief(m, sdlc, GOAL, now=NOW)
+    assert "Search the repository with git grep." in text
+    assert "knowledge graph." not in text
+    assert "Search both." not in text
+    assert "Also run a plain" not in text
+    assert "so the graph does not cover them" not in text
+
+
 def test_research_brief_caps_the_delta_list_at_50(tmp_path, monkeypatch):
     sdlc, _, _ = _project_with_head(tmp_path)
     m = _reuse()
     files = ["f%03d.py" % n for n in range(53)]
     _stub(m, monkeypatch, source=_graph(files))
     text = _brief(m, sdlc, GOAL, now=NOW)
-    assert "Then search these 53 files" in text
+    assert "These 53 files changed since the graph was built" in text
     assert "- f049.py\n" in text and "- f050.py" not in text
     assert "... and 3 more: git diff --name-only %s..HEAD\n" % GRAPH_COMMIT in text
     assert text.count("\n- f") == 50

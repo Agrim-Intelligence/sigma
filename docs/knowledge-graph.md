@@ -43,8 +43,13 @@ Sigma never picks one for you (that would silently bill you): with none configur
 fails and says so, `/sigma-doctor` carries a standing row for it that quotes the builder's last recorded words, and a graph that was never built (or has fallen behind the corpus) is announced at most once a day, by whichever fires first — session start or a `loop.py next` pick — on every host. For graphify set one of
 `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `MOONSHOT_API_KEY` or
 `OLLAMA_BASE_URL`. The **first** build extracts the whole corpus; graphify caches per file, so every
-later refresh re-bills only what changed — usually the one note Retrospective just wrote. `scope:
-full` is not auto-refreshed (it needs a code extract plus a merge) and declines by name instead.
+later refresh re-bills only what changed — usually the one note Retrospective just wrote. The rebuild at the end of
+Retrospective happens at `scope: research` only: `scope: full` is not auto-refreshed (it needs a code extract plus a
+merge) and declines by name instead. `/sigma-doctor` reports `auto_refresh: true` with `scope: full` at once, with
+the fix.
+
+In the reuse search the graph adds to plain search and never replaces it: see
+[reuse and test design](reuse-and-test-design.md#graph-and-plain-search).
 
 ### The self-improving loop
 
