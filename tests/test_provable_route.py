@@ -99,7 +99,7 @@ def test_the_verdict_row_names_route_host_and_command(tmp_path):
 
 def test_a_process_route_is_named_by_its_argv_without_the_install_path(tmp_path):
     rv = f._rv()
-    route = {"mechanism": "process", "command": ["/Users/someone/bin/codex", "exec", "-"]}
+    route = {"mechanism": "process", "command": ["/opt/someone/bin/codex", "exec", "-"]}
     assert rv.command_label(route) == "codex exec -"
     assert rv.command_label({"mechanism": "subagent"}) == ""
 
