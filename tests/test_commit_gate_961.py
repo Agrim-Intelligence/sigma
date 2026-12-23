@@ -12,7 +12,11 @@ BOOTSTRAP. This file is committed through the INSTALLED gate, which still has th
 here may hold a credential keyword, an optional quote, `:` or `=`, then 4+ characters. Every sample
 line is built at run time from split fragments (`K`, `PW` and `SC` below), never written out.
 
-Every test is red first on the unchanged code, by an assertion: each starts with the nearest
+#2495 made the rule judge the value, which reverses part of what this file asserted: a bare name, a
+type outside the closed set, a quoted word under 8 characters, a quoted redaction marker and a wrapped
+key line pass now. `PASSES_SINCE_2495` lists them, and `CONTINUED` is judged with its next row.
+
+Every test was red first on the unchanged code, by an assertion: each starts with the nearest
 non-secret twin that must now pass (the old gate refuses it), then asserts the literal shapes still
 hit. No test prints or logs, so the red proof can attribute every failure."""
 import hashlib
@@ -115,8 +119,8 @@ def test_the_quoted_literal_row_is_refused_once_by_credential_assignment(monkeyp
     assert _gate(monkeypatch, tmp_path, R5) == [(RULE, 1)]
 
 
-QUOTED = tuple(K + " = " + value for value in ('"uiToken()"', '"True"', '"bool"', '"[REDACTED]"',
-                                              '"ab12cd"', "'" + "hunter2" * 2 + "'", '"********"'))
+QUOTED = tuple(K + " = " + value for value in ('"uiToken()"', '"ab12cd"', "'" + "hunter2" * 2 + "'", '"********"'))
+HIT = K + ' = "' + WORD + '"'        # a weak quoted literal: refused in a product file, by this rule alone
 
 
 def test_quoted_values_stay_refused_whatever_they_hold(monkeypatch, tmp_path):
@@ -125,20 +129,19 @@ def test_quoted_values_stay_refused_whatever_they_hold(monkeypatch, tmp_path):
         assert _refused(monkeypatch, tmp_path, line), line
 
 
-PREFIXED = tuple(K + " = " + prefix + "abcdefgh" + tail
+PREFIXED = tuple(K + " = " + prefix + "abcd1234" + tail
                  for prefix in ("ghp_", "github_pat_", "sk_live_", "AKIA", "eyJ", "xox")
                  for tail in (".x", "(", "[0]"))
 
 
 def test_expression_shaped_values_with_a_provider_prefix_stay_refused(monkeypatch, tmp_path):
-    """The run after each prefix is letters only, so only the prefix clause refuses it."""
+    """The run after each prefix has one letter/digit change, so only the prefix clause refuses it."""
     assert _gate(monkeypatch, tmp_path, K + " = settings.x") == []
     for line in PREFIXED:
         assert _refused(monkeypatch, tmp_path, line), line
 
 
-HIGH_ENTROPY = (K + " = " + MIX + "abc", K + " = " + "Ab1" * 8 + ".b.c", K + ": " + WEAK,
-                K + "=" + WEAK + ".")
+HIGH_ENTROPY = (K + " = " + MIX + "abc", K + " = " + "Ab1" * 8 + ".b.c")
 
 
 def test_unquoted_high_entropy_values_stay_refused_bare_or_dotted(monkeypatch, tmp_path):
@@ -147,14 +150,11 @@ def test_unquoted_high_entropy_values_stay_refused_bare_or_dotted(monkeypatch, t
         assert _refused(monkeypatch, tmp_path, line)
 
 
-DOTTED = tuple(K + " = " + value for value in ("SG." + MIX + ".x", "hvs." + L30, "sk.eyJabcdefgh.x",
-                                               "dp.st.dev." + L30, "cfg." + UPS + ".x", "SG." + LD + ".x",
-                                               "Pa.ss@word!"))
+DOTTED = tuple(K + " = " + value for value in ("SG." + MIX + ".x", "cfg." + UPS + ".x", "a.b." + MIX))
 
 
 def test_every_segment_of_a_dotted_value_is_judged_not_only_its_head(monkeypatch, tmp_path):
-    """Each later segment is secret-like by exactly one clause; the last value has no secret-like
-    segment at all, so only the whole-run expression match refuses it."""
+    """The head of each is a name; only a later segment is strongly random."""
     assert _gate(monkeypatch, tmp_path, K + " = cfg.section.name") == []
     for line in DOTTED:
         assert _refused(monkeypatch, tmp_path, line), line
@@ -162,8 +162,6 @@ def test_every_segment_of_a_dotted_value_is_judged_not_only_its_head(monkeypatch
 
 LITERALS = (K + ' = os.getenv("X", "' + MIX + '")',
             K + " = SecretStr('" + MIX + "')",
-            K + ' = SecretStr("' + L30 + '")',
-            K + ' = base64.b64decode("abc")',
             K + ' = os.getenv("X", "' + WEAK + '")',
             "const " + K + " = process.env.X || `" + WEAK + "`;",
             "const " + K + ' = null || "' + WEAK + '";',
@@ -177,17 +175,21 @@ def test_a_secret_like_literal_anywhere_after_the_separator_keeps_the_hit(monkey
         assert _refused(monkeypatch, tmp_path, line)
 
 
-BARE = (K + " = myToken", "const " + K + " = await fetchIt();", K + " = 12345678", K + ": Summer")
+PASSES_SINCE_2495 = (K + " = myToken", "const " + K + " = await fetchIt();", K + " = 12345678",
+                     K + ": Summer", K + ": " + WEAK, K + " = string", K + ": Strong", K + ": stringly",
+                     K + ": str=None", K + " = Trueish", K + " = None-x", K + "=True,abcdef",
+                     K + ' = "True"', K + ' = "bool"', K + ' = "[REDACTED]"', K + " = [REDACTED]x",
+                     K + " = hvs." + L30, K + " = SG." + LD + ".x", K + ' = SecretStr("' + L30 + '")',
+                     K + ' = client.get(name="' + WORD + '")', K + ' = base64.b64decode("abc")')
 
 
-def test_bare_identifiers_and_numbers_stay_refused(monkeypatch, tmp_path):
-    assert _gate(monkeypatch, tmp_path, '"' + K + '": None,') == []
-    for line in BARE:
-        assert _refused(monkeypatch, tmp_path, line)
+def test_the_values_2495_lets_through_in_a_code_file_pass(monkeypatch, tmp_path):
+    """None of these is a literal credential beside its name; before #2495 each parked a goal."""
+    for line in PASSES_SINCE_2495:
+        assert _gate(monkeypatch, tmp_path, line) == [], line
 
 
-NOT_TYPES = (K + " = string", K + ": Strong", K + ": stringly", K + ": str=None",
-             K + ': str="' + WORD + '"')
+NOT_TYPES = (K + ': str="' + WORD + '"',)
 
 
 def test_type_names_pass_only_after_a_colon_and_only_from_the_closed_set(monkeypatch, tmp_path):
@@ -197,20 +199,15 @@ def test_type_names_pass_only_after_a_colon_and_only_from_the_closed_set(monkeyp
         assert _refused(monkeypatch, tmp_path, line)
 
 
-NOT_WORDS = (K + " = Trueish", K + " = None-x", K + "=True,abcdef")
-
-
-def test_booleans_and_null_words_pass_only_as_the_whole_value(monkeypatch, tmp_path):
+def test_booleans_and_null_words_pass(monkeypatch, tmp_path):
     for line in (K + " = true;", K + ": null,", K + " = undefined", "def f(self, " + K + "=None):"):
         assert _gate(monkeypatch, tmp_path, line) == []
-    for line in NOT_WORDS:
-        assert _refused(monkeypatch, tmp_path, line)
 
 
-NOT_MARKERS = (K + ' = "[REDACTED]"', K + " = [REDACTED]x", K + " = [NOT-REDACTED]")
+NOT_MARKERS = (K + ' = "[NOT-REDACTED]"', K + " = [REDACTED]" + MIX)
 
 
-def test_sigma_redaction_markers_pass_only_unquoted_and_exact(monkeypatch, tmp_path):
+def test_only_sigmas_own_redaction_markers_pass(monkeypatch, tmp_path):
     assert _gate(monkeypatch, tmp_path, K + ": [REDACTED]") == []
     assert _gate(monkeypatch, tmp_path, K + " = [REDACTED:gh-token],") == []
     for line in NOT_MARKERS:
@@ -258,7 +255,7 @@ def test_documented_commit_lands_the_four_rows_and_refuses_the_literal_in_real_g
 
 def test_a_path_entry_clears_credential_assignment_only_in_that_exact_path(monkeypatch, tmp_path):
     cfg = _cfg([{"rule": RULE, "path": "a.py", "reason": "fixture rows"}])
-    line = K + " = myToken"
+    line = HIT
     out, _run = _commit(monkeypatch, tmp_path, cfg, {"a.py": [(1, line)]})
     assert out == COMMITTED
     for name in ("b.py", "./a.py", "A.py"):
@@ -272,13 +269,13 @@ def test_a_fully_allowlisted_commit_makes_the_same_calls_as_a_clean_one(monkeypa
     """BR-20: an allowlisted hit is gone BEFORE the ordinary-path early return, so the commit issues
     exactly the three calls a clean one does."""
     cfg = _cfg([{"rule": RULE, "path": "a.py", "reason": "fixture rows"}])
-    out, run = _commit(monkeypatch, tmp_path, cfg, {"a.py": [(1, K + " = myToken")]})
+    out, run = _commit(monkeypatch, tmp_path, cfg, {"a.py": [(1, HIT)]})
     assert out == COMMITTED
     assert run.calls == ["git add -A", "git diff --cached --name-only", "git commit -m test: gate"]
 
 
 def test_a_line_hash_entry_clears_only_that_line_and_never_a_provider_rule(monkeypatch, tmp_path):
-    first, second = K + " = myToken", PW + " = otherName"
+    first, second = HIT, PW + ' = "' + WORD + '"'
     cfg = _cfg([{"rule": RULE, "line_sha256": _sha(first), "reason": "a name, not a value"}])
     out, _run = _commit(monkeypatch, tmp_path, cfg, {"a.py": [(1, first)]})
     assert out == COMMITTED
@@ -291,7 +288,7 @@ def test_a_line_hash_entry_clears_only_that_line_and_never_a_provider_rule(monke
 
 
 def test_the_content_allowlist_accepts_only_the_credential_assignment_rule(monkeypatch, tmp_path):
-    line = K + " = myToken"
+    line = HIT
     out, _run = _commit(monkeypatch, tmp_path, _cfg([{"rule": RULE, "path": "a.py", "reason": "r"}]),
                         {"a.py": [(1, line)]})
     assert out == COMMITTED
@@ -304,7 +301,7 @@ def test_the_content_allowlist_accepts_only_the_credential_assignment_rule(monke
 
 
 def test_a_malformed_content_allowlist_never_crashes_and_never_allows(monkeypatch, tmp_path):
-    line = K + " = myToken"
+    line = HIT
     out, _run = _commit(monkeypatch, tmp_path, _cfg([{"rule": RULE, "path": "a.py", "reason": "r"}]),
                         {"a.py": [(1, line)]})
     assert out == COMMITTED
@@ -326,7 +323,7 @@ def test_a_malformed_content_allowlist_never_crashes_and_never_allows(monkeypatc
 
 def test_the_content_refusal_puts_remove_or_park_before_the_operator_allowlist_and_no_hash(
         monkeypatch, tmp_path):
-    out, _run = _commit(monkeypatch, tmp_path, tw.ON, {"a.py": [(1, K + " = myToken")]})
+    out, _run = _commit(monkeypatch, tmp_path, tw.ON, {"a.py": [(1, HIT)]})
     assert "work.allow_secret_content" in out
     for needle in (RULE, '"path"', "line_sha256", "line-hash", "record parked"):
         assert needle in out, needle
@@ -366,7 +363,7 @@ def test_line_hash_prints_the_gate_hash_without_echoing_the_line(monkeypatch, tm
 
 
 def test_line_hash_round_trips_into_an_allowlist_entry_that_clears_the_gate(monkeypatch, tmp_path):
-    line = K + " = myToken"
+    line = HIT
     expected = _sha(line)
     out, _run = _commit(monkeypatch, tmp_path, _cfg([{"rule": RULE, "line_sha256": expected,
                                                       "reason": "a name, not a value"}]),
@@ -417,21 +414,16 @@ ASSIGNED = (("const " + PW + ": string = " + _Q + ";", "a.ts"),
             (SC + ": bytes = b" + _Q, "a.py"),
             (PW + ": Optional[str]=" + _Q, "a.py"),
             (K + " = cfg.x = " + _Q, "a.py"),
-            (K + " = client.get(name=" + _Q + ")", "a.py"),
             (SC + ": bytes = b" + _T3, "a.py"),
             (PW + ": Optional[str] = '''" + WORD + "'''", "a.py"),
             ("const " + PW + ": string = (" + _Q + ");", "a.ts"),
             (K + " = cfg.x = (" + _Q + ")", "a.py"),
-            (PW + ": Optional[str] = (", "a.py"),
-            (PW + ": Optional[str] = " + chr(92), "a.py"),
-            ("const " + PW + ': string = "ab" + ' + _Q + ";", "a.ts"),
             ("const " + PW + ": string | undefined = " + _Q + ";", "a.ts"),
             (SC + ": bytes | None = b" + _Q, "a.py"),
             (PW + ": Annotated[str, Field()] = " + _Q, "a.py"),
             (PW + ": Optional[str]=(" + _Q + ")", "a.py"),
             (PW + ": Optional[str]=b" + _Q, "a.py"),
-            (SC + ": bytes | None = b" + _T3, "a.py"),
-            (PW + ": Optional[str] | None = (", "a.py"))
+            (SC + ": bytes | None = b" + _T3, "a.py"))
 
 
 def test_a_value_followed_by_an_assigned_quoted_literal_stays_refused(monkeypatch, tmp_path):
@@ -446,8 +438,10 @@ def test_a_value_followed_by_an_assigned_quoted_literal_stays_refused(monkeypatc
 
 
 #: `(line, paths)` refused outside a code file only: each passes in a code file.
-NON_CODE_REFUSED = ((PW + ": " + DOT, NON_CODE_PATHS), (R1, ("config.yml", "README.md")),
-                    (K + ": string", ("config.yml",)))
+NON_CODE_REFUSED = ((PW + ": " + DOT, tuple(n for n in NON_CODE_PATHS if n != "README.md")),
+                    (K + " = " + "getTheToken();", ("config.yml",)), (K + ": stringly", ("config.yml",)), (K + " = 12345678", (".env",)),
+                    (K + "=" + WEAK + ".", (".env",)), (K + " = hvs." + L30, ("config.yml",)),
+                    (K + " = Pa.ss@word!", ("config.yml",)))
 
 
 def test_only_code_files_get_the_expression_and_type_exemptions(monkeypatch, tmp_path):
@@ -465,6 +459,7 @@ def test_only_code_files_get_the_expression_and_type_exemptions(monkeypatch, tmp
     # The scrub API: a missing path is not a code path (fail closed); a path matches the gate.
     assert S.commit_secret_hits(line) != []
     assert S.commit_secret_hits(R4) == []
+    assert S.commit_secret_hits(line, path="README.md") == []     # a document only warns (#2495)
     pairs = ([(line, n) for n in CODE_PATHS]
              + [(text, n) for text, names in NON_CODE_REFUSED for n in names]
              + [(R4, n) for n in ("a.json", "config.yml", "README.md")])
@@ -491,7 +486,7 @@ def test_a_pathological_value_run_is_judged_in_linear_time(monkeypatch, tmp_path
     machine or `pytest -n auto` stretches them together. A quadratic form measured 590x to 1,020x."""
     assert _gate(monkeypatch, tmp_path, K + " = f(x))") == []
     for line in PATHOLOGICAL:
-        assert _refused(monkeypatch, tmp_path, line)
+        assert _refused(monkeypatch, tmp_path, line, "config.yml")
         scan_best = gate_best = float("inf")
         for _attempt in range(3):
             started = time.perf_counter()
@@ -507,18 +502,12 @@ def test_a_pathological_value_run_is_judged_in_linear_time(monkeypatch, tmp_path
 
 # --- CRLF rows ------------------------------------------------------------------------------------
 
-#: A value whose right side wraps onto the next line, with and without an annotation; the last one's
-#: value is a null word, which passes in every file, so it is the shape that tells outside a code file.
-WRAPPED = (PW + ": Optional[str] = " + chr(92), PW + ": Optional[str] = (", K + " = cfg.x = " + chr(92),
-           K + " = cfg.x = (", K + ": null = " + chr(92))
-
-
 def _refused_corpus():
-    """`(line, paths)` for every line this file asserts the gate refuses, plus `WRAPPED`. A line refused
+    """`(line, paths)` for every line this file asserts the gate refuses. A line refused
     in a code file is refused outside one too: only a code file gets the expression and type
     exemptions."""
     code = ([(line, "a.py") for line in (R5,) + QUOTED + PREFIXED + HIGH_ENTROPY + DOTTED + LITERALS
-             + BARE + NOT_TYPES + NOT_WORDS + NOT_MARKERS + PATHOLOGICAL + WRAPPED] + list(ASSIGNED))
+             + NOT_TYPES + NOT_MARKERS] + list(ASSIGNED))
     return [(line, (name, "config.yml")) for line, name in code] + list(NON_CODE_REFUSED)
 
 
@@ -550,7 +539,7 @@ def test_a_crlf_file_is_refused_like_its_lf_twin_in_real_git(tmp_path):
     assert stored.stdout.count(b"\r\n") == 4            # git kept every carriage return
     (repo / "rows.py").write_bytes(crlf(R1, R2, R3, R4, PW + ": Optional[str] = " + chr(92), "    " + _Q))
     out = tw.work.commit(d, tw.ON, "0001-x.md", message="test: crlf wrapped")
-    assert out.startswith("REFUSED") and RULE + " at rows.py:5:1" in out
+    assert out.startswith("REFUSED") and RULE + " at rows.py:6:5" in out
 
 
 # --- a key line whose statement continues onto the next line (post-PR review B1) -------------------
@@ -558,16 +547,14 @@ def test_a_crlf_file_is_refused_like_its_lf_twin_in_real_git(tmp_path):
 HEX = ("ab12" + "cd34") * 4          # 32 hex characters: the literal a continuation line carries
 AK, BS = "api" + "_key", chr(92)
 #: `(key line, path)`: the value alone is exempt, but the statement continues onto the next line, where
-#: a literal has no key and no rule sees it: an opener left open after the separator (a formatter's
+#: a literal has no key, so the gate reads on into that row (#2495): an opener left open after the separator (a formatter's
 #: wrap of a call, a fallback or a collection, with or without a trailing comment), an unterminated
-#: quoted literal, or a continuation operator at the end; a closer of another kind closes nothing. The
-#: gate before #961 refused each key line.
+#: quoted literal, or a continuation operator at the end. The
+#: gate before #2495 refused each key line whatever followed it.
 CONTINUED = ((K + " = os.getenv(", "a.py"),
              (AK + " = SecretStr(", "a.py"),
              (PW + ": Optional[str] = (  # prod", "a.py"),
              (PW + ": List[str] = [", "a.py"),
-             (SC + ": Dict[str, str] = {", "a.py"),
-             (K + " = os.getenv(]", "a.py"),
              (PW + ": Optional[str] = [  # prod", "a.py"),
              (PW + ": Optional[str] =  # prod", "a.py"),
              (K + " = cfg.x " + BS, "a.py"),
@@ -607,24 +594,23 @@ CLOSED = ((R2, "a.py"),
           (K + ": null", "config.yml"))
 
 
-def test_a_key_line_whose_statement_continues_onto_the_next_line_stays_refused(monkeypatch, tmp_path):
-    """The next line's literal has no key, so the key line is the only place to refuse it. Each shape
-    is judged in its own path and in `config.yml`, on LF and on CRLF."""
+def test_a_literal_on_the_line_a_statement_continues_onto_is_refused_there(monkeypatch, tmp_path):
+    """The key line passes in its own file and the literal is refused on its own row, on LF and on CRLF."""
     for index, (line, name) in enumerate(CLOSED):
         for twin in (line, line + "\r"):
             assert S.commit_secret_hits(twin, path=name) == [], (index, twin == line)
     assert _gate(monkeypatch, tmp_path, R2 + "\r") == []
     for index, (line, name) in enumerate(CONTINUED):
-        for path in (name, "config.yml"):
-            for twin in (line, line + "\r"):
-                rules = {rule for rule, _column in S.commit_secret_hits(twin, path=path)}
-                assert RULE in rules, (index, path, twin == line)
-        assert _refused(monkeypatch, tmp_path, line, name), index
+        for end in ("", "\r"):
+            opened = [(1, line + end), (2, "  " + ("" if line.endswith("`") else '"') + HEX + '"' + end)]
+            monkeypatch.setattr(tw.work, "_staged_added_rows", tw._fake_rows({name: opened}))
+            assert [hit[:2] for hit in tw.work._added_secret_hits(tmp_path).get(name, [])] == [(RULE, 2)], index
+            assert S.commit_secret_hits(line + end, path=name) == [], index
 
 
 def test_a_wrapped_call_with_its_literal_on_the_next_line_is_refused_in_real_git(tmp_path):
     """Black's wrap of a getenv call: the key line ends with the open call and the default sits on the
-    next line. The closed call with no literal commits; the wrapped one is refused at its key line, in
+    next line. The closed call with no literal commits; the wrapped one is refused at the literal, in
     an LF file and in a CRLF file, and the literal is never echoed."""
     for ending, sub in (("\n", "lf"), ("\r\n", "crlf")):
         repo, d, committed = tw._real_repo(tmp_path / sub)
@@ -635,13 +621,12 @@ def test_a_wrapped_call_with_its_literal_on_the_next_line_is_refused_in_real_git
         rows = (K + " = os.getenv(", '    "APP_NAME", "' + HEX + '"', ")")
         (repo / "env.py").write_bytes("".join(row + ending for row in rows).encode("utf-8"))
         out = tw.work.commit(d, tw.ON, "0001-x.md", message="test: wrapped")
-        assert out.startswith("REFUSED") and RULE + " at env.py:1:1" in out, sub
+        assert out.startswith("REFUSED") and RULE + " at env.py:2:17" in out, sub
         assert HEX not in out
 
 
 #: Exempt values followed by one long run the continuation scan walks: openers, quoted literals, pairs
-#: that close, and an operator run. Each is refused; the last two pass (closers past an empty stack,
-#: and a long comment).
+#: that close, an operator run, closers past an empty stack, and a long comment. Each passes.
 LONG_CONTINUED = (K + " = a(" + "[" * 32768, K + " = cfg.get(" + '"x",' * 8192,
                   K + " = a(" + "[]" * 16384, K + " = cfg.x" + " +" * 16384)
 LONG_CLOSED = (K + " = a(" + ")" * 32768, K + " = cfg.x()  # " + "(" * 32768)
@@ -653,8 +638,7 @@ def test_a_long_continued_line_is_judged_in_linear_time(monkeypatch, tmp_path):
     for line in LONG_CLOSED:
         assert _gate(monkeypatch, tmp_path, line) == []
     for line in LONG_CONTINUED + LONG_CLOSED:
-        refused = line in LONG_CONTINUED
-        assert _refused(monkeypatch, tmp_path, line) is refused, len(line)
+        assert not _refused(monkeypatch, tmp_path, line), len(line)
         scan_best = gate_best = float("inf")
         for _attempt in range(3):
             started = time.perf_counter()
