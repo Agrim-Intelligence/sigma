@@ -60,3 +60,7 @@ full agent rules are defined in [AGENTS.md](AGENTS.md). Agents must emit status 
 
 Work lands through `sdlc/*` branches and pull requests. Nobody commits directly to a `feature/*`
 branch. Keep changes focused, add meaningful tests, and update the relevant documentation.
+
+A pull request that changes agent or CI configuration (such as `CLAUDE.md`, `.claude/`, `hooks/` or
+`.github/workflows/`) gets a comment naming the files; it blocks nothing. The list and its limits are in the
+[threat model](docs/threat-model.md#pull-requests-that-change-agent-or-ci-configuration).
