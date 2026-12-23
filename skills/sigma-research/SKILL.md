@@ -155,12 +155,16 @@ Write `.sdlc/research/<goal-slug>.md` (create the directory on first use), with 
 
 ## Lane rationale
 <the measured footprint that justifies it>
+
+## Footprint
+blast_radius:
+- <file or dir/; omit entries when none>
+contracts:
+- <name>
 ```
 
-The `| --- |` rows are part of the skeleton, not decoration — copy a table without one and it
-renders on GitHub as a run of literal pipes, not a table. And a cited location is a `file:line`
-**or a line range** (`models.py:8-13`); most real ones are ranges, in every column that asks for
-one.
+The `| --- |` rows are not decoration: without one GitHub renders literal pipes. A cited location is a
+`file:line` **or a line range** (`models.py:8-13`), in every column that asks for one.
 
 **Reuse, test design:** run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/reuse.py" brief .sdlc "<goal>"` and write what it prints.
 

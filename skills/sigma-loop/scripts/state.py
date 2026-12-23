@@ -1127,6 +1127,11 @@ def _status(goal_path):
     return frontmatter.get(pathlib.Path(goal_path).read_text(), "status")
 
 
+def goal_status(goal_path):
+    """The `status:` of a local goal file."""
+    return _status(goal_path)
+
+
 def set_in_progress(sdlc_dir, goal_path):
     _set_status(goal_path, "in_progress")
 

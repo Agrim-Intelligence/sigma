@@ -143,6 +143,15 @@ ENFORCEMENT_GATES = (
                   "pre-check, but the other writers of `sdlc:goal` (triage, auto_unpark, blockers, unpark, "
                   "reconcile) do not run it, so `require` is enforced at start for them, not at the label write; "
                   "it never reads or loosens the append-only acceptance guard"},
+    {"control": "Overlap hold at merge", "function": "_contention_merge_hold",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled", "contention.mode"),
+     "settings": ("contention.share", "contention.shared_files"),
+     "mechanism": "`work.py merge` prints `PR #N opened — held: ...` and merges nothing when the branch's planned or "
+                  "changed files overlap a goal that is both cleared and ahead in order; `work.py pr` warns on stderr "
+                  "and never blocks the push",
+     "condition": "holds only when `contention.mode` is written `on`, the goal has a `## Footprint` list and Sigma "
+                  "would merge (`auto_merge` not `off`); a hand merge is not stopped; `footprint.py allow` lets a "
+                  "pair through"},
     {"control": "Accepted decision records change only through a person", "function": "_adr_record_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
      "settings": ("architecture.system_root",),
@@ -5812,6 +5821,7 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
             return _receipt_pending(number, status)
     rec["pr"] = number
     _save(sdlc_dir, goal, rec)
+    _contention_merge_hold(sdlc_dir, config, goal, "pr", rec, run)     # #544: warns on stderr only
     if review_status_enabled(config):
         # #2122: the PR page says the review is outstanding. Never fatal: with no status the required check
         # still reads "expected", which blocks the merge just the same.
@@ -10078,6 +10088,16 @@ def _human_override_status(sdlc_dir, config, goal, rec, run):
     return f"PR #{rec['pr']} was cleared by a trusted human `sigma:{trace['acted']}`, but {err}; merge again to retry" if err else ""
 
 
+def _contention_merge_hold(sdlc_dir, config, goal, stage, rec, run):
+    """#544: compare the files this branch really changed with other work in flight. `pr` only warns; `merge`
+    gets the hold line back (or None). The rule set lives in `footprint.py`."""
+    try:
+        return _load("footprint").recheck(sdlc_dir, config, goal, stage, rec, run)
+    except Exception as exc:                        # noqa: BLE001 - never stops a push or a merge
+        print(f"work: contention not checked for {goal} at {stage}: {exc}", file=sys.stderr)
+        return None
+
+
 def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
     """Three questions in the order that matters: may we merge, should we, and is anything actually
     enforcing the answer.
@@ -10258,6 +10278,9 @@ def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
     review_hold = _independent_review_hold(sdlc_dir, goal, rec["pr"], (ci["head_sha"] or "").strip())
     if review_hold:
         return f"PARK: holding PR #{rec['pr']}: {review_hold}"
+    contention_hold = _contention_merge_hold(sdlc_dir, config, goal, "merge", rec, run)     # #544
+    if contention_hold:                              # not a PARK: the PR waits for the earlier goal
+        return contention_hold
     # #1474's both-green check is DELIBERATELY NOT CALLED HERE. See `sibling_gate`'s own docstring
     # for the full reasoning; the short form is that every merge this function can perform is a
     # `sdlc/<n>` -> `feature/<unit>` merge inside one repo, which cannot land half of a cross-repo

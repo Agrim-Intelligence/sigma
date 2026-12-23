@@ -574,6 +574,16 @@ class LocalSource:
     def mark_in_progress(self, goal):
         state.set_in_progress(self.sdlc_dir, goal)
 
+    def list_in_flight(self):
+        """#544: (rows, False): the goal files whose status is `in_progress`; `updatedAt` is the file's mtime."""
+        rows = []
+        for path in sorted(pathlib.Path(self.goals_dir).glob("*.md")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if frontmatter.get(text, "status") == "in_progress":
+                rows.append({"goal": str(path), "body": text,
+                             "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime))})
+        return rows, False
+
     def release(self, goal, reason, note=None):
         """#841: local counterpart to GitHubSource.release — undoes a claim that was never
         started. `state.release` sets status back to `pending` so `next_pending` offers this goal
@@ -1592,6 +1602,38 @@ class GitHubSource:
                                      cap=self._BOARD_ITEM_LIMIT if cap is None else cap, sort=sort,
                                      direction=direction, gql_run=self._run, fetch=fetch_issues_rest,
                                      sdlc_dir=self.sdlc_dir)
+
+    _IN_FLIGHT_CAP = 500
+
+    def list_in_flight(self):
+        """#544: (rows, truncated) of open goals in progress, any assignee, neither parked nor blocked."""
+        issues = self._list_issues(["number", "title", "body", "labels", "updatedAt"],
+                                   labels=[self.goal_label, self.in_progress_label], cap=self._IN_FLIGHT_CAP + 1)
+        held = {str(l).lower() for l in (self.parked_label, self.goal_blocked_label, self.blocked_label) if l}
+        rows = []
+        for i in issues[:self._IN_FLIGHT_CAP]:
+            names = {str((l.get("name") if isinstance(l, dict) else l) or "").lower() for l in i.get("labels") or []}
+            if names & held:
+                continue
+            rows.append({"goal": str(i.get("number")), "body": i.get("body") or "",
+                         "updatedAt": i.get("updatedAt")})
+        return rows, len(issues) > self._IN_FLIGHT_CAP
+
+    def footprint_comment(self, goal, body, comment_id=None):
+        """#544: post the goal's footprint comment, or edit it in place by numeric id. -> {"id", "createdAt"},
+        or False when the foreign-issue guard refuses the write."""
+        if hsg.blocks_issue_write(self, goal, "footprint"):
+            return False
+        if comment_id is None:
+            reply = gh_api.comment_issue(self._run, self._n(goal), body, **self._write_kw())
+        else:
+            reply = gh_api.update_issue_comment(self._run, comment_id, body, self.repo or None)
+        if isinstance(reply, str):          # the `gh issue comment` fallback prints the comment's URL
+            m = re.search(r"issuecomment-(\d+)", reply)
+            reply = {"id": int(m.group(1))} if m else {}
+        reply = reply if isinstance(reply, dict) else {}
+        cid = reply.get("id")
+        return {"id": cid if isinstance(cid, int) else comment_id, "createdAt": reply.get("created_at") or ""}
 
     # ---- #895 slice 3a: issue WRITES, REST first through `gh_api` (callers stop touching `_run`) ------
     # Each wrapper sends REST through `self._run` and, per `gh_api.WRITE_POLICY`, at most ONE `gh issue ...`

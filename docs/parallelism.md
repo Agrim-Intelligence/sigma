@@ -223,6 +223,61 @@ settling down, so raise the cap rather than let it thrash.
 
 When the machine turns critical, and when a verify is shed, the guard writes one `incidents/<utc-stamp>-<n>.json` next to `hold.json`: the largest processes with pid, parent pid, resident bytes, age, working folder and a scrubbed command line cut at 200 characters, no environment (#1914). At most 64 KB each, the 20 newest kept; `log.py slots` names the newest one under an hour old. The incident writer reads the process table through `resource_verify` (`ps`, and `lsof` for working folders), each with a timeout; those are the only child processes on this path, and the once-per-transition debounce flag lives in `last.json`, carried forward by the admit writers.
 
+## Overlap with work in flight (`contention`)
+
+Research ends a dossier with a `## Footprint` section:
+
+```
+## Footprint
+blast_radius:
+- src/payments/
+contracts:
+- cli:loop.py-next
+```
+
+Sigma compares it, literally (exact path or directory prefix; contract names exactly), with the footprints of
+work in flight: goals in progress, this session's picks and PRs awaiting a merge. A goal with no list is never
+held and never holds. The default `contention.mode` is `shadow`: it only logs what it would have held.
+
+With `mode: "on"`:
+
+- **pick**: any overlap leaves the goal untouched and takes the next one (a written `Blocked by` naming it
+  wins over this).
+- **`phase_report.py start <goal> plan`** refuses (exit 2) when an overlapping goal is already past this point,
+  or is ahead in order, and names the `loop.py release` command to run.
+- **`work.py pr`** warns on stderr; **`work.py merge`** holds a later goal (`PR #N opened — held: ...`) until the
+  earlier one finishes. Both add the files the branch really changed.
+
+A held PR waits for a person: run `loop.py verify` then `work.py merge`, or let the pair through with
+`footprint.py allow <sdlc> <goal> --with <other> --reason "<why>"` (kept in this checkout, survives a new claim,
+honoured at pick, `start plan` and merge). If the other PR was merged by hand, `loop.py reconcile-merges <sdlc>`
+ends its hold.
+
+Verbs: `footprint.py report <sdlc>` (checked picks, would-be holds, held PRs), `footprint.py baseline <sdlc>
+[--since YYYY-MM-DD]` (merge-conflict parks per 100 recorded goals, from the action log), and `footprint.py allow`.
+`/sigma-doctor` prints one row. To switch to `on`, read the shadow report first and set `contention.mode`.
+Before you set `on`: a held PR waits for a person. Sigma never retries it, and it keeps holding later goals
+that overlap it until it is merged, closed, parked or allowed.
+
+**Sharing across machines** needs `contention.share: "comment"` on each machine. Each goal issue then carries one
+comment with its planned paths and contract names; on a public repository that makes planned file names visible.
+Comments from authors other than OWNER, MEMBER or COLLABORATOR (including a bot token with no association)
+are ignored.
+
+**Cost, computed and not measured.** No footprint on the candidate with `share: none`: no new network call. With
+one: one in-flight list per pick or batch, plus, with `comment`, a comment read per in-flight goal whose
+`updatedAt` moved (cached at pick; `start plan`, `pr` and `merge` read them uncached). At about 170 goals in
+flight that is up to about 510 reads per goal; the list is capped at 500 and truncation is printed. That is the
+ceiling of this design.
+
+**Limits.** A host that skips `phase_report.py start` gets the pick hold and the merge recheck only. Hand merges
+and `auto_merge: "off"` are not stopped. Two same-second accepts can both pass. A declared path with a space,
+`*` or `?` makes that list unusable. Goals on different base branches are held too. A run whose candidates are
+all held ends as `DONE` with a line naming the holds. A goal claimed with the `claim` verb rather than `next`
+does not reset the earlier claim's record. A goal idle for 7 days (issue and footprint unchanged) stops
+holding; a PR awaiting merge does not. Not measured: two real machines, comment read-after-write delay, a live
+GitHub run, Cursor and Codex.
+
 ## Measuring a pick (opt-in, #1607)
 
 When a pick is slow, turn the trace on for it:
