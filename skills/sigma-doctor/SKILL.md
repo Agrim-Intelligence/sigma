@@ -44,7 +44,7 @@ discovery, how many of the first 50 open `sdlc:goal` issues lack `## Done when` 
 unreadable source fails, never zero); and a failing `acceptance records are tracked` row when
 `.sdlc/acceptance` is gitignored (`acceptance.py check` then has no committed baseline).
 
-`host config` and `[INFO]` [burst](../sigma-goal/references/cloud-burst.md) rows are read-only (never block); relay them as printed.
+[`host config`](references/host-config.md) and `[INFO]` [burst](../sigma-goal/references/cloud-burst.md) rows never block; relay as printed.
 With `verify.known_flakes` set (#2160), one row per entry reads `known flake: <test> until <date> (bases ...)`; an
 entry past its date reads `EXPIRED` and fails (verify ignores it), and an unreadable list is one failing row.
 
