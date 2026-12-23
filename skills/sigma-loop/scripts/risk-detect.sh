@@ -56,6 +56,8 @@ set -uo pipefail
 # the deterministic choice for everything below (byte-wise awk/grep/sort/glob). Guarded by
 # tests/test_risk_detect.py::test_locale_is_pinned_once_and_never_changed_in_a_forked_shell.
 export LC_ALL=C
+# Inherited, these turn `:(glob)` pathspecs literal or make git refuse them, which reads as "nothing found" (#665).
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 SCHEMA="risk-detect/v1"
 
@@ -185,12 +187,12 @@ done < <( {
 # v1 LIMITATION: the `+++` header has no raw/-z form, so a hit on a file whose
 # NAME contains `"`/`\`/control bytes carries git's C-quoted literal in `file`
 # (valid JSON, findable location, not the raw path).
-# DIFF and SPEC say what one feed renders; the new-infra feed below narrows both.
-DIFF=(--no-color -U0); SPEC=("${EXCL[@]}")
+# QUOTE, DIFF and SPEC say how one feed renders; the new-infra feed below changes all three.
+QUOTE=(); DIFF=(--no-color -U0); SPEC=("${EXCL[@]}")
 emit_combined_diff() {
-  git -C "$PROJECT_DIR" diff "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
-  git -C "$PROJECT_DIR" diff --cached "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
-  [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" diff "${DIFF[@]}" "$BASE_RANGE" "${SPEC[@]}" 2>/dev/null
+  git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
+  git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff --cached "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
+  [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff "${DIFF[@]}" "$BASE_RANGE" "${SPEC[@]}" 2>/dev/null
   while IFS= read -r -d '' f; do
     [ -f "$PROJECT_DIR/$f" ] || continue
     grep -Iq . -- "$PROJECT_DIR/$f" 2>/dev/null || continue   # skip binary (C locale, pinned at top)
@@ -278,10 +280,11 @@ case "$0" in */*) SCRIPT_DIR="${0%/*}" ;; *) SCRIPT_DIR=. ;; esac
 infra_hits() {
   local specs s
   specs="$(python3 "$SCRIPT_DIR/infra_scan.py" pathspecs)" && [ -n "$specs" ] || return 1
+  QUOTE=(-c core.quotePath=false)   # as infra_scan.py's _DIFF: a non-ASCII path is reported as it is named
   DIFF=(-U0 --inter-hunk-context=0 --find-renames --no-ext-diff --no-textconv --no-color --text
         --src-prefix=a/ --dst-prefix=b/)
   SPEC=(--)
-  while IFS= read -r s; do SPEC+=("$s"); done <<< "$specs"
+  while IFS= read -r s; do SPEC+=("${s%$'\r'}"); done <<< "$specs"
   emit_combined_diff | python3 "$SCRIPT_DIR/infra_scan.py" detect --repo-root "$PROJECT_DIR"
 }
 if command -v python3 >/dev/null 2>&1 && INFRA="$(infra_hits)"; then

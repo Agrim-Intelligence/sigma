@@ -607,3 +607,14 @@ def test_retro_drafts_proposed_records_and_re_reviews():
                                            "a fresh post-PR review", "`work.py merge`")]
     assert order == sorted(order), order
     assert "`proposed` only" in text and "file a follow-up" in text
+
+
+@pytest.mark.parametrize("name", ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                                  "GIT_ICASE_PATHSPECS"])
+def test_an_inherited_pathspec_setting_does_not_change_the_check(world, monkeypatch, name):
+    world.pika("add pika")
+    log = _shim(world, "git", 'env | grep _PATHSPECS= >> "$log"; echo call >> "$log"\nexec "$real" "$@"\n')
+    monkeypatch.setenv(name, "1")
+    rc, out, err = world.check()
+    assert rc == 1 and out.startswith("requirements.txt:2 rabbitmq: covered by"), (rc, out, err)
+    assert set(log.read_text().split()) == {"call"}, sorted(set(log.read_text().split()))

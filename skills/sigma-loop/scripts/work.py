@@ -5557,9 +5557,10 @@ def _adr_record_refusal(sdlc_dir, rec, run):
         if url:
             print(f"work: decision records live at {url}: not checked", file=sys.stderr)
             return None
-        listed = run(path, ["git", "diff", "--name-status", "--no-renames", "-z", f"{remote}/{base}...HEAD", "--",
-                            f"{folder}/"])
-        touched = (listed or "").split("\0")[1::2]          # status NUL path NUL, repeated
+        # No pathspec: inherited GIT_*_PATHSPECS settings can make git refuse one. Filtered here instead.
+        listed = run(path, ["git", "diff", "--name-status", "--no-renames", "-z", f"{remote}/{base}...HEAD", "--"])
+        touched = [name for name in (listed or "").split("\0")[1::2]          # status NUL path NUL, repeated
+                   if name.startswith(f"{folder}/")]
         if not touched:
             return None
         default = _default_branch(path, run)

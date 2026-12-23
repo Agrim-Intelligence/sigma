@@ -225,3 +225,27 @@ def test_work_pr_refuses_before_anything_is_pushed(tmp_path):
     _apply(wt, {REC: _text("proposed")}, "back to a draft")
     assert work.pr(sdlc, ON, GOAL, run=_runner()) == "PR #9"
     assert _git(root, "ls-remote", "origin", BRANCH) != ""
+
+
+@pytest.mark.parametrize("names", [("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS"),
+                                   ("GIT_LITERAL_PATHSPECS", "GIT_ICASE_PATHSPECS")], ids=["glob", "literal"])
+def test_inherited_pathspec_settings_do_not_change_the_refusal(tmp_path, monkeypatch, names):
+    """git refuses any pathspec under these pairs: a draft must still pass and an accepted record still be refused."""
+    _, sdlc, wt = _world(tmp_path, branch={REC: _text("proposed")})
+    for name in names:
+        monkeypatch.setenv(name, "1")
+    assert _refusal(sdlc) is None
+    for name in names:
+        monkeypatch.delenv(name)
+    _apply(wt, {REC: _text()}, "accept")
+    for name in names:
+        monkeypatch.setenv(name, "1")
+    _assert_refused(_refusal(sdlc))
+
+
+def test_a_folder_that_only_starts_with_the_same_name_is_not_the_records_folder(tmp_path):
+    other = REC.replace("/decisions/", "/decisions-old/")
+    _, sdlc, wt = _world(tmp_path, branch={other: _text()})
+    assert _refusal(sdlc) is None
+    _apply(wt, {REC: _text()}, "accept")
+    _assert_refused(_refusal(sdlc))

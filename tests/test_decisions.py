@@ -305,3 +305,15 @@ def test_the_check_design_command_of_the_skill_runs(tmp_path, skill):
     command = found[0].replace("<n>", "7").replace("<name>", "Redis")
     proc = subprocess.run(command, shell=True, cwd=str(repo), env=env, capture_output=True, text=True)
     assert proc.returncode == 1 and proc.stdout.startswith("Redis:"), (proc.returncode, proc.stdout, proc.stderr)
+
+
+@pytest.mark.parametrize("name", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])
+def test_an_inherited_pathspec_setting_does_not_stop_the_records_read(tmp_path, monkeypatch, name):
+    decisions = _decisions()
+    repo = _world(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
+    monkeypatch.setenv(name, "1")
+    try:
+        found = [r["id"] for r in _bound(decisions, repo).records]
+    except decisions.CannotTell as exc:
+        found = str(exc)
+    assert found == [KAFKA], found

@@ -271,3 +271,64 @@ def test_a_scan_that_cannot_run_says_so_and_keeps_the_rest(tmp_path, python):
     out, err = _risk(repo, env=dict(os.environ, PATH=str(folder)))
     assert out["matched"] == ["sensitive"] and err.count("new-infra was not scanned") == 1, (out, err)
     assert _risk(repo)[0]["matched"] == ["new-infra", "sensitive"]
+
+
+PATHSPEC_VARS = ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
+
+
+def _committed_hit(tmp_path, folder=""):
+    repo = _repo(tmp_path)
+    _git(repo, "checkout", "-qb", "g")
+    (repo / folder).mkdir(exist_ok=True)
+    (repo / folder / "requirements.txt").write_text("pika\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "add")
+    return repo
+
+
+def test_an_inherited_literal_pathspec_setting_does_not_hide_a_hit_from_risk_detect(tmp_path):
+    repo = _committed_hit(tmp_path)
+    out, err = _risk(repo, "--base", "main", env=dict(os.environ, GIT_LITERAL_PATHSPECS="1"))
+    assert out["matched"] == ["new-infra"], (out, err)
+
+
+def test_no_git_call_of_risk_detect_inherits_a_pathspec_setting(tmp_path):
+    """GLOB, NOGLOB and ICASE alone change no result here, so each name is checked in what git is handed."""
+    repo = _committed_hit(tmp_path)
+    log = tmp_path / "seen"
+    folder = tmp_path / "shim"
+    folder.mkdir()
+    (folder / "git").write_text("#!/bin/sh\nenv | grep '_PATHSPECS=' >> '%s'\necho call >> '%s'\nexec '%s' \"$@\"\n"
+                                % (log, log, shutil.which("git")))
+    (folder / "git").chmod(0o755)
+    env = dict(os.environ, PATH="%s%s%s" % (folder, os.pathsep, os.environ["PATH"]), **dict.fromkeys(PATHSPEC_VARS, "0"))
+    out, err = _risk(repo, "--base", "main", env=env)
+    seen = log.read_text().split()
+    assert "call" in seen and set(seen) == {"call"} and out["matched"] == ["new-infra"], (sorted(set(seen)), out, err)
+
+
+def test_a_crlf_from_the_pathspec_listing_does_not_hide_a_hit(tmp_path):
+    repo = _committed_hit(tmp_path)
+    folder = tmp_path / "shim"
+    folder.mkdir()
+    (folder / "python3").write_text(
+        "#!/bin/sh\nif [ \"$2\" = pathspecs ]; then '%s' \"$@\" | awk '{ printf \"%%s\\r\\n\", $0 }'; exit 0; fi\n"
+        "exec '%s' \"$@\"\n" % (sys.executable, sys.executable))
+    (folder / "python3").chmod(0o755)
+    env = dict(os.environ, PATH="%s%s%s" % (folder, os.pathsep, os.environ["PATH"]))
+    out, err = _risk(repo, "--base", "main", env=env)
+    assert out["matched"] == ["new-infra"], (out, err)
+
+
+@pytest.mark.parametrize("state", ["committed", "staged", "unstaged"])
+def test_a_non_ascii_path_is_reported_as_it_is_named(tmp_path, state):
+    name = "caf\u00e9/requirements.txt"
+    repo = _committed_hit(tmp_path, "caf\u00e9")
+    args = ("--base", "main")
+    if state != "committed":
+        args = ()
+        (repo / name).write_text("pika\nredis\n")
+        if state == "staged":
+            _git(repo, "add", "-A")
+    out, err = _risk(repo, *args)
+    assert [h["file"] for h in out["hits"] if h["category"] == "new-infra"] == [name], (out, err)

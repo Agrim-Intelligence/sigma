@@ -43,6 +43,11 @@ frontmatter = _load("frontmatter")
 architecture_doc = _load("architecture_doc", _HERE.parent.parent / "sigma-init" / "scripts")
 _LOCATION_VARS = _load("bounded_run").LOCATION_VARS      # a stray GIT_DIR must not choose the repository read
 
+#: Inherited, these change what a pathspec means (`:(glob)` turns literal) or make git refuse it, so a hit or a record
+#: is silently missed.
+PATHSPEC_VARS = frozenset(("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                           "GIT_ICASE_PATHSPECS"))
+
 STATUSES = ("proposed", "accepted", "superseded", "deprecated")
 ACCEPTED = "accepted"
 _RECORD_NAME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})-[a-z0-9]+(?:-[a-z0-9]+)*\.md")
@@ -140,7 +145,7 @@ def records_folder(sdlc_dir, repo_root):
 
 
 def _git(repo_root, args, data=None):
-    env = {k: v for k, v in os.environ.items() if k not in _LOCATION_VARS}
+    env = {k: v for k, v in os.environ.items() if k not in _LOCATION_VARS | PATHSPEC_VARS}
     try:
         proc = subprocess.run(["git", "-C", str(repo_root), *args], input=data, capture_output=True, env=env)
     except OSError as exc:
