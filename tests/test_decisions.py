@@ -317,3 +317,10 @@ def test_an_inherited_pathspec_setting_does_not_stop_the_records_read(tmp_path, 
     except decisions.CannotTell as exc:
         found = str(exc)
     assert found == [KAFKA], found
+
+
+def test_the_location_variables_match_bounded_run():
+    spec = importlib.util.spec_from_file_location("bounded_run_665", SCRIPT.parent / "bounded_run.py")
+    br = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(br)
+    assert _decisions()._LOCATION_VARS == br.LOCATION_VARS

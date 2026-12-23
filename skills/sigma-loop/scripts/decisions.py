@@ -41,7 +41,11 @@ def _load(name, folder=_HERE):
 
 frontmatter = _load("frontmatter")
 architecture_doc = _load("architecture_doc", _HERE.parent.parent / "sigma-init" / "scripts")
-_LOCATION_VARS = _load("bounded_run").LOCATION_VARS      # a stray GIT_DIR must not choose the repository read
+#: A stray GIT_DIR must not choose the repository read. bounded_run.LOCATION_VARS, duplicated because only its
+#: registered callers may load that module (a test pins the two equal).
+_LOCATION_VARS = frozenset((
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"))
 
 #: Inherited, these change what a pathspec means (`:(glob)` turns literal) or make git refuse it, so a hit or a record
 #: is silently missed.
