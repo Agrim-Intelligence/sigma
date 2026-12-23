@@ -370,10 +370,11 @@ def test_scrub_backslash_run_after_a_key_is_linear():
 
 def test_the_commit_gate_does_not_widen_with_the_redactor():
     """The wide #629 rules are redactor-only: ordinary code that assigns or sends a credential-named
-    variable must not become a commit-gate hit (a gate's false-positive budget differs)."""
+    variable must not become a commit-gate hit. A random value under a prefixed name is one since #2495."""
     module = _mod("scrub")
-    for line in ("my_to" "ken = fetch_it()", "GITHUB_TO" "KEN=" + _fake(), 'headers = {"Authoriz" "ation": "x " + y}'):
-        assert module.commit_secret_hits(line) == [], line
+    for line in ("my_to" "ken = fetch_it()", 'headers = {"Authoriz" "ation": "x " + y}'):
+        assert module.commit_secret_hits(line, path="a.py") == [], line
+    assert module.commit_secret_hits("GITHUB_TOKEN=" + _fake()) == [("credential-assignment", 1)]
     assert {n for n, _ in module.COMMIT_SHAPE_RULES}.isdisjoint({"authorization-header", "credential-assignment-suffix"})
 
 
