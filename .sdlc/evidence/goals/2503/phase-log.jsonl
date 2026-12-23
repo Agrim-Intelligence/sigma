@@ -31,3 +31,8 @@
 {"actor": "loop", "agent_id": "ab496ff7718c3f9c4", "goal": "2503", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-23T16:33:22.082Z", "verdict": "approve", "verified": "transcript"}
 {"actor": "loop", "agent_id": "ab496ff7718c3f9c4", "cost": "unavailable", "goal": "2503", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-23T16:33:22.313Z", "verified": "transcript"}
 {"actor": "agent", "goal": "2503", "kind": "agent_done", "phase": "review", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-23T16:33:22.601Z"}
+{"actor": "loop", "goal": "2503", "kind": "phase", "phase": "retro", "state": "start", "thread": "main", "ts": "2026-12-23T16:33:38.505Z"}
+{"actor": "agent", "goal": "2503", "kind": "agent_dispatch", "model": "off", "phase": "retro", "role": "phase", "thread": "main", "ts": "2026-12-23T16:33:38.797Z"}
+{"actor": "loop", "agent_id": "adad18c63031f7ec5", "cost": "unavailable", "goal": "2503", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-23T16:34:01.716Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2503", "kind": "agent_done", "phase": "retro", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-23T16:34:02.049Z"}
+{"actor": "loop", "exit": "0", "goal": "2503", "kind": "verify_run", "ms": "5760642", "ok": "True", "thread": "main", "ts": "2026-12-23T18:09:49.060Z"}

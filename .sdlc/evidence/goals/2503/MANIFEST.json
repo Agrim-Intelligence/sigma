@@ -6,9 +6,9 @@
       "sha256": "7391e22be24e27c8f313ce13c266c668c2f4312cce1712cb7aee8cb7e3366ec3"
     },
     "phase-log.jsonl": {
-      "bytes": 5842,
-      "lines": 33,
-      "sha256": "6246a0b73ebbde3cb82276cc9c2658a0d905146bcc252204691daa4ddadb36fc"
+      "bytes": 6676,
+      "lines": 38,
+      "sha256": "4cd0bb72f76314a3bbd39633342897ffda665c35147e77a1da150aed69ff385c"
     },
     "plan.md": {
       "bytes": 10781,
