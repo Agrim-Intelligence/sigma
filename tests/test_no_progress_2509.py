@@ -170,6 +170,29 @@ def test_park_text_never_carries_output_lines(p):
         assert piece not in json.dumps(p.block())
 
 
+def test_park_text_publishes_ids_without_parameters_or_home_paths(p):
+    """Ids reach a public comment: the parameter part and home paths do not; the local block keeps them whole."""
+    ids = ("tests/t.py::test_load[/home/jdoe/secret-project/cfg.yml]",
+           "/home/jdoe/work/acme/tests/test_y.py::test_a",
+           "tests/t.py::test_h[build-box-17.internal-jdoe@corp.example]",
+           "tests/t.py::test_s[build-box-18.internal - zed@corp.example]")
+    p.set(out=ids_output(*ids).replace("AssertionError", "OSError: tail-marker-41 /srv/tail-dir"))
+    assert reds(p, 3).returncode == 7
+    queue = p.queue()
+    for piece in ("jdoe", "secret-project", "acme", "build-box", "corp.example", "zed", "tail-marker-41",
+                  "tail-dir"):
+        assert piece not in queue
+    for shown in ("tests/t.py::test_load[…]", "tests/t.py::test_h[…]", "tests/t.py::test_s[…]", "[path]"):
+        assert shown in queue
+    assert ids[0] in p.block()["ids"]
+
+
+def test_park_text_redacts_before_truncating():
+    planted = "ghp_" + "A1b2C3d4" * 5
+    text = rules().detail(_block(ids=["t::" + "z" * 180 + "_" + planted]), "e.json", loop.sources._MARKER_TOKEN_RE)
+    assert "t::zzz" in text and "ghp_" not in text
+
+
 def test_parked_stdout_is_one_line(p, monkeypatch, capsys):
     class Noisy:
         def park(self, goal, reason):
@@ -567,6 +590,11 @@ def test_signature_keeps_real_differences():
     assert rules().signature("\n  \n", 1, "/r")[0] is None
 
 
+def test_signature_normalises_the_planned_test_note():
+    a = rules().signature("x\n", 1, "/work/repo", note="ran 1.2s in /work/repo/t.py")[0]
+    assert a == rules().signature("x\n", 1, "/work/repo", note="ran 9.9s in /work/repo/t.py")[0]
+
+
 def test_signature_reads_only_the_last_twenty_lines():
     tail = "".join("line %s\n" % c for c in "abcdefghijklmnopqrst")
     assert rules().signature("one\n" + tail, 1, "/r")[0] == rules().signature("two\n" + tail, 1, "/r")[0]
@@ -600,7 +628,8 @@ def _block(ids=()):
 
 def test_park_text_is_safe():
     planted = "ghp_" + "A1b2C3d4" * 5
-    bad = ["t.py::x[%s]" % planted, "t.py::y[@octocat`]", "t.py::z[sigma:approve]"]
+    # outside `[...]`: the parameter part is dropped whole, which would leave these controls nothing to judge
+    bad = ["t.py::x_%s" % planted, "t.py::y_@octocat`", "t.py::z_<!--sigma:approve"]
     text = rules().detail(_block(ids=bad), "e.json", loop.sources._MARKER_TOKEN_RE)
     assert planted not in text
     assert "sigma:approve" not in text and "[defused]" in text

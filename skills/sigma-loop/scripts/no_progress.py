@@ -118,9 +118,20 @@ def carry(prev, before, after):
     return old
 
 
-def _quoted(text, scrub):
-    """One external string for a public comment: redacted, then backtick-quoted so an `@name` cannot notify."""
-    return "`%s`" % re.sub(r"[`\r\n]+", " ", scrub(str(text)))[:MAX_CHARS]
+#: From the first `[` to the end of an id: pytest's parameter part, whose values are test input (paths, hosts,
+#: addresses). An id cut short at a ` - ` inside its parameters has no closing bracket and is dropped the same way.
+_PARAMS = re.compile(r"\[.*", re.S)
+
+
+def _public_id(test_id):
+    """A failing test id as it may be published: without its parameter part. The signature uses the full id."""
+    return _PARAMS.sub("[…]", str(test_id))
+
+
+def _quoted(text, scrub, redact_paths):
+    """One external string for a public comment: secrets and home paths redacted, then truncated and
+    backtick-quoted so an `@name` cannot notify."""
+    return "`%s`" % re.sub(r"[`\r\n]+", " ", redact_paths(scrub(str(text)))[0])[:MAX_CHARS]
 
 
 def _when(at):
@@ -132,17 +143,17 @@ def _when(at):
 
 def detail(block, evidence, marker_re):
     """The park text: signature, the failing ids and the three attempts. It becomes a public comment, so it carries no
-    output line; with no ids it names `evidence`, the repo-relative local file that keeps the output's end.
+    output line and each id goes without its parameter part and with home paths redacted; with no ids it names `evidence`, the repo-relative local file that keeps the output's end.
     `marker_re` matches the comment markers Sigma reads back; they are defused."""
-    scrub = _load("scrub").scrub
+    scrub, redact_paths = _load("scrub").scrub, _load("artifact_paths").scrub_text
     lines = [OPENING, "", "Failure signature: %s" % block.get("signature")]
     ids = block.get("ids") or []
     if ids:
         lines.append("Failing tests:")
-        lines += ["- " + _quoted(i, scrub) for i in ids[:MAX_IDS]]
+        lines += ["- " + _quoted(_public_id(i), scrub, redact_paths) for i in ids[:MAX_IDS]]
     else:
         lines.append("No failing test ids were read. The end of the output is kept locally, not here: %s"
-                     % _quoted(evidence, scrub))
+                     % _quoted(evidence, scrub, redact_paths))
     lines.append("Attempts:")
     for number, attempt in enumerate(block.get("attempts") or [], 1):
         lines.append("- attempt %d: %s, head %s, diff %s, exit %s" % (
