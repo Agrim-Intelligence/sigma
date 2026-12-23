@@ -36,3 +36,12 @@
 {"actor": "agent", "goal": "2482", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-23T16:11:47.756Z"}
 {"actor": "agent", "goal": "2482", "kind": "agent_done", "phase": "implement", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-23T18:13:56.834Z"}
 {"actor": "loop", "agent_id": "a9d929face3f78e95", "cost": "unavailable", "goal": "2482", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-23T18:13:57.132Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2482", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-23T18:21:07.802Z"}
+{"actor": "agent", "goal": "2482", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-23T18:21:08.076Z"}
+{"actor": "loop", "agent_id": "a933b0977825415b8", "goal": "2482", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-23T18:35:53.331Z", "verdict": "send-back", "verified": "transcript"}
+{"actor": "agent", "goal": "2482", "kind": "agent_done", "phase": "review", "result": "send-back", "role": "phase", "thread": "main", "ts": "2026-12-23T18:35:53.666Z"}
+{"actor": "loop", "agent_id": "a933b0977825415b8", "cost": "unavailable", "goal": "2482", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-23T18:35:53.939Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2482", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-23T18:35:54.352Z"}
+{"actor": "agent", "goal": "2482", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-23T18:35:54.664Z"}
+{"actor": "agent", "goal": "2482", "kind": "agent_done", "phase": "implement", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-23T18:52:41.632Z"}
+{"actor": "loop", "agent_id": "a971a9267be57729c", "cost": "unavailable", "goal": "2482", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-23T18:52:41.896Z", "verified": "transcript"}

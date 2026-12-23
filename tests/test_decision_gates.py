@@ -583,3 +583,23 @@ def test_reviewer_brief_is_unchanged_when_no_record_applies(tmp_path, records):
     out = _brief(world, "plan-review")
     assert "State findings first, then end with exactly one" in out and "Governing decisions" not in out, out
     assert "ecision" not in out, out
+
+
+def test_pr_judges_the_old_path_of_a_renamed_file(tmp_path):
+    world = PrWorld(tmp_path, records={RECPATH: _text(applies_to="path:src/pay/*"),
+                                       "src/pay/charge.py": "def charge():\n    return 1\n"})
+    _research(world, "nothing named\n")
+    (world.wt / "lib").mkdir()
+    _git(world.wt, "mv", "src/pay/charge.py", "lib/charge.py")
+    _git(world.wt, "commit", "-qm", "move")
+    _assert_refused(world, *world.pr(), REC, "no answer")
+
+
+def test_the_reviewers_text_does_not_decide_what_applies(tmp_path):
+    world = World(tmp_path, records={RECPATH: _text(applies_to="kafka")})
+    _log_on(world)
+    sha = _plan(world)
+    review = world.tmp / "review.md"
+    review.write_text("The plan does not touch kafka.\n")
+    rc, out, err = _record(world, sha, "--review-output", str(review))
+    assert rc == 0, (rc, out, err)

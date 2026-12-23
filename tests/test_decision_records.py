@@ -327,3 +327,74 @@ def test_no_git_or_no_remote_has_no_default_and_asks_nothing(tmp_path):
     (bare / ".git").write_text("gitdir: /nowhere\n")                      # present but broken
     with pytest.raises(d.CannotTell):
         d.default_ref(str(bare), str(bare / ".sdlc"), "origin", boom)
+
+
+@pytest.mark.parametrize("applies_to", [
+    "path:src/*  # comment", "[path:src/*]  # comment", "path:docs/*, path:src/*  # comment",
+    "\n  - path:src/*  # comment", "  # comment\n  - path:src/*", '"path:src/*" # comment', "path:src/",
+    "path:/src/*", "path:./src/*", "path:././/src/*", "path:src", "path:src/pay", "path:src/[id]/*", "path:src/[op]ay/*",
+    "feature:billing # x", "kafka  # the broker", "contract:OrderPaid # x",
+])
+def test_each_spelling_of_applies_to_still_matches_and_only_what_it_names(applies_to):
+    d = _decisions()
+    one = d.record("r.md", _text(applies_to=applies_to))
+    paths = ["src/pay/charge.py", "src/[id]/page.tsx"]
+    assert d.applicable([one], "billing", "kafka OrderPaid", paths), one["applies_to"]
+    assert not d.applicable([one], "search", "nothing", ["lib/a.py"]), one["applies_to"]
+    assert d.unmatchable_items(one["applies_to"]) == []
+
+
+@pytest.mark.parametrize("item", [
+    "path:/", "path:./", "path:src/../lib/*", "path:src//pay/*", "path:src\\pay\\*", "path:src/{a}/*",
+    "src/*", "b}/*", "[kafka", "contract:Order*", "feature:two words", "feature:a/b", "paths:src/*",
+    "{kafka", "kafka}", "kafka]", "ka\\fka", "path:src/{a", "path:src/a}", "path:src/./a", "contract:{a",
+    "contract:a}", "contract:a\\b",
+])
+def test_an_unmatchable_item_applies_everywhere_and_is_named(item):
+    d = _decisions()
+    rec = {"id": "r", "applies_to": [item]}
+    assert d.applicable([rec], None, "nothing", ["lib/a.py"]) == [rec], item
+    assert d.unmatchable_items([item]) == [item]
+
+
+@pytest.mark.parametrize("status", ["accepted # owner", '"accepted" # owner', "Accepted\t# owner"])
+def test_a_commented_status_still_binds(tmp_path, status):
+    d = _decisions()
+    repo = _world(tmp_path, {"%s/%s.md" % (PDR, STUDIO): _text(status)})
+    assert _ids(_accepted(d, repo)[0]) == [STUDIO]
+
+
+def test_lint_reports_an_unmatchable_item_and_not_a_commented_one(tmp_path):
+    repo = _world(tmp_path, {"%s/%s.md" % (PDR, STUDIO): _text(applies_to="src/*")})
+    rc, out, err = _cli(tmp_path, repo, "lint")
+    assert rc == 1 and "'src/*'" in out and "everywhere" in out, (rc, out, err)
+    (repo / PDR / (STUDIO + ".md")).write_text(_text("accepted # me", applies_to="path:./src/  # all of it"))
+    rc, out, err = _cli(tmp_path, repo, "lint")
+    assert rc == 0, (rc, out, err)
+
+
+def test_an_empty_value_and_everything_are_not_reported():
+    assert _decisions().unmatchable_items(["everything", "feature:", "path:", "contract:", "kafka"]) == []
+
+
+def test_an_unreadable_goal_text_applies_word_matched_records(tmp_path):
+    d = _decisions()
+    repo = _world(tmp_path, {"%s/%s.md" % (ADR, KAFKA): _text()}, goal="# x\n\nnothing\n")
+    (repo / ".sdlc" / "research").mkdir()
+    (repo / ".sdlc" / "research" / "9999-none.md").write_text("# readable dossier without the word\n")
+
+    def applying(goal):
+        return _ids(d.read_applicable(str(repo / ".sdlc"), goal, repo_root=str(repo), ask=lambda: "main")[1])
+    assert applying(GOAL) == []
+    assert applying("9999-none.md") == [KAFKA]
+
+
+def test_an_answers_section_ending_one_document_does_not_hide_the_next(tmp_path):
+    d = _decisions()
+    repo = _world(tmp_path, {"%s/%s.md" % (ADR, KAFKA): _text()}, goal="# x\n\nnothing\n")
+    (repo / ".sdlc" / "research").mkdir()
+    (repo / ".sdlc" / "research" / GOAL).write_text("# r\n\n## Governing decisions\n- r: not relevant -- no\n")
+    (repo / ".sdlc" / "plans").mkdir()
+    (repo / ".sdlc" / "plans" / GOAL).write_text("# Plan\n\nPublish to kafka.\n")
+    found = d.read_applicable(str(repo / ".sdlc"), GOAL, repo_root=str(repo), ask=lambda: "main")[1]
+    assert _ids(found) == [KAFKA]

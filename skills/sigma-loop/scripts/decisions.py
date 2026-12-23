@@ -113,6 +113,11 @@ def is_record_name(name):
     return True
 
 
+def _uncomment(value):
+    """`value` without a trailing ` # ...` comment; a `#` inside quotes, or with no space before it, is kept."""
+    return re.sub(r"""("[^"]*"|'[^']*')|(?:^|\s+)#.*""", lambda m: m.group(1) or "", value).strip()
+
+
 def _unquote(value):
     return value.strip().strip("\"'").strip()
 
@@ -136,14 +141,14 @@ def _block_list(head):
             continue
         if not stripped.startswith("- "):
             break
-        items.append(stripped[2:])
+        items.append(_uncomment(stripped[2:]))
     return items
 
 
 def _applies_to(text, values):
     if "applies_to" not in values:
         return []
-    value = values["applies_to"].strip()
+    value = _uncomment(values["applies_to"])
     if not value:
         items = _block_list(text[:len(text) - len(frontmatter.strip(text))])
     elif _BLOCK_SCALAR.fullmatch(value):
@@ -160,7 +165,7 @@ def record(name, text):
     outside STATUSES is None and never binds; so is every field of a file with no frontmatter (a byte-order mark
     included)."""
     values = frontmatter.parse(text)
-    status = _unquote(values.get("status", "")).casefold()
+    status = _unquote(_uncomment(values.get("status", ""))).casefold()
     stem = posixpath.basename(name)
     return {"id": stem[:-3] if stem.endswith(".md") else stem,
             "status": status if status in STATUSES else None,
@@ -427,8 +432,47 @@ def _word_in(name, text):
     return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(name.casefold()), text) is not None
 
 
+def _path_glob(value):
+    """A `path:` value as git spells a path: no leading `./` or `/`, and a trailing `/` covers the directory."""
+    value = re.sub(r"^(?:\./|/)+", "", value)
+    return value + "*" if value.endswith("/") else value
+
+
+def _unmatchable(item):
+    """True for an item that could never match anything as written. No value and `everything` are not: they already
+    apply."""
+    prefix, colon, value = item.partition(":")
+    if not colon:
+        return any(char in item for char in "*{}[]\\")
+    value = value.strip()
+    if not value:
+        return False
+    if prefix == "path":
+        parts = _path_glob(value).split("/")
+        return any(char in value for char in "{}\\") or any(part in ("", ".", "..") for part in parts)
+    if prefix == "contract":
+        return any(char in value for char in "*{}\\")
+    if prefix == "feature":
+        return not _load("features")._is_unit_name(value.casefold())
+    return True
+
+
+def unmatchable_items(items):
+    """The items that apply everywhere because nothing could match them; `lint` reports each."""
+    return [item for item in items if _unmatchable(item)]
+
+
+def _path_matches(path, glob):
+    """`glob` as written; a path under it (a directory named without `/`); `[id]` in a real file name."""
+    return any(fnmatch.fnmatchcase(path, pattern) for pattern in (glob, glob.replace("[", "[[]"))
+               for pattern in (pattern, pattern + "/*"))
+
+
 def _item_applies(item, unit, words, paths):
-    """One `applies_to` item. No value or an unknown prefix applies: a record is never silently skipped."""
+    """One `applies_to` item. No value, an unknown prefix or an unmatchable item applies: a record is never silently
+    skipped."""
+    if _unmatchable(item):
+        return True
     prefix, colon, value = item.partition(":")
     if not colon:
         return item.casefold() == "everything" or words is UNREADABLE or _word_in(item, words)
@@ -438,17 +482,19 @@ def _item_applies(item, unit, words, paths):
     if prefix == "feature":
         return unit is UNREADABLE or (unit or "").casefold() == value.casefold()
     if prefix == "path":
-        return words is UNREADABLE or any(fnmatch.fnmatchcase(path, value) for path in paths)
+        return words is UNREADABLE or any(_path_matches(path, _path_glob(value)) for path in paths)
     if prefix == "contract":
         return words is UNREADABLE or _word_in(value, words)
     return True
 
 
 def applicable(records, unit, text, paths=()):
-    """The records that apply to a goal of `unit` whose text (goal, dossier, plan) is `text`, touching `paths`."""
+    """The records that apply to a goal of `unit` whose text (goal, dossier, plan: one string, or one per document)
+    is `text`, touching `paths`."""
     words, named = text, list(paths)
     if text is not UNREADABLE:
-        clean = _without_answers(text)
+        # each document on its own: an answers section that ends one must not hide the next
+        clean = "\n\n".join(map(_without_answers, [text] if isinstance(text, str) else text))
         words = clean.casefold()
         named += [token.rstrip(".").removeprefix("./") for token in _PATHISH.findall(clean)]
     return [one for one in records
@@ -500,7 +546,7 @@ def _context(sdlc_dir, goal, records, documents, extra_paths, repo_root, run, co
         rc = _load("review_context")
         parts = [_load("reuse").dossier_text(sdlc_dir, goal), rc._phase_doc(sdlc_dir, goal, "plans"), *documents]
         own = goal_text(config, sdlc_dir, goal)
-        text = UNREADABLE if own is UNREADABLE else "\n\n".join([own, *parts])
+        text = UNREADABLE if own is UNREADABLE else [own, *parts]
     return applicable(records, unit, text, extra_paths), applicable(records, unit, text)
 
 

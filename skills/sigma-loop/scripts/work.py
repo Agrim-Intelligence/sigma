@@ -5753,7 +5753,8 @@ def _decision_answer_refusal(sdlc_dir, config, rec, goal, run):
                 run(path, ["git", "fetch", remote, f"+refs/heads/{name}:refs/remotes/{remote}/{name}"])
             except Exception as exc:                  # noqa: BLE001 - a stale default is never judged
                 return f"REFUSED: cannot fetch the default branch to read the decision records: {exc}{tail}"
-        listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", f"{remote}/{base}...HEAD"])
+        listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
+                            f"{remote}/{base}...HEAD"])
         main, branch = plan_copies(sdlc_dir, goal, rec, run)
         plan = branch or main
         judged = decisions.judge(

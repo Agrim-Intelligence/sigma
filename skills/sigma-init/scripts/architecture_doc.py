@@ -963,6 +963,8 @@ def _record_findings(decisions, path: str, folder: str, need_must_not: bool = Fa
             problems.append("applies_to is missing or empty")
         if need_must_not and found["must_not"] is None:
             problems.append("must_not is required: say what this decision rules out")
+        for item in decisions.unmatchable_items(found["applies_to"]):
+            problems.append("applies_to item %r can never match, so the record applies everywhere" % item)
         for key in ("must_not", "revisit_when"):
             if found[key] == "":
                 problems.append("%s is empty or a block scalar (write it on one line, or leave the key out)" % key)
