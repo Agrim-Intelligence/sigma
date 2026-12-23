@@ -175,7 +175,7 @@ ORDINARY = {
     "web/app.ts": ("const token = props.token;", "token: string;", "  token?: AuthToken;", "token: `Bearer ${token}`,",
                    "const token = process.env.APP_TOKEN ?? fallback;", "secret: { name: string }", "token => use(token)",
                    'const token = `${a}.${b}`;', "Token::new(value)", "let t = token::A1b2C3d4();"),
-    "infra/main.tf": ("password = var.db_password", 'password = "${var.db_password}"'),
+    "infra/main.tf": ("password = var.db_password", 'password = "${var.pw}"'),
     CONFIG: ("token: ${{ secrets.APP_TOKEN }}", 'token: "{{ vault_token }}"', "id-token: write", "password: null",
              "token: true", "secret: ${APP_SECRET}", 'password: "<your password>"', "token: [REDACTED]",
              "secret: /run/secrets/app", "# token: sha256 of the request body", "token: whatever the server returns", "a token: the string a client sends"),
