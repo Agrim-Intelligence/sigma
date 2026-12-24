@@ -640,8 +640,8 @@ def adopt(source, sdlc_dir, unit, issues):
     """#2535: put issues that are ALREADY FILED into a registered open unit: the body marker (only when the body
     declares none), then `declare` (the label, read back). Idempotent. Never raises; creates no unit and no label.
     An issue that cannot be stamped cleanly is skipped and reported, and the others go on."""
-    name = feature_registry.resolve_open_unit(sdlc_dir, unit)
-    report = {"unit": name or unit, "label": label_for(name or unit), "issues": [], "ok": False,
+    name = feature_registry.resolve_open_unit(sdlc_dir, unit) if unit else None
+    report = {"unit": name or unit, "label": label_for(name or unit) if name or unit else None, "issues": [], "ok": False,
               "outcome": None, "why": None}
     if name is None:
         report["why"] = ("no registered open unit is named %r: open it first (define.py open <sdlc_dir> --name %s "

@@ -7736,10 +7736,9 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
     elif files:                                                # [] (compare of a full run): the full commands
         mod = _load("affected_tests")
         conf = mod.settings(config) or {}
-        still = "command" in conf and (trust.source == "git-local" or (
-            trust.source == "environment" and mod.environment_problem(                        # #2535
-                conf["command"], files, _affected_approval(root, sdlc_dir),
-                (config.get("verify") or {}).get("command")) is None))
+        still = "command" in conf and (trust.source == "git-local" or mod.environment_problem(   # #2535
+            conf["command"], files, _affected_approval(root, sdlc_dir),
+            (config.get("verify") or {}).get("command")) is None)
         if not still:
             raise ValueError("the before run used verify.affected, which no longer applies here")
         if any(f.startswith(("-", "/")) or not (pathlib.Path(root) / f).is_file() for f in files):

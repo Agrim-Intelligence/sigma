@@ -379,3 +379,51 @@ def test_changed_paths_names_both_sides_of_a_rename_and_keeps_odd_names(tmp_path
     git("mv", "conftest.py", "helper.py")
     (tmp_path / "\u00e9.py").write_text("")
     assert at.changed_paths(str(tmp_path), "HEAD", run) == ["conftest.py", "helper.py", "\u00e9.py"]
+
+
+def test_a_tracked_file_in_the_state_dirs_own_repository_voids_the_affected_approval(loop_env, monkeypatch, tmp_path_factory):
+    lp, _sdlc, repo = loop_env
+    _approve(monkeypatch)
+    other = tmp_path_factory.mktemp("state-repo")
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    (other / ".sdlc").mkdir()
+    assert lp._affected_approval(str(repo), other / ".sdlc")(AFFECTED) is None
+    (other / ".envrc").write_text("export %s=x\n" % VAR)
+    subprocess.run(["git", "-C", str(other), "add", "-f", ".envrc"], check=True)
+    assert "repository-sourced" in lp._affected_approval(str(repo), other / ".sdlc")(AFFECTED)
+
+
+def test_a_location_variable_voids_the_affected_approval(repo):
+    assert "location-variable" in refusal(repo, value=_value(), GIT_DIR=str(repo / ".git"))
+
+
+def test_a_git_local_false_vetoes_the_affected_approval(repo):
+    subprocess.run(["git", "-C", str(repo), "config", "--local", "sigma.allowRepositoryShellCommands", "false"],
+                   check=True)
+    assert "vetoed" in refusal(repo, value=_value())
+
+
+@pytest.mark.parametrize("command", ["make test", "python -m pytest -q tests/unit | tee log"])
+def test_doctor_never_says_yes_when_the_command_shape_forces_a_full_run(loop_env, monkeypatch, command):
+    _lp, sdlc, _repo = loop_env
+    doctor = _load_doctor()
+    _approve(monkeypatch, verify=False)
+    monkeypatch.setenv(VERIFY_VAR, sp.approval_value(IDENTITY, command))
+    config = {"verify": {"command": command, "affected": {"command": AFFECTED}}}
+    assert doctor._affected_row(sdlc, config)["fix"].startswith("no:")
+    good = {"verify": {"command": FULL, "affected": {"command": AFFECTED}}}
+    monkeypatch.setenv(VERIFY_VAR, sp.approval_value(IDENTITY, FULL))
+    assert doctor._affected_row(sdlc, good)["fix"].startswith("yes")
+
+
+def test_verify_approval_refuses_a_trailing_affected_flag(loop_env, capsys):
+    assert _load_doctor().main(["doctor.py", "verify-approval", str(loop_env[1]), "--affected"]) == 2
+    assert not capsys.readouterr().out
+
+
+def _load_doctor():
+    path = SCRIPTS.parents[1] / "sigma-doctor" / "scripts" / "doctor.py"
+    spec = importlib.util.spec_from_file_location("doctor_t2535", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

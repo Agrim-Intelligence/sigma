@@ -281,10 +281,12 @@ def _affected_row(sdlc_dir, config):
             return row("yes, for a goal on a feature/ base; a run may still run full (its verify line says why)",
                        warn=False)
         if source == "environment":
-            refusal = sp.affected_refusal(sdlc.parent, conf["command"], roots=roots)
+            affected = _load_loop_script("affected_tests")
+            refusal = affected.environment_problem(                  # the run's own question, with no file picked
+                conf["command"], [], lambda t: sp.affected_refusal(sdlc.parent, t, roots=roots), command)
             if refusal:
-                return row("no: %s; verify runs the full command (`doctor.py verify-approval --affected` prints the "
-                           "value for the operator to set)" % refusal)
+                return row("no: %s; verify runs the full command (for a missing approval, `doctor.py verify-approval "
+                           "--affected` prints the value for the operator to set)" % refusal)
             return row("yes, for a goal on a feature/ base under the two environment approvals; a run may still run "
                        "full, and landing the unit still needs the git-local grant", warn=False)
         return row("no: no verify trust in this checkout, so `loop.py verify` refuses the command")
@@ -7990,6 +7992,9 @@ def main(argv):
         rest = argv[2:]
         if rest[:1] == ["--affected"]:
             return _verify_affected_approval(rest[1] if len(rest) > 1 else ".sdlc")
+        if "--affected" in rest:
+            print("verify-approval: --affected comes first: verify-approval --affected [sdlc_dir]", file=sys.stderr)
+            return 2
         return _verify_approval(rest[0] if rest else ".sdlc")
     if len(argv) >= 2 and argv[1] == "features":
         for name, state, enable in features(argv[2] if len(argv) > 2 else ".sdlc"):

@@ -27,6 +27,15 @@ def test_each_goal_runs_the_affected_tests_and_the_landing_runs_everything_once(
     assert world.verifies == [FULL], world.verifies
 
 
+def test_a_merge_attempt_runs_the_full_command_once(tmp_path):
+    """The fake host never reports the merge, so the run ends unconfirmed: the merge itself is not proven here."""
+    world = front.World(tmp_path)
+    config = dict(front.CONFIG, upkeep={"enabled": True}, verify={"command": FULL, "affected": {"command": AFFECTED}})
+    out = world.land(config=config, merge=True)
+    assert out["outcome"] == "unconfirmed:lost-acknowledgment", out
+    assert world.verifies == [FULL], world.verifies
+
+
 def test_a_closed_upkeep_gate_lands_nothing_and_runs_nothing(tmp_path):
     world = front.World(tmp_path)
     out = world.land(config=dict(front.CONFIG, upkeep={"enabled": False}))

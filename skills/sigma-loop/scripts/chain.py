@@ -977,8 +977,9 @@ def _feature_branch_questions(rec, config):
                 or any(r.get("unit") or r.get("unit_ambiguous") for r in rows):
             return []
     return [{"id": qid, "kind": "feature_branch",
-             "ask": "Put these goals on one feature branch? Each goal then verifies only the affected tests, and "
-                    "the full verify runs once, when the branch lands.",
+             "ask": "Put these goals on one feature branch? Each goal can then verify only the affected tests (where "
+                    "this checkout's verify trust allows it, else it runs the full verify), and the full verify runs "
+                    "when the branch lands.",
              "options": list(FEATURE_BRANCH_OPTIONS), "unblocks": sorted(r["number"] for r in rows)}]
 
 
