@@ -21,16 +21,18 @@ scratch file and inspect its exit status and focused matches or a bounded tail. 
 not hide failures; keep secrets out of the scratch file. Guidance, not a measured savings claim.
 
 ## 1. Scope check
-If the spec spans multiple independent subsystems, split it into **separate plans**, each producing working, testable software on its own.
+If the spec spans multiple independent subsystems, split it into **separate plans**, each testable alone.
 
-## 2. File structure (decide decomposition first)
+## 2. File structure
 Map which files are **created / modified** and each one's single responsibility; files that change together live together. List them under `## Files`; follow the rule `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/zones.py" classify <path>` prints for each (`unknown`, `unreachable` or could not run: follow the surrounding code). Never restructure an existing file
 unilaterally (legacy: only on `intent: yes`, a non-drafted acceptance criterion naming it, else
 extend it by sprout or wrap at one seam, sending dropped improvements to retro's `Deferred roots`).
 
 State these when a plan creates or reshapes a module ([design principles](references/design-principles.md), [sources](references/design-principles-sources.md)): each new module's owning actor, split no finer (P1); one deep module over a thin chain, naming what it hides; role-shaped interfaces business code declares and receives by constructor, never instantiating DB/HTTP/LLM clients (P5, P4); retry/cache/logging as wrappers, not subclasses (P9); "tell" methods, not getters (P8); an extension point only for a recorded real variant or plan-review force (P2); one named home per new rule; a merge says why duplicates are one piece of knowledge (P10).
 
-## 3. Tasks — right-sized + bite-sized
+## 3. Tasks
+Record unplanned choices: `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/decisions.py" record <goal> --choice "<text>"`.
+
 - A **task** is the smallest unit with its own test cycle worth a reviewer's gate, ending in an **independently testable deliverable**; fold setup/docs into the task needing them. Split only where a reviewer could reject one and approve its neighbor.
 - Each **step** is one action: *write the failing test → run it, watch it fail → minimal code to pass → run, green.* Steps never end in a literal commit: `sigma-loop` step 6's `work.py commit` is the ONLY commit for this goal, made once by the orchestrator, and a step that runs `git commit` defeats its secret scan.
 
@@ -46,7 +48,7 @@ Write `## Test map` (`sigma-loop/scripts/reuse.py brief .sdlc "<goal>" plan`), v
 After step 5, run `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/red_green.py" check-tests .sdlc "<goal>"`: exit 2 fails Plan; fix what it names.
 
 ## 5. Write it to disk — `.sdlc/plans/<goal-stem>.md`
-Save the plan to `.sdlc/plans/`, named for the goal; downstream reads the file:
+Downstream reads it:
 
 - **`sigma-plan-review` is asked to run author-blind** (`review.independent`): a fresh reviewer opens the plan from disk; code cannot prove it did.
 - **The hard plan-gate** (`gates.hard_plan_gate`) refuses unplanned source twice. On Claude Code the `PreToolUse` hook denies the EDIT unless a plan under `.sdlc/plans/` is fresher than `plan_freshness_hours`. On **every** host `work.py pr` refuses the PUSH unless **this goal** has a plan there. With `work.enabled` off only the hook applies (`/sigma-doctor` says so).

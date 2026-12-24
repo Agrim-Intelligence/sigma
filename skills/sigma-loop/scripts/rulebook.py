@@ -234,6 +234,8 @@ def retire(sdlc_dir, rule_id, actor, config, only_proposed=False):
         if all(isinstance(v, str) for v in pair.values()) and pair not in tombs:
             tombs.append(pair)
     _write(path, keep, tombs)
+    _load("decision_record").log(sdlc_dir, "rule-reject" if only_proposed else "rule-retire", None,
+                                 "rule %s" % rule_id, kind=gone.get("qkind"), area=gone.get("area"))
     with contextlib.suppress(Exception):
         _load("decision_store").publish(sdlc_dir, config)
 
@@ -314,6 +316,8 @@ def approve(sdlc_dir, rule_id, login, config, now=None, auto=False):
                 r["auto"], r["approved_by"] = True, login.strip().lower()
             r["seal"] = _seal(r)
             _write(path, rules, _without(_read_tombs(path), r) if not auto else _read_tombs(path))
+            _load("decision_record").log(sdlc_dir, "rule-auto-approve" if auto else "rule-approve", None,
+                                         "rule %s" % rule_id, kind=r.get("qkind"), area=r.get("area"))
             with contextlib.suppress(Exception):        # #1313: commit only, best effort
                 _load("decision_store").publish(sdlc_dir, config)
             return None

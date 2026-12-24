@@ -12,6 +12,11 @@ records" is only ever said about a ref that was read.
     python3 skills/sigma-loop/scripts/decisions.py check-design <artifact> --component <name> [--component <name>]
     python3 skills/sigma-loop/scripts/decisions.py brief <goal> | check <goal> [--stage research|plan] | lint
         [--sdlc D] [--repo-root R]
+    python3 skills/sigma-loop/scripts/decisions.py record <goal> --choice <text> [--reason <text>] [--sdlc D]
+        [--repo-root R]
+
+`record` (#2484) logs a choice an agent made that no code can see, in the local decision log of the main checkout
+(`decision_record.note`; nothing is sent). Exit 0: recorded, or the log is off; 1: it could not be written; 2: usage.
 
 `brief` prints the records that apply to a goal in full, a title line for every other accepted one, and the answer
 format; `check` judges the goal's `## Governing decisions` answers; `lint` lints the PDR folder in the working tree.
@@ -68,7 +73,8 @@ _RECORD_NAME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})-[a-z0-9]+(?:-[a-z0-
 _BLOCK_SCALAR = re.compile(r"[|>][0-9+-]*(?:\s+#.*)?")
 USAGE = ("usage: decisions.py binding [--base <ref>] [--sdlc D] [--repo-root R] | "
          "check-design <artifact> --component <name> [--component <name> ...] | "
-         "brief <goal> | check <goal> [--stage research|plan] | lint [--sdlc D] [--repo-root R]")
+         "brief <goal> | check <goal> [--stage research|plan] | lint [--sdlc D] [--repo-root R] | "
+         "record <goal> --choice <text> [--reason <text>] [--sdlc D] [--repo-root R]")
 
 PDR_DEFAULT = "docs/product/decisions"
 _PARK_TIMEOUT_S = 180
@@ -845,6 +851,34 @@ def _parse_args(args):
     return verb, opts, artifact, components
 
 
+def _record_verb(args):
+    """`record <goal> --choice <text> [--reason <text>]` -> exit code."""
+    opts = {"--choice": "", "--reason": "", "--sdlc": "", "--repo-root": ""}
+    goal, rest = (args[0], args[1:]) if args and not args[0].startswith("-") else ("", args)
+    if not goal or len(rest) % 2 or any(flag not in opts for flag in rest[::2]):
+        print(USAGE, file=sys.stderr)
+        return 2
+    opts.update(zip(rest[::2], rest[1::2]))
+    if not opts["--choice"].strip():
+        print(USAGE, file=sys.stderr)
+        return 2
+    sdlc_dir = opts["--sdlc"]
+    if not sdlc_dir:                # `note` finds the main checkout itself; `owning_sdlc` would fall back silently
+        try:
+            root = opts["--repo-root"] or _git(os.getcwd(), ["rev-parse", "--show-toplevel"]).decode(
+                "utf-8", "replace").rstrip("\n")
+        except CannotTell as exc:
+            print("decision not logged: %s" % exc, file=sys.stderr)
+            return 1
+        sdlc_dir = os.path.join(root, ".sdlc")
+    out = _load("decision_record").log(sdlc_dir, "agent", goal, opts["--choice"], opts["--reason"])
+    if out["error"]:
+        return 1
+    print("recorded decision %s" % out["id"] if out["id"]
+          else "not recorded: the decision log is off (decision_log.enabled) or there is no .sdlc here")
+    return 0
+
+
 def _goal_documents(sdlc_dir, goal, stage):
     dossier = _load("reuse").dossier_text(sdlc_dir, goal)
     plan = _load("review_context")._phase_doc(sdlc_dir, goal, "plans")
@@ -882,6 +916,8 @@ def main(argv):
     if any(arg in ("-h", "--help") for arg in argv[1:]):
         print(USAGE)
         return 0
+    if argv[1:2] == ["record"]:
+        return _record_verb(argv[2:])
     parsed = _parse_args(argv[1:])
     if parsed is None:
         print(USAGE, file=sys.stderr)

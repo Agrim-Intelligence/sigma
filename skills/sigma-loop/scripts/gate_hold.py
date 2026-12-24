@@ -15,6 +15,7 @@ This module is the one home of three things the writers, `/sigma-promote` and `/
 """
 import importlib.util
 import pathlib
+import sys
 
 _HERE = pathlib.Path(__file__).resolve().parent
 
@@ -74,10 +75,22 @@ def park_for_gate(source, goal, kind, detail):
         raise ValueError("not a gate-hold kind: %r" % (kind,))
     text = "%s\n%s" % (" ".join(str(detail or "").split()), from_.render_line(kind))
     try:
-        source.park(str(goal), text)
+        landed = source.park(str(goal), text)
     except Exception:                                   # noqa: BLE001 - the refusal stands
         return False
+    if landed not in (False, "diverted"):               # #2484
+        _log_park(source, goal, detail, kind)
     return True
+
+
+def _log_park(source, goal, detail, kind):
+    """#2484: a park made straight through the source bypasses `loop._record`, so it is logged here. A
+    source that was built without its sdlc dir says so instead of losing the record silently."""
+    sdlc_dir = getattr(source, "record_dir", None) or getattr(source, "sdlc_dir", None)
+    if not sdlc_dir:
+        print("decision not logged: the park of %s came from a source with no sdlc dir" % goal, file=sys.stderr)
+        return
+    _load("decision_record").log(sdlc_dir, "park", goal, "park", detail, kind=kind)
 
 
 def declared_gate_kind(comments):
