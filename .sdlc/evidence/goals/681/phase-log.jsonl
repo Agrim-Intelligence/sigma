@@ -49,3 +49,13 @@
 {"actor": "loop", "agent_id": "aa3127383f6bbead2", "goal": "681", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T09:00:53.524Z", "verdict": "approve", "verified": "transcript"}
 {"actor": "loop", "agent_id": "aa3127383f6bbead2", "cost": "unavailable", "goal": "681", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T09:00:53.816Z", "verified": "transcript"}
 {"actor": "agent", "goal": "681", "kind": "agent_done", "phase": "review", "result": "approve", "role": "phase", "thread": "main", "ts": "2026-12-24T09:00:54.200Z"}
+{"actor": "loop", "gate": "risk_security", "goal": "681", "kind": "gate", "thread": "main", "ts": "2026-12-24T09:00:56.283Z", "verdict": "absent", "why": "risk-detect trigger fired (sensitive); no risk-skill verdict recorded"}
+{"actor": "loop", "goal": "681", "kind": "phase", "phase": "retro", "state": "start", "thread": "main", "ts": "2026-12-24T09:01:14.930Z"}
+{"actor": "agent", "goal": "681", "kind": "agent_dispatch", "model": "off", "phase": "retro", "role": "phase", "thread": "main", "ts": "2026-12-24T09:01:15.247Z"}
+{"actor": "loop", "agent_id": "ae2d45dc0925ac5d3", "cost": "unavailable", "goal": "681", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-24T09:01:47.938Z", "verified": "transcript"}
+{"actor": "agent", "goal": "681", "kind": "agent_done", "phase": "retro", "result": "partial", "role": "phase", "thread": "main", "ts": "2026-12-24T09:01:48.327Z"}
+{"actor": "loop", "exit": "0", "goal": "681", "kind": "verify_run", "ms": "5904639", "ok": "True", "thread": "main", "ts": "2026-12-24T10:40:46.923Z"}
+{"actor": "loop", "goal": "681", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-24T10:43:21.972Z"}
+{"actor": "agent", "goal": "681", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T10:43:22.206Z"}
+{"actor": "loop", "agent_id": "ad38955ff62bd83b1", "cost": "unavailable", "goal": "681", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T10:54:24.737Z", "verified": "transcript"}
+{"actor": "agent", "goal": "681", "kind": "agent_done", "phase": "implement", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-24T10:54:24.999Z"}

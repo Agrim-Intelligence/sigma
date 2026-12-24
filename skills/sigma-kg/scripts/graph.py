@@ -152,14 +152,10 @@ class Checkout:
                 paths.setdefault(raw, (mode, oid))
         return paths
 
-    def untracked(self):
-        """The raw paths git neither tracks nor ignores."""
+    def untracked_count(self):
         out = _git_out(self.view, ["ls-files", "-o", "--exclude-standard", "-z"], self.runner,
                        "git ls-files failed")
-        return [raw for raw in out.split(b"\0") if raw]
-
-    def untracked_count(self):
-        return len(self.untracked())
+        return out.count(b"\0")
 
 
 # ------------------------------------------------------------------------------------------------ tree
@@ -463,7 +459,6 @@ class Graph:
         self.nodes, self.edges, self.unresolved = {}, {}, {}
         self.records = {}               # goal id -> the plan and research files that name it
         self.external, self.unnamed_docs, self.long_qualnames, self.steps = 0, 0, 0, 0
-        self.long_names = []            # the definitions counted in `long_qualnames`
 
     def _tick(self):
         self.steps += 1
@@ -527,7 +522,6 @@ class Graph:
                 node_id += "@%d" % d["line"]
             if len(node_id) - len("Function:") > MAX_ID_REST or node_id in self.nodes:
                 self.long_qualnames += 1
-                self.long_names.append(d["name"])
                 continue
             node = {"id": node_id, "type": "Function", "name": d["name"]}
             if d["kind"] == "class":

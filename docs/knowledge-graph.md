@@ -136,7 +136,7 @@ Every question builds the graph of the checkout first (so it costs what `build` 
 cache), then answers a bounded part of it. Nothing runs these for you.
 
 - `query` prints one JSON document, one node or edge per line: `as_of` (HEAD's commit time), `seeds`,
-  `unmatched_seeds`, `nodes`, `edges`, `cut`, `not_indexed`, `gap`, `check`, `check_cut`, and `gap_list`
+  `unmatched_seeds`, `nodes`, `edges`, `cut`, `not_indexed`, `unread_note`, `gap`, `check`, `check_cut`, and `gap_list`
   when a gap was due.
 - `find` prints the same as text. `who` prints one line per file or goal record that imports, plans or reuses
   the file (or one of its functions): its first evidence line, then `+N more`. Files that import come first.
@@ -176,23 +176,14 @@ it searches for, or uses `*` in a path.
 | 4 | a knowledge gap was due and not recorded; the answer is still printed, with `not recorded: <reason>` |
 | 5 | `why` and `history` |
 
-**Gaps.** When no term of a `query`, `find` or `who` matches, one line is added to the main checkout's
-`.sdlc/knowledge/gaps.md` (`kg.py gap log`), and the answer prints the `kg.py gap list` command that shows it.
-Terms are stripped of terminal sequences and control characters, redacted and cut to 200 characters first. It is written only when git
-ignores that file (`sigma-init` sets that up), it is not a symlink and it stays inside the main checkout. No
-gap is logged when a term that matched nothing could be in something the graph left out; the answer then says
-`not logged: <why>` and exits 0. Left-out places, and how each is checked, in one pass for all terms:
-
-- a file that does not parse: its words. A file that cannot be read withholds every gap.
-- a tracked file that is not on disk (removed, sparse): its path, and the index's copy of its words.
-- a tracked symlink: nothing when it leads to a file the graph holds, else its own name. It is never read through.
-- a skipped path (not UTF-8, too long, `::`) or definition with an over-long name: the name.
-- an untracked source file that git does not ignore: its name and words.
-- a submodule or nested repository that is checked out: its file names and the words of its source files. One
-  that is not checked out: only its path, so a term that exists only there is logged as a gap.
-
-`not_indexed.skipped` counts what was left out. With `knowledge_graph.enabled`,
-open gaps are what `/sigma-loop`'s gap closing works from.
+**Gaps.** When no term of a `query`, `find` or `who` matches, each term adds one line to the main checkout's
+`.sdlc/knowledge/gaps.md` (`kg.py gap log`; when any term matches, nothing is logged), and the answer prints the
+`kg.py gap list` command that shows it. A term the graph never read is still unknown to it, so it is logged too;
+when anything was left out, the answer says so beside it (`unread_note`, `note:`), counting the files not parsed
+or not read, the paths skipped, the untracked files and the languages without a parser. Terms are stripped of
+terminal sequences and control characters, redacted and cut to 200 characters first. The line is written only
+when git ignores that file (`sigma-init` sets that up), it is not a symlink and it stays inside the main
+checkout. With `knowledge_graph.enabled`, open gaps are what `/sigma-loop`'s gap closing works from.
 
 **Limits.** Absence in an answer is not proof: run the printed check. Calls are not recorded, so `who` on a
 function says so and lists the importers of its file, which do not necessarily call it. At most 8 evidence

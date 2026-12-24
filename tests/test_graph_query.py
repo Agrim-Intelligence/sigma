@@ -202,8 +202,13 @@ def test_seed_match_tiers(tmp_path):
     assert sorted(ids(query(root, "add.py", "Box.open", flags=("--depth", "0")))) == \
         ["proj/add.py", "proj/pkg/Thing.py::Box.open"]
     before = gaps(root)                                  # "hin" matched nothing and was logged
-    mixed = query(root, "add.py", "nothing_here", flags=("--depth", "0"))
-    assert mixed["unmatched_seeds"] == ["nothing_here"] and mixed["gap"] is None and gaps(root) == before
+    assert query(root, "add.py", flags=("--depth", "0"))["gap"] is None and gaps(root) == before
+    mixed = query(root, "add.py", "nothing_here", flags=("--depth", "0"))      # one match: no gap at all
+    assert mixed["unmatched_seeds"] == ["nothing_here"] and mixed["gap"] is None and mixed["nodes"]
+    assert "gap_list" not in mixed and gaps(root) == before
+    both = query(root, "nothing_here", "nor_here")                             # none: one line per term
+    assert both["gap"] == "recorded"
+    assert gaps(root) == before + ["graph query found no node for: " + seed for seed in ("nor_here", "nothing_here")]
     # a match found only by ignoring case needs -i on the printed check
     assert " -i " in query(root, "THING")["check"][0] and " -i " not in query(root, "thing")["check"][0]
 
@@ -232,16 +237,13 @@ def test_no_match_logs_one_gap_and_returns_empty(tmp_path):
 
 
 @posix_only
-def test_an_unread_file_reads_unread_and_logs_no_gap(tmp_path, capsys, monkeypatch):
+def test_an_unread_file_reads_unread_and_its_miss_is_logged(tmp_path, capsys, monkeypatch):
     """The read itself is made to fail, so this holds for a user who can read every file."""
     root = repo(tmp_path, {"a.py": "x = 1\n", "locked.py": "def hidden():\n    pass\n"}, ignore=IGNORE)
     real = G._read
 
-    failed = []
-
-    def refuse(top, path, size):                    # the build's read fails; a later read would succeed
-        if path == "locked.py" and len(failed) < 1:
-            failed.append(path)
+    def refuse(top, path, size):
+        if path == "locked.py":
             raise OSError("no")
         return real(top, path, size)
 
@@ -253,9 +255,10 @@ def test_an_unread_file_reads_unread_and_logs_no_gap(tmp_path, capsys, monkeypat
         return json.loads(capsys.readouterr().out)
 
     answer = ask("hidden")
-    assert answer["nodes"] == [] and answer["gap"].startswith("not logged: ") and gaps(root) == []
+    assert answer["nodes"] == [] and answer["gap"] == "recorded"
+    assert gaps(root) == ["graph query found no node for: hidden"]
+    assert "files not read 1" in answer["unread_note"]
     assert answer["not_indexed"]["files_not_read"] == {"count": 1, "first": ["locked.py"]}
-    failed.clear()
     assert ask("locked.py")["nodes"][0]["staleness"] == "unread"
 
 
@@ -291,7 +294,7 @@ def test_gap_text_is_scrubbed_capped_and_open(tmp_path):
     long = "q" * 500
     answer = query(root, "[x] a", long, "new\nline")
     assert answer["unmatched_seeds"] == ["[x] a", "q" * 200, "newline"]
-    assert gaps(root) == ["graph query found no node for: [x] a, newline, " + "q" * 200]
+    assert gaps(root) == ["graph query found no node for: " + seed for seed in ("[x] a", "newline", "q" * 200)]
     listed = run(KG, root, "gap", "list", str(root / ".sdlc"))
     assert "[x] a" in listed.stdout                       # the prefix keeps it open, not read as resolved
 
@@ -414,7 +417,7 @@ def test_who_lists_the_nine_loaders_of_decision_store_on_a_fresh_copy(tmp_path):
     def listed(*paths):
         out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", *paths], check=True,
                              capture_output=True).stdout
-        return [p.decode() for p in out.split(b"\0") if p]
+        return [p.decode() for p in out.split(b"\0") if p and (ROOT / p.decode()).is_file()]   # as on disk
 
     files = listed("skills/**/*.py", "tests/**/*.py", "tests/*.py")
     files += [p for p in listed(".sdlc/plans", ".sdlc/research")
@@ -595,7 +598,7 @@ def test_text_verbs_cite_count_cuts_and_print_a_runnable_check(tmp_path):
         assert "Fix add order for #681" in checked(out), (seed, out)
     assert "-- pkg/lib.py" in verb(root, "history", "lib.py", code=5)          # the file the name matched
     assert "-- pkg/lib.py" in verb(root, "history", "pkg/lib.py", code=5)
-    assert "-F '--grep=#681'" in verb(root, "history", "681", code=5)
+    assert "-E '--grep=#681([^0-9]|$)'" in verb(root, "history", "681", code=5)
     assert " -S add" in verb(root, "history", "add", code=5)
 
 
@@ -612,7 +615,7 @@ def test_check_terms_keep_file_names_and_strip_what_a_search_cannot_match():
         assert q.node_term({"type": "File", "name": path}) == want, path
     log = lambda term: shlex.split(q.history_command("/r", term, G.LANGUAGES))[5:]
     assert log("run.sh") == ["--", ":(glob)**/run.sh"] and log("Box.open") == ["-S", "open"]
-    assert log("pkg/lib.py::Box.open@4") == ["-S", "open"] and log("681") == ["-F", "--grep=#681"]
+    assert log("pkg/lib.py::Box.open@4") == ["-S", "open"] and log("681") == ["-E", "--grep=#681([^0-9]|$)"]
     assert log(".gone") == ["--", ":(glob)**/.gone"] and log("x::") == ["-S", "x"] and log("x.") == ["-S", "x"]
 
 
@@ -642,153 +645,80 @@ def test_who_on_a_function_says_calls_are_not_recorded(tmp_path):
 
 # ---------------------------------------------------------------- review fixes: absence, feedback, checks
 
+def _plan_not_committed(root):
+    write(root, {".sdlc/plans/99.md": "## Files\n\n- `payments.py`\n\npayments\n"})
+    return "untracked files 1"
+
+
 def _syntax_error(root):
-    write(root, {"broken.py": "def hidden_one():\n    pass\n\n\ndef (:\n"})
+    write(root, {"broken.py": "def payments():\n    pass\n\n\ndef (:\n"})
     commit(root)
+    return "files not parsed 1"
 
 
 def _removed(root):
-    git(root, "update-index", "--skip-worktree", "gone.py")
+    write(root, {"gone.py": "def payments():\n    pass\n"})
+    commit(root)
     (root / "gone.py").unlink()
+    return "paths skipped (missing=1)"
 
 
-def _untracked(root):
-    write(root, {"new.py": "def hidden_one():\n    pass\n"})
-
-
-@posix_only
-@pytest.mark.parametrize("hide,why", [(_syntax_error, "parse"), (_removed, "skipped"), (_untracked, "untracked")])
-def test_partial_data_means_no_gap(tmp_path, hide, why):
-    root = repo(tmp_path, {"a.py": "x = 1\n", "gone.py": "def hidden_one():\n    pass\n"} if hide is _removed
-                else {"a.py": "x = 1\n"}, ignore=IGNORE)
-    hide(root)
-    for seed in ("hidden_one", "HIDDEN_ONE"):
-        answer = query(root, seed)
-        assert answer["nodes"] == [] and answer["gap"].startswith("not logged: ") and why in answer["gap"], answer
-        assert "gap_list" not in answer
-    out = verb(root, "find", "hidden_one")
-    assert "gap not logged: " in out and gaps(root) == []
-    if hide is _removed:
-        assert answer["not_indexed"]["skipped"] == {"missing": 1}
-
-
-@posix_only
-def test_an_untracked_file_without_the_term_still_logs_the_gap(tmp_path):
-    root = repo(tmp_path, {"a.py": "x = 1\n"}, ignore=IGNORE)
-    write(root, {"new.py": "def hidden_one():\n    pass\n", "scratch.bin": "nowhere_else\n"})
-    assert query(root, "nowhere_else")["gap"] == "recorded"            # not a source file
-    assert query(root, "hidden")["gap"] == "recorded"                  # a whole word, not a substring
-    assert query(root, "one")["gap"] == "recorded"
-    assert query(root, "new.py")["gap"].startswith("not logged: ")     # named, though its text never says so
-
-
-def _link_to_indexed(root, outside):
-    write(root, {"AGENTS.md": "rules\n"})
-    (root / "CLAUDE.md").symlink_to("AGENTS.md")
+def _linked(root):
+    (root / "link.py").symlink_to("a.py")
     commit(root)
+    return "paths skipped (symlink=1)"
 
 
-def _broken_fixture(root, outside):
-    write(root, {"tests/fixtures/broken.py": "def (:\n"})
+def _shell(root):
+    write(root, {"run.sh": "payments\n", "b.sh": "x\n", "c.ts": "x\n"})
     commit(root)
-
-
-def _rm_uncommitted(root, outside):
-    write(root, {"old.py": "def gone_def():\n    pass\n"})
-    commit(root)
-    (root / "old.py").unlink()
+    return "languages without a parser (sh=2 ts=1)"
 
 
 @posix_only
-@pytest.mark.parametrize("state", [_link_to_indexed, _broken_fixture, _rm_uncommitted])
-def test_something_left_out_does_not_silence_other_terms(tmp_path, state):
+@pytest.mark.parametrize("state", [_plan_not_committed, _syntax_error, _removed, _linked, _shell])
+def test_a_miss_is_logged_and_the_answer_says_what_was_not_read(tmp_path, state):
     root = repo(tmp_path, {"a.py": "x = 1\n"}, ignore=IGNORE)
-    state(root, tmp_path)
-    assert query(root, NONSENSE)["gap"] == "recorded"
+    named = state(root)
+    answer = query(root, "payments")
+    assert answer["nodes"] == [] and answer["gap"] == "recorded", answer
+    assert gaps(root) == ["graph query found no node for: payments"]
+    assert answer["unread_note"] == "an unmatched term may be in content the graph did not read: " + named
+    for name in ("find", "who"):
+        assert "note: " + answer["unread_note"] in verb(root, name, "payments").splitlines()
 
 
 @posix_only
-def test_left_out_content_withholds_the_gap_for_its_own_terms(tmp_path):
-    outside = tmp_path / "outside.py"
-    outside.write_text("def far_away():\n    pass\n")
-    root = repo(tmp_path, {"a.py": "x = 1\n", "broken.py": "def inside_broken():\n    pass\n\n\ndef (:\n",
-                           "old.py": "def gone_def():\n    pass\n", "AGENTS.md": "linked_word\n"}, ignore=IGNORE)
-    (root / "old.py").unlink()
-    (root / "CLAUDE.md").symlink_to("AGENTS.md")
-    (root / "away.py").symlink_to(outside)
-    (root / "dangling_name.py").symlink_to("nowhere")
-    git(root, "add", "CLAUDE.md", "away.py", "dangling_name.py")
-    git(root, "commit", "-qm", "links")
-    (root / "untracked_link.py").symlink_to(outside)
-    for seed, withheld in (("inside_broken", True), ("INSIDE_BROKEN", True), ("gone_def", True), ("old.py", True),
-                           ("away", True), ("away.py", True), ("dangling_name", True), ("untracked_link", True),
-                           ("far_away", False), ("CLAUDE.md", False), ("inside_brok", False), ("gone", False)):
-        answer = query(root, seed)
-        assert answer["nodes"] == [] and answer["gap"].startswith("not logged: ") == withheld, (seed, answer["gap"])
-    # one unmatched term in what was left out is enough
-    assert query(root, NONSENSE, "gone_def")["gap"].startswith("not logged: ")
-
-
-def _make_repo(path, files):
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
-    write(path, files)
-    commit(path)
-
-
-@posix_only
-def test_submodules_and_nested_repositories_are_searched(tmp_path):
-    other = tmp_path / "other"
-    _make_repo(other, {"lib/in_sub.py": "def only_in_submodule():\n    pass\n", "lib/table.csv": "a\n"})
+def test_each_unmatched_term_is_logged_on_its_own_line(tmp_path):
     root = repo(tmp_path, {"a.py": "x = 1\n"}, ignore=IGNORE)
-    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other), "vendor/sub")
-    git(root, "commit", "-qm", "sub")
-    _make_repo(root / "nested", {"n.py": "def only_in_nested():\n    pass\n"})
-    write(root / "nested", {"untracked_inside.py": "def only_untracked_in_nested():\n    pass\n"})
-    for seed in ("only_in_submodule", "in_sub.py", "table.csv", "only_in_nested", "only_untracked_in_nested"):
-        gap = query(root, seed)["gap"]
-        assert gap.startswith("not logged: ") and "repository" in gap, (seed, gap)
-    assert query(root, NONSENSE)["gap"] == "recorded"
-    git(root, "submodule", "deinit", "-q", "-f", "vendor/sub")
-    assert query(root, "sub")["gap"].startswith("not logged: ")           # not checked out: its name only
-    assert query(root, "only_in_submodule")["gap"] == "recorded"
+    _plan_not_committed(root)
+    answer = query(root, "zzznonsense", "payments")
+    assert answer["gap"] == "recorded" and answer["unmatched_seeds"] == ["zzznonsense", "payments"]
+    assert gaps(root) == ["graph query found no node for: " + seed for seed in ("payments", "zzznonsense")]
 
 
 @posix_only
-def test_skipped_names_are_compared_with_the_term(tmp_path):
-    long_name = "very_long_" + "n" * 600
-    root = repo(tmp_path, {"a.py": "def %s():\n    pass\n" % long_name, "odd::name.txt": "t\n"}, ignore=IGNORE)
-    assert query(root, long_name)["gap"].startswith("not logged: ")
-    assert query(root, "odd")["gap"].startswith("not logged: ")
-    assert query(root, NONSENSE)["gap"] == "recorded"
+def test_the_note_counts_everything_left_out_and_only_on_a_miss(tmp_path):
+    root = repo(tmp_path, {"a.py": "x = 1\n"}, ignore=IGNORE)
+    assert query(root, "nothing")["unread_note"] is None                   # nothing was left out
+    assert not [ln for ln in verb(root, "find", "nothing").splitlines() if ln.startswith("note: ")]
+    for state in (_syntax_error, _linked, _shell, _removed, _plan_not_committed):
+        state(root)
+    note = "an unmatched term may be in content the graph did not read: files not parsed 1, paths skipped " \
+           "(missing=1 symlink=1), untracked files 1, languages without a parser (sh=2 ts=1)"
+    outs = {run(SYSGRAPH, root, "query", "--seeds", "nothing", env={"PYTHONHASHSEED": n}).stdout for n in "123"}
+    assert len(outs) == 1 and json.loads(outs.pop())["unread_note"] == note
+    assert query(root, "a.py")["unread_note"] is None                      # everything matched
+    assert query(root, "a.py", "nothing")["unread_note"] == note
 
 
-def test_an_unreadable_file_always_withholds_and_untracked_files_are_read_once(tmp_path, capsys, monkeypatch):
-    if importlib.util.find_spec("fcntl") is None:
-        return
-    root = repo(tmp_path, {"a.py": "x = 1\n", "locked.py": "y = 2\n"}, ignore=IGNORE)
-    write(root, {"u1.py": "one\n", "u2.py": "two\n"})
-    real_read, real_list, reads, lists = G._read, G.Checkout.untracked, [], []
-
-    def read(top, path, size):
-        reads.append(path)
-        if path == "locked.py" and refuse:
-            raise OSError("no")
-        return real_read(top, path, size)
-
-    def listed(self):
-        lists.append(1)
-        return real_list(self)
-
-    monkeypatch.setattr(G, "_read", read)
-    monkeypatch.setattr(G.Checkout, "untracked", listed)
-    for refuse, want in ((False, "recorded"), (True, "not logged: ")):
-        del reads[:], lists[:]
-        capsys.readouterr()
-        assert Q().main("query", ["--seeds", NONSENSE, "also_no", "third_no", "--dir", str(root)], G) == 0
-        answer = json.loads(capsys.readouterr().out)
-        assert answer["gap"].startswith(want), answer["gap"]
-        assert reads.count("u1.py") <= 1 and reads.count("u2.py") <= 1 and len(lists) == 1, (reads, lists)
-    assert answer["not_indexed"]["untracked_files"] == 2
+@posix_only
+def test_a_goal_number_history_check_matches_that_number_only(tmp_path):
+    root = repo(tmp_path, {"a.py": "x = 1\n"}, ignore=IGNORE)
+    for subject in ("closes #681", "about #6810", "(#681) done", "see #681: more", "nine #1681"):
+        git(root, "commit", "-q", "--allow-empty", "-m", subject)
+    out = run_checks(verb(root, "history", "#681", code=5), root)
+    assert [ln.split(" ", 1)[1] for ln in out.splitlines()] == ["see #681: more", "(#681) done", "closes #681"]
 
 
 @posix_only

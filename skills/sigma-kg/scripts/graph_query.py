@@ -20,7 +20,6 @@ import pathlib
 import posixpath
 import re
 import shlex
-import stat
 import sys
 import unicodedata
 
@@ -386,7 +385,7 @@ def history_command(view, term, languages):
         name = term.partition("::")[2].split("@")[0].rsplit(".", 1)[-1]
         return _git_command(view, "log", "--oneline", "-S", name or term)
     if number:
-        return _git_command(view, "log", "--oneline", "-F", "--grep=#" + number.group(1))
+        return _git_command(view, "log", "--oneline", "-E", "--grep=#%s([^0-9]|$)" % number.group(1))
     if "/" in term:
         return log_paths(view, [term])
     if term.startswith(".") or posixpath.splitext(term)[1] and _is_file_name(term, languages):
@@ -394,149 +393,8 @@ def history_command(view, term, languages):
     return _git_command(view, "log", "--oneline", "-S", term.rsplit(".", 1)[-1] or term)
 
 
-def _names(path):
-    """What a path can be asked for by: itself, its file name and its stem."""
-    base = posixpath.basename(path.rstrip("/"))
-    return {path.rstrip("/").lower(), base.lower(), posixpath.splitext(base)[0].lower()}
-
-
-class _LeftOut:
-    """Whether what the graph does not hold could hold one of the terms. One pass over each left-out place for
-    all terms together; nothing outside the checkout is read, and no symlink is followed to read."""
-
-    def __init__(self, G, made, terms):
-        self.G, self.made = G, made
-        self.terms = sorted(terms)
-        self.wanted = {term.lower() for term in self.terms}
-        either = b"|".join(re.escape(term.encode("utf-8", "surrogateescape")) for term in self.terms)
-        self.word = re.compile(rb"(?<![A-Za-z0-9_])(?:" + either + rb")(?![A-Za-z0-9_])", re.I)
-        self.view = os.path.realpath(made.checkout.view)
-        self.limit = (made.budget - G._peak_bytes()) // 4
-        self.indexed = {f["path"] for f in made.files} - set(made.counts["not_read"])
-
-    def named(self, path):
-        return bool(self.wanted & _names(path))
-
-    def source(self, path):
-        return bool(self.G._doc_kind(path)) or posixpath.splitext(path)[1].lower() in self.G.LANGUAGES
-
-    def holds(self, root, path):
-        """Whether the file has a term as a word. One that cannot be read counts: it shows nothing."""
-        try:
-            info = os.lstat(os.path.join(root, path))
-            if info.st_size >= self.limit:
-                return True
-            return bool(self.word.search(self.G._read(root, path, info.st_size)))
-        except OSError:
-            return True
-
-    def blobs_hold(self, root, paths):
-        """The same for the index's copy of tracked files that are not on disk as they were."""
-        patterns = [part for term in self.terms for part in ("-e", term)]
-        for at in range(0, len(paths), 500):
-            proc = self.G._git(root, ["grep", "--cached", "-q", "-w", "-F", "-i", *patterns, "--",
-                                      *(":(literal)" + p for p in paths[at:at + 500])], self.made.checkout.runner)
-            if proc.returncode != 1:            # 0 found; anything else showed nothing
-                return True
-        return False
-
-    def link_leads_in(self, path):
-        """Whether a symlink only renames a file the graph already holds."""
-        real = os.path.realpath(os.path.join(self.view, path))
-        return real.startswith(self.view + os.sep) and real[len(self.view) + 1:] in self.indexed
-
-    def tracked(self):
-        repo, missing, nested = self.made.checkout.repo, [], []
-        unparsed = set(self.made.counts["does_not_parse"])
-        unread = set(self.made.counts["not_read"])
-        for raw, (mode, _oid) in sorted(self.made.checkout.tracked().items()):
-            path = self.G.bad_path(raw, repo)
-            if path is None:
-                if self.word.search(raw):
-                    return "a term names a skipped path"
-            elif mode == b"160000":
-                nested.append(path)
-            elif mode == b"120000":
-                if not self.link_leads_in(path) and self.named(path):
-                    return "a term names a skipped symlink"
-            elif path in unread:
-                if self.holds(self.view, path):             # true of a file that cannot be read
-                    return "a term is in, or could be in, a file that was not read"
-                missing.append(path)                        # it changed: the index has the earlier words
-            elif path not in self.indexed:
-                missing.append(path)
-            elif path in unparsed and self.holds(self.view, path):
-                return "a term is in a file that does not parse"
-        if any(self.named(p) for p in missing) or missing and self.blobs_hold(self.view, missing):
-            return "a term is in a skipped tracked file"
-        if any(self.word.search(name.encode("utf-8", "surrogateescape")) for name in self.made.graph.long_names):
-            return "a term names a skipped definition"
-        if any(self.repository(path) for path in nested):
-            return "a term is in a submodule or nested repository"
-        return None
-
-    def untracked(self, listed):
-        for raw in listed:
-            path = raw.decode("utf-8", "surrogateescape")
-            if path.endswith("/"):              # a repository of its own
-                if self.repository(path.rstrip("/")):
-                    return "a term is in a submodule or nested repository"
-            elif self.file(self.view, path, path):
-                return "a term is in an untracked file"
-        return None
-
-    def file(self, root, path, shown):
-        """Whether an unindexed file in a working tree could hold a term. A symlink is judged by its name."""
-        try:
-            link = stat.S_ISLNK(os.lstat(os.path.join(root, path)).st_mode)
-        except OSError:
-            return True
-        if link:
-            return self.source(path) and not self.link_leads_in(shown) and self.named(shown)
-        return self.source(path) and (self.named(shown) or self.holds(root, path))
-
-    def repository(self, rel):
-        """A submodule or nested repository: searched when it is checked out here, else matched by name."""
-        if self.named(rel):
-            return True
-        full = os.path.join(self.view, rel)
-        if not os.path.realpath(full).startswith(self.view + os.sep) or not os.path.exists(
-                os.path.join(full, ".git")):
-            return False
-        runner = self.made.checkout.runner
-        staged = self.G._git(full, ["ls-files", "-s", "-z"], runner)
-        other = self.G._git(full, ["ls-files", "-o", "--exclude-standard", "-z"], runner)
-        if staged.returncode != 0 or other.returncode != 0:
-            return True
-        entries = [record.partition(b"\t") for record in staged.stdout.split(b"\0") if record]
-        entries = [(meta.split(b" ")[0], raw) for meta, _tab, raw in entries]
-        entries += [(b"", raw) for raw in other.stdout.split(b"\0") if raw]
-        missing = []
-        for mode, raw in entries:
-            path = raw.decode("utf-8", "surrogateescape")
-            inner = rel + "/" + path.rstrip("/")
-            if mode == b"160000" or path.endswith("/"):
-                if self.repository(inner):
-                    return True
-            elif self.named(path):
-                return True
-            elif mode != b"120000":
-                if not os.path.lexists(os.path.join(full, path)):
-                    missing.append(path)
-                elif self.file(full, path, inner):
-                    return True
-        return bool(missing) and self.blobs_hold(full, missing)
-
-
-def unproven(G, made, terms, untracked):
-    """Why an empty answer does not show that the graph lacks these terms, or None: one of them could be in
-    something the graph left out."""
-    left = _LeftOut(G, made, terms)
-    return left.tracked() or left.untracked(untracked)
-
-
 def record_gap(checkout, seeds):
-    """(the `gap` text, whether it was recorded). The write is refused unless the file is one git ignores
+    """(the `gap` text, whether it was recorded): one line per unmatched term. The write is refused unless the file is one git ignores
     in the main checkout: anything else could stop `git pull` there."""
     main = checkout.main
     path = main / GAPS_REL
@@ -549,7 +407,8 @@ def record_gap(checkout, seeds):
         why = "%s is not ignored by git" % GAPS_REL
     else:
         try:
-            _load("kg").gap_log(main / ".sdlc", GAP_PREFIX + ", ".join(sorted(set(seeds))))
+            for seed in sorted(set(seeds)):
+                _load("kg").gap_log(main / ".sdlc", GAP_PREFIX + seed)
             return "recorded", True
         except (OSError, UnicodeError) as exc:
             why = "%s could not be written (%s)" % (GAPS_REL, type(exc).__name__)
@@ -573,12 +432,26 @@ def _skipped(made):
     return dict(sorted(skipped.items()))
 
 
-def _not_indexed(made, untracked):
+def _not_indexed(made):
     return {"languages": dict(sorted(made.languages.items())),
             "files_not_parsed": _listed(made.counts["does_not_parse"]),
             "files_not_read": _listed(made.counts["not_read"]),
             "skipped": _skipped(made),
-            "untracked_files": len(untracked)}
+            "untracked_files": made.checkout.untracked_count()}
+
+
+def _unread_note(not_indexed, counted):
+    """What a term that matched nothing may still be in, or None when nothing was left out."""
+    parts = ["%s %d" % (label, not_indexed[key]["count"]) for label, key in
+             (("files not parsed", "files_not_parsed"), ("files not read", "files_not_read"))
+             if not_indexed[key]["count"]]
+    if not_indexed["skipped"]:
+        parts.append("paths skipped (%s)" % counted(not_indexed["skipped"]))
+    if not_indexed["untracked_files"]:
+        parts.append("untracked files %d" % not_indexed["untracked_files"])
+    if not_indexed["languages"]:
+        parts.append("languages without a parser (%s)" % counted(not_indexed["languages"]))
+    return "an unmatched term may be in content the graph did not read: " + ", ".join(parts) if parts else None
 
 
 def _say(text):
@@ -721,11 +594,10 @@ def answer(verb, seeds, depth, budget, directory, G):
         return 1
     checkout, graph = made.checkout, made.graph
     cited = Cited(G, made)
-    matched, unmatched, checks, functions, terms = [], [], [], [], set()
+    matched, unmatched, checks, functions = [], [], [], []
     used = {key[2] for key in graph.edges if key[0] != "contains"}         # what something imports or names
     for raw, seed in zip(seeds, cleaned):
-        written = spelled(raw, checkout.view)
-        found, folded = match(graph.nodes, written)
+        found, folded = match(graph.nodes, spelled(raw, checkout.view))
         if any(graph.nodes[n]["type"] == "Function" for n in found):
             functions.append(term_of(seed, checkout.repo))
         if found:
@@ -742,24 +614,15 @@ def answer(verb, seeds, depth, budget, directory, G):
                     checks.append(records_command(checkout.view, [node["name"]]))
         else:
             unmatched.append(seed)
-            term = search_term(term_of(seed, checkout.repo), G.LANGUAGES)
-            checks.append(grep(checkout.view, term))
-            # looked for in what was left out, never printed, so the seed as typed counts too
-            typed = term_of(written, checkout.repo)
-            name = typed.rstrip("/").rsplit("/", 1)[-1]             # `table.csv` is a file, not `Class.method`
-            terms.update((term, search_term(typed, G.LANGUAGES), name or typed))
+            checks.append(grep_command(checkout.view, term_of(seed, checkout.repo), G.LANGUAGES))
     checks = list(dict.fromkeys(checks))
     checks, check_cut = checks[:budget], max(0, len(checks) - budget)
-    untracked = checkout.untracked()
     gap, code = None, 0
-    if not matched:
-        why = unproven(G, made, terms, untracked)
-        if why:
-            gap = "not logged: %s, so absence is not proven" % why
-        else:
-            gap, recorded = record_gap(checkout, cleaned)
-            code = 0 if recorded else 4
-    not_indexed = _not_indexed(made, untracked)
+    if not matched:                             # a term the graph never read is still unknown to it
+        gap, recorded = record_gap(checkout, unmatched)
+        code = 0 if recorded else 4
+    not_indexed = _not_indexed(made)
+    note = _unread_note(not_indexed, G._counted) if unmatched else None
     if verb == "who":
         lines, cut = _who(cited, list(dict.fromkeys(n for found in matched for n in found)), budget)
         for name in functions:
@@ -777,9 +640,9 @@ def answer(verb, seeds, depth, budget, directory, G):
         edges = [cited.edge(e) for e in edges]
         if verb == "query":
             document = {"as_of": graph.extracted_at, "seeds": cleaned, "unmatched_seeds": unmatched,
-                        "nodes": nodes, "edges": edges, "cut": cut, "not_indexed": not_indexed, "gap": gap,
+                        "nodes": nodes, "edges": edges, "cut": cut, "not_indexed": not_indexed, "unread_note": note, "gap": gap,
                         "check": checks, "check_cut": check_cut}
-            if gap is not None and not gap.startswith("not logged"):
+            if gap is not None:
                 document["gap_list"] = gap_list_command(checkout)
             _print_json(document)
             return code
@@ -792,10 +655,11 @@ def answer(verb, seeds, depth, budget, directory, G):
     if unmatched:
         _say("unmatched terms: %s" % ", ".join(unmatched))
     print("not indexed: %s" % _compact(not_indexed))
+    if note is not None:
+        print("note: %s" % note)
     if gap is not None:
         _say("gap %s" % gap if gap.startswith("not ") else "gap: %s" % gap)
-        if not gap.startswith("not logged"):
-            _say("gap list: %s" % gap_list_command(checkout))
+        _say("gap list: %s" % gap_list_command(checkout))
     for command in checks:
         _say("check: %s" % command)
     if check_cut:
