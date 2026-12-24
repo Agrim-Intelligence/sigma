@@ -2,6 +2,7 @@
 """Validate a system graph fragment against Sigma's sysgraph vocabulary (#663).
 
 usage: sysgraph.py validate <file> [--max-bytes N]
+       sysgraph.py query --seeds TERM... [--depth N] [--budget N] [--dir DIR]
        sysgraph.py version
        sysgraph.py -h | --help
 
@@ -11,6 +12,9 @@ oversized file, or a missing schema file. It is read-only, makes no network or m
 structural: it does not check that a cited file or line exists. The vocabulary lives in
 `skills/sigma-kg/schema/sysgraph.v1.json` (Sigma's own format, not JSON Schema); this module reads
 every list from there. Stdlib only.
+
+`query` is separate (`graph_query.py`, docs/knowledge-graph.md): it builds the local graph of a checkout,
+so it may write that build's cache and a knowledge gap, and prints a bounded, cited subgraph as JSON.
 """
 import json
 import os
@@ -25,6 +29,7 @@ SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schema"
 MAX_PRINTED = 100
 
 USAGE = ("usage: sysgraph.py validate <file> [--max-bytes N]\n"
+         "       sysgraph.py query --seeds TERM... [--depth N] [--budget N] [--dir DIR]\n"
          "       sysgraph.py version\n"
          "       sysgraph.py -h | --help\n")
 
@@ -469,6 +474,15 @@ def _cmd_validate(args):
     return 1
 
 
+def _cmd_query(args):
+    import importlib.util
+    path = Path(__file__).resolve().parent / "graph_query.py"
+    spec = importlib.util.spec_from_file_location("graph_query", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main("query", args)
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if "-h" in argv or "--help" in argv:
@@ -482,6 +496,8 @@ def main(argv=None):
     if not argv:
         sys.stderr.write(USAGE)
         return 2
+    if argv[0] == "query":
+        return _cmd_query(argv[1:])
     if argv[0] == "validate":
         return _cmd_validate(argv[1:])
     if argv[0] == "version" and len(argv) == 1:

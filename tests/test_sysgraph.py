@@ -371,7 +371,8 @@ def test_imports_only_stdlib_allowlist():
             seen |= {a.name.split(".")[0] for a in n.names}
         elif isinstance(n, ast.ImportFrom):
             seen.add((n.module or "").split(".")[0])
-    assert seen <= {"json", "os", "re", "sys", "pathlib"}, seen
+    # importlib: `query` loads its sibling graph_query.py when it is asked for, never for `validate` (#681).
+    assert seen <= {"json", "os", "re", "sys", "pathlib", "importlib"}, seen
 
 
 def test_no_network_attempted(monkeypatch, capsys):
