@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """usage: graph.py build [DIR] [--out FILE]
        graph.py status [DIR]
+       graph.py check [DIR]
        graph.py -h | --help
 
-Build a local graph of one git checkout: files, Python functions, imports, declared loader names, and the
-paths each plan and research record names. No model and no network call. DIR (default `.`) is any path in
+Build a local graph of one git checkout: files, Python functions, imports, declared loader names, the
+paths each plan and research record names, and every ADR and PDR file with what it governs and
+supersedes. No model and no network call. DIR (default `.`) is any path in
 the checkout. Tracked files are read from the working tree; untracked files are counted, not read. The
 output is a sysgraph fragment (docs/system-graph.md); `--out` writes its canonical bytes.
 
 Parsed facts are cached by content hash in `<main checkout>/.sdlc/state/graph/facts.sqlite`, only when git
 ignores it; otherwise the build runs in memory and says why. `status` reads that store and writes nothing.
+`status` also lists the decision records that are unplaced. `check` judges the decision records of DIR against
+the config and feature registry of the main checkout; it needs only git (no `fcntl`, store or memory reading).
 
 Exit 0 done; 1 the produced fragment is invalid (nothing written to --out); 2 usage, or refused (not a git
 checkout, no commit, no memory reading, no `fcntl`, Python older than 3.10); 3 partial, `covered N of M`
 (over the memory budget at any stage, or a file too large for it; nothing written to --out); 4 --out could
 not be written (what was there is left as it was).
+`check` exits 0 pass, 1 faults (one line each: `clause N: <ADR|PDR> <path>: <why>`), 2 usage or cannot tell.
 
 Stdlib only. `fcntl`, `sqlite3` and sibling scripts are imported inside the commands so `--help` works
 on a host that lacks them.
@@ -332,6 +337,47 @@ def _key(blob, kind, fingerprint):
     return (blob, kind, fingerprint, "%d.%d" % sys.version_info[:2])
 
 
+# ------------------------------------------------------------------------------------------------ decisions
+
+def _decision_report(checkout):
+    """(`decisions.link_report` of the view, None), or (None, why it cannot be told). Config and the feature registry
+    come from the main checkout; records and tracked files from the view."""
+    decisions = _load("decisions")
+    try:
+        tracked = {os.fsdecode(raw): oid.decode("ascii") for raw, (_mode, oid) in checkout.tracked().items()}
+        return decisions.link_report(str(checkout.view), str(checkout.main / ".sdlc"), tracked), None
+    except (decisions.CannotTell, decisions.architecture_doc.Refusal, OSError, Refusal) as exc:
+        return None, decisions.escaped(str(exc))
+
+
+def decision_id(repo, record):
+    """`<KIND>:<repo>/<stem>`; a misnamed file is `<KIND>:<repo>/file/<file name>`, so that it never takes a record's
+    id. A name part over the limit is cut and ends in a hash of the raw file name."""
+    escaped = _load("decisions").escaped
+    rest = "%s/%s" % (escaped(repo), record["id"] or "file/" + escaped(record["name"]))
+    if len(rest) > MAX_ID_REST:
+        rest = rest[:MAX_ID_REST - 17] + "~" + hashlib.sha256(os.fsencode(record["name"])).hexdigest()[:16]
+    return "%s:%s" % (record["kind"], rest)
+
+
+def _decision_lines(repo, report, why):
+    """What `build` and `status` print: the count, then every unplaced record (never truncated)."""
+    if report is None:
+        return ["decisions: cannot tell: %s" % why]
+    escaped = _load("decisions").escaped
+    lines = ["decisions: %s" % escaped(report.note)] if report.note else []
+    lines.append("decision files: %d  nodes: %d"
+                 % (len(report.records), len({decision_id(repo, one) for one in report.records})))
+    clauses = {}
+    for fault in report.faults:
+        if fault.clause < 4:
+            clauses.setdefault(fault.paths[0], set()).add(fault.clause)
+    lines += ["unplaced: %s %s (%s)" % (one["kind"], escaped(one["path"]),
+                                        ", ".join("clause %d" % c for c in sorted(clauses[one["path"]])))
+              for one in report.records if one["unplaced"]]
+    return lines
+
+
 # ------------------------------------------------------------------------------------------------ connect
 
 class Graph:
@@ -356,8 +402,8 @@ class Graph:
         edge["evidence"].add((line, file, blob, source, confidence))
         return edge
 
-    def assemble(self, files):
-        """`files`: the parsed files as {path, kind, blob, facts}."""
+    def assemble(self, files, report=None, algorithm="sha1"):
+        """`files`: the parsed files as {path, kind, blob, facts}. `report`: the decision records, or None."""
         self.check()
         self.paths = {f["path"] for f in files}
         self.functions = {}             # path -> [(start, end, id)]
@@ -379,8 +425,68 @@ class Graph:
                 self._loader_calls(f)
             elif f["kind"] in ("plan", "research"):
                 self._document(f)
+        if report is not None:
+            self._decisions(report.records, algorithm)
         self.check()
         return self.fragment()
+
+    def _decisions(self, records, algorithm):
+        """One node per file in a record folder, its `governs` edges, and the `supersedes` edges in force."""
+        if not records:
+            return
+        decisions = _load("decisions")
+        repo = decisions.escaped(self.repo)
+        repo_id = "Repo:" + repo
+        self.nodes[repo_id] = {"id": repo_id, "type": "Repo", "name": repo}
+        blobs, replaced = {}, set()
+        for one in records:                        # no edge where no evidence `file` or anchor can name the record
+            path = one["path"]
+            if decisions.escaped(path) == path and bad_path(os.fsencode(path), self.repo) == path:
+                blobs[path] = one["index_oid"] if one["data"] is None else blob_id(one["data"], algorithm)
+        for declarer, target in decisions.supersede_links(records):
+            blob = blobs.get(declarer["path"])
+            if blob:
+                target_id = decision_id(self.repo, target)
+                self._edge("supersedes", decision_id(self.repo, declarer), target_id, "doc", declarer["path"],
+                           declarer["lines"]["supersedes"], blob)
+                replaced.add(target_id)
+        for one in records:
+            self._tick()
+            node_id = decision_id(self.repo, one)
+            node = {"id": node_id, "type": one["kind"], "name": one["id"] or decisions.escaped(one["name"])}
+            if one["status"] == "superseded" and node_id not in replaced:
+                node["no_successor"] = True        # `superseded` with no edge would make the fragment invalid
+            elif one["status"]:
+                node["status"] = one["status"]
+            for key in ("statement", "must_not", "revisit_when"):
+                if one[key]:
+                    node[key] = one[key][:MAX_TEXT]
+            if one["kind"] == "PDR" and not {"status", "statement", "must_not"} <= set(node):
+                node["incomplete"] = True
+            for key in ("unread", "unplaced"):
+                if one[key]:
+                    node[key] = True
+            self.nodes[node_id] = node
+            for kind in one["unresolved"]:
+                _count(self.unresolved, kind)
+            blob = blobs.get(one["path"])
+            if blob:
+                self._governs(node_id, repo_id, one, blob)
+
+    def _governs(self, node_id, repo_id, one, blob):
+        """Edges to what the record resolved to, among the nodes that exist; else to the repository."""
+        targets = []
+        for kind, value in one["targets"]:
+            if kind == "repo":
+                targets.append(repo_id)
+            elif kind == "feature":
+                target = "Feature:%s/%s" % (repo_id[len("Repo:"):], value)
+                self.nodes[target] = {"id": target, "type": "Feature", "name": value}
+                targets.append(target)
+            elif value in self.paths:              # a tracked symlink or submodule has no File node
+                targets.append(self._file_id(value))
+        for target in targets or [repo_id]:
+            self._edge("governs", node_id, target, "doc", one["path"], one["lines"]["applies_to"], blob)
 
     def fragment(self):
         edges = []
@@ -776,12 +882,13 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
 
     loaders, rejected = _load("kg", SCRIPTS).loader_names(checkout.main / ".sdlc")
     graph = Graph(checkout.repo, extracted_at, frozenset(loaders), check)
+    decided, why_not = _decision_report(checkout)
     parsed_all, data, findings = complete, None, []
     if complete:
         sysgraph = _load("sysgraph", SCRIPTS)
         schema = sysgraph.load_schema(1)
         try:
-            fragment = graph.assemble(files)
+            fragment = graph.assemble(files, decided, algorithm)
             if not counts["skipped"].get("too_large"):
                 findings = sysgraph.validate(fragment, schema)
                 check()
@@ -802,7 +909,7 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
     if rejected:
         extra.append("rejected loader names: %d" % rejected)
     extra += ["peak memory: %d MiB  budget: %d MiB" % (peak() >> 20, budget >> 20), store_line]
-    print("\n".join(_summary(fragment, counts, extra)))
+    print("\n".join(_summary(fragment, counts, extra) + _decision_lines(checkout.repo, decided, why_not)))
     if partial:
         if not parsed_all:
             why = " (memory budget)"
@@ -829,6 +936,7 @@ def status(start, runner=subprocess.run):
     _require_fcntl()
     import sqlite3
     checkout = Checkout(start, runner)
+    print("\n".join(_decision_lines(checkout.repo, *_decision_report(checkout))))
     stores = _store()
     store_dir = checkout.main / stores.STORE_REL
     path = store_dir / stores.STORE_FILES[0]
@@ -867,6 +975,24 @@ def status(start, runner=subprocess.run):
             os.close(lock)
 
 
+def check(start, runner=subprocess.run):
+    """The `check` command: the four clauses over the view's decision records. Needs git only."""
+    checkout = Checkout(start, runner)
+    report, why = _decision_report(checkout)
+    if report is None:
+        sys.stderr.write("graph: decisions: cannot tell: %s\n" % why)
+        return 2
+    if report.note:
+        print(_load("decisions").escaped(report.note))
+    if not report.records:
+        print("no decision records exist")
+        return 0
+    for fault in report.faults:
+        print(fault.message)
+    print("decision records: %d  faults: %d" % (len(report.records), len(report.faults)))
+    return 1 if report.faults else 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     usage = __doc__.split("\n\n")[0] + "\n"
@@ -885,12 +1011,14 @@ def main(argv=None):
         else:
             out = rest[at + 1]
             del rest[at:at + 2]
-    if command not in ("build", "status") or len(rest) > 1 or any(a.startswith("-") for a in rest):
+    if command not in ("build", "status", "check") or len(rest) > 1 or any(a.startswith("-") for a in rest):
         sys.stderr.write(usage)
         return 2
     start = rest[0] if rest else "."
     try:
-        return build(start, out) if command == "build" else status(start)
+        if command == "build":
+            return build(start, out)
+        return status(start) if command == "status" else check(start)
     except Refusal as exc:
         sys.stderr.write("graph: %s\n" % exc)
         return 2

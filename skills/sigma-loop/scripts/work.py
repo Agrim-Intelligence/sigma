@@ -162,6 +162,14 @@ ENFORCEMENT_GATES = (
      "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
                   "`system_root` is read from the local config; a repository-URL `system_root` is not checked and "
                   "says so; the default-branch copy is as fresh as the last fetch"},
+    {"control": "A branch may not break a decision record's links", "function": "_decision_link_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
+     "settings": ("architecture.system_root", "product.decisions_dir"),
+     "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) when a decision record the branch added or changed "
+                  "fails a clause of `graph.py check`, or the branch adds a supersession fault the merge base does not "
+                  "have; every other fault is a warning; cannot tell refuses a branch that touches a record folder",
+     "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
+                  "`system_root`, `decisions_dir` and the feature registry come from the owning checkout"},
     {"control": "Applicable decision records are answered before a plan passes", "function": "_decision_review_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": (),
      "settings": ("architecture.system_root", "product.decisions_dir"),
@@ -5690,6 +5698,15 @@ def _unquote_path(line):
     return line[1:-1].encode("ascii").decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
 
 
+def _branch_paths(path, remote, base, run):
+    """The paths this branch changes since the merge base, a rename counting at both. No pathspec: inherited
+    GIT_*_PATHSPECS settings can make git refuse one. C-quoted (no -z), so the output is ASCII and a file name in any
+    encoding survives `run`'s strict decode."""
+    listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
+                        f"{remote}/{base}...HEAD", "--"])
+    return [_unquote_path(line) for line in (listed or "").splitlines()]
+
+
 def _adr_record_refusal(sdlc_dir, rec, run):
     """#665: None or the refusal for a branch that accepts a decision record, or changes, supersedes, deprecates, deletes
     or renames an accepted one (`decisions.change_refusals`); proposed drafts pass. Acceptance is a person's act: that
@@ -5704,11 +5721,7 @@ def _adr_record_refusal(sdlc_dir, rec, run):
             print(f"work: decision records live at {url}: not checked", file=sys.stderr)
         else:
             folders.append(adr)
-        # No pathspec: inherited GIT_*_PATHSPECS settings can make git refuse one. Filtered here instead. C-quoted
-        # (no -z), so the output is ASCII and a file name in any encoding survives `run`'s strict decode.
-        listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
-                            f"{remote}/{base}...HEAD", "--"])
-        touched = [name for name in map(_unquote_path, (listed or "").splitlines())
+        touched = [name for name in _branch_paths(path, remote, base, run)
                    if name.startswith(tuple(f"{folder}/" for folder in folders))]
         if not touched:
             return None
@@ -5730,6 +5743,62 @@ def _adr_record_refusal(sdlc_dir, rec, run):
         return None
     return (f"REFUSED: this branch accepts or changes an accepted decision record: {'; '.join(refused)}; a person "
             f"opens that PR, not `work.py pr`{tail}")
+
+
+def _decision_link_refusal(sdlc_dir, rec, run):
+    """#2490: None or the refusal for a branch that breaks a decision link: a fault (`decisions.link_report`) naming a
+    record the branch touched, or a supersession fault (clause 4) that the merge base does not have. Every other fault
+    is a warning: a goal cannot repair an accepted record through `pr`. Cannot tell refuses a branch that touches a
+    record folder and warns otherwise. No record file, no `run` call."""
+    decisions = _load("decisions")
+    path, remote, base = rec["worktree"], rec["remote"], rec["base"]
+    tail = f" (nothing pushed). Unattended: run `git fetch {remote}`, then park the goal; do not retry."
+
+    def unknown(why):
+        return (f"REFUSED: cannot tell whether this branch breaks a decision link: "
+                f"{decisions.escaped(str(why))}{tail}")
+
+    cannot, folders = None, []
+    try:
+        folders = [folder for _, folder in decisions.record_folders(sdlc_dir, path)[0]]
+        if not any([decisions.architecture_doc.record_entries(path, os.path.join(path, f)) for f in folders]):
+            return None
+    except Exception as exc:                  # noqa: BLE001 - judged below, once the touched files are known
+        cannot = exc
+    try:
+        if not folders:                       # both folders must still be named to know what "touched" means
+            url, adr = decisions.records_folder(sdlc_dir, path)
+            folders = [decisions.pdr_folder(sdlc_dir)] + ([] if url else [adr])
+        touched = [name for name in _branch_paths(path, remote, base, run)
+                   if name.startswith(tuple(f"{folder}/" for folder in folders))]
+    except Exception as exc:                  # noqa: BLE001
+        return unknown(cannot or exc)
+    blocking, warnings = [], []
+    try:
+        if cannot:
+            raise cannot
+        if any("\ufffd" in name for name in touched):        # it cannot be matched against a record's path
+            raise decisions.CannotTell("a file name in a record folder is not UTF-8")
+        faults = decisions.link_report(path, sdlc_dir).faults
+        mine = [any(name == p or name.startswith(p + "/") for p in f.paths for name in touched) for f in faults]
+        before = set()
+        if touched and any(f.clause == 4 and not hit for f, hit in zip(faults, mine)):
+            merge_base = run(path, ["git", "merge-base", f"{remote}/{base}", "HEAD"])
+            records = decisions.records_at(path, merge_base, decisions.record_folders(sdlc_dir, path)[0])
+            before = {(f.reason, f.paths, f.item) for f in decisions.supersession_faults(records)}
+        for fault, hit in zip(faults, mine):
+            new = fault.clause == 4 and touched and (fault.reason, fault.paths, fault.item) not in before
+            (blocking if hit or new else warnings).append(fault.message)
+    except Exception as exc:                  # noqa: BLE001 - an unjudged record change is never pushed
+        if touched:
+            return unknown(exc)
+        print(f"work: pr: warning: cannot tell, so decision links were not checked: "
+              f"{decisions.escaped(str(exc))}", file=sys.stderr)
+    for line in warnings:
+        print(f"work: pr: warning, not from this branch: {line}", file=sys.stderr)
+    if not blocking:
+        return None
+    return f"REFUSED: this branch breaks a decision link: {'; '.join(blocking)}{tail}"
 
 
 def _decision_answer_refusal(sdlc_dir, config, rec, goal, run):
@@ -5899,7 +5968,8 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
         return sealed_refusal
 
     adr_refusal = (_adr_record_refusal(sdlc_dir, rec, run)     # #665: before anything leaves this machine
-                   or _decision_answer_refusal(sdlc_dir, config, rec, goal, run))    # #2482
+                   or _decision_answer_refusal(sdlc_dir, config, rec, goal, run)     # #2482
+                   or _decision_link_refusal(sdlc_dir, rec, run))                    # #2490
     if adr_refusal:
         return adr_refusal
     refusal = (_hs_push_stop(sdlc_dir, config, rec, f"git push -u {remote} {rec['branch']}")

@@ -101,13 +101,15 @@ System graph fragments (typed nodes and edges with evidence on every edge) are s
 A graph of one git checkout, built from its own files with no model and no network. It is a
 [system graph fragment](system-graph.md): files, Python functions and classes, imports, the modules your
 loader functions name, the paths each plan's `## Files` section names (`planned`) and the code each research
-record's reuse table marks `reuse` or `extend` (`reused`). Every edge cites a file, a line, that file's
+record's reuse table marks `reuse` or `extend` (`reused`), and every ADR and PDR file with what it governs and
+supersedes ([below](#decision-records-in-the-graph)). Every edge cites a file, a line, that file's
 git blob id and HEAD's commit time. Nothing runs it for you, and it does not need `knowledge_graph.enabled`.
 
 ```
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build . --out graph.json
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py status
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py check
 ```
 
 `DIR` (default `.`) is any path in the checkout. `build` prints the counts and a sha256 of the fragment;
@@ -134,6 +136,43 @@ Those four are Sigma's own. `_load("reuse")` (or `"reuse.py"`) resolves to `reus
 to the only file of that name. A call that cannot be resolved is counted, not guessed: `ambiguous_loader`,
 `missing_loader`, `non_literal_loader`, `invalid_loader` (a path in the literal).
 
+### Decision records in the graph
+
+Every non-dot file but `README.md` in the two record folders ([format](architecture-doc.md#decision-records)) is
+one `ADR` or `PDR` node, tracked or not, readable or not; `build` and `status` print `decision files: N  nodes: M`.
+Its `governs` edges come from `applies_to`: `everything`, `contract:<name>` and a bare component name go to the
+`Repo` node (the last two are counted under `unresolved`), `path:<glob>` to each matching tracked file that has a
+`File` node, `feature:<name>` to that unit in the main checkout's `.sdlc/features/` (to `Repo`, not judged, where
+that folder does not exist). A record with no other target governs `Repo`. A `supersedes` edge joins a decided
+record to a `superseded` record of the same kind. A record failing clause 1, 2 or 3 below is marked `unplaced`,
+and `status` lists every one. A file whose name needed escaping (control or undecodable bytes) has a node and no edge.
+
+`graph.py check [DIR]` judges the record files of DIR's working tree. It needs only git, not `knowledge_graph.enabled`.
+
+| Clause | Fails when |
+| --- | --- |
+| 1 | a file in a record folder is not read as a record: misnamed, not a regular file, unreadable, or over 1 MiB |
+| 2 | the record declares nothing: no `applies_to`, an empty or block-scalar one, or no frontmatter |
+| 3 | an item resolves to nothing: a `path:` matching no tracked file, a `feature:` not in the registry, an item that can never match, or a prefix with no value. Not asked of `superseded` or `deprecated` records |
+| 4 | a `superseded` record that no `accepted`, `superseded` or `deprecated` record `supersedes`; a `supersedes` naming a missing id, itself or the other kind; or a decided record superseding one that is not `superseded` |
+
+Exit 0 pass (with no record files it prints `no decision records exist`), 1 one line per fault
+(`clause N: <ADR|PDR> <path>: <why>`), 2 usage or cannot tell (bad config, a folder that cannot be listed or
+leaves the checkout, git failing). `work.py pr` refuses only what the branch broke
+([what refuses](architecture-doc.md#decision-records)).
+
+Limits. A bare component name and `contract:` are never judged. A `feature:` unit that exists only on a goal
+branch, or that the main checkout has not pulled, reads as missing. A hand-opened pull request is not checked.
+Edges grow as records times matched files.
+
+Cost is records times `applies_to` items times tracked files, and nothing is cached. Measured on 2026-12-24
+(Linux container, 4 cores, 15 GiB, Python 3.13.18), 100 records of three items each (two `path:` globs that match,
+one that does not), two runs: at 3,600 tracked files `check` took 0.6 s and a warm `build` 0.8 s (0.17 s with no
+records; 3,771 edges, 38 MiB peak); at 36,000 files `check` took 5.1 to 5.2 s and a warm `build` 5.9 to 6.2 s
+(0.7 s with no records; 36,820 edges, 127 MiB). `work.py pr` runs the same check when the repository holds a
+record. 1,000 records or 360,000 files were not run; linear extrapolation puts ten times both at about 100 times
+the 36,000-file figure.
+
 ### The store
 
 Parsed facts are cached by content hash in `.sdlc/state/graph/facts.sqlite` in the **main** checkout, shared by
@@ -158,7 +197,7 @@ reports `locked` while a build holds the store exclusively, or holds it without 
   other code in a fixed table (`LANGUAGES` in `graph.py`): shell, PowerShell, JavaScript, TypeScript, Go, Rust,
   Java, Kotlin, Scala, Ruby, PHP, C, C++, C#, Swift, Objective-C, Lua, Perl, R, SQL and `.pyi`. A file with any
   other extension, or none, is not counted there, even if it is code (`.vue`, `.dart` or a script with no
-  extension). No `calls` or `tested_by` edges, decisions, issue titles or `changed` edges yet.
+  extension). No `calls` or `tested_by` edges, goal decisions, issue titles or `changed` edges yet.
 - Imports are resolved from the source text: beside the file, then the checkout root, then the standard
   library, then the only path that ends that way; a package wins over a module of the same name. When `X` in
   `from X import name` is found, `name` is looked for only inside `X`. `sys.path` changes are not followed.

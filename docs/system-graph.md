@@ -40,6 +40,13 @@ Id conventions for the 1.1 types (conventions for producers; validation checks o
 - `GoalDecision:<repo>/<store id>`
 - `Goal:<repo>#<issue or local goal id>`
 - `File:<repo>/<path>`
+- `Repo:<repo>`
+- `Feature:<repo>/<unit name>`
+- `<ADR|PDR>:<repo>/file/<file name>` for a file in a record folder that is not named as a record
+
+`graph.py` marks a decision node with `unplaced` (badly linked), `unread` (the file was not read), `incomplete`
+(a required attribute is missing; the validator then does not demand it, and still checks every attribute present)
+and `no_successor` (the record says `superseded` and nothing supersedes it, so `status` is left out).
 
 ## Node attributes
 
