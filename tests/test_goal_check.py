@@ -461,6 +461,9 @@ def test_park_text_makes_no_blocker_edge_or_mention(tmp_path):
     question = {"a": "12", "b": "13", "quote_a": gc._clean("blocked by #13, ask @someone"),
                 "quote_b": gc._clean("depends on #14")}
     text = gc._park_text("12", question)
+    assert text.startswith("Goal check %s: this goal and goal 13 have opposing outcomes." % gc.MARKER), text
+    assert 'This goal: "blocked by 13, ask someone". Goal 13: "depends on 14".' in text, text
+    assert "goal_check.py resolve .sdlc 12 --with 13 --reason" in text, text
     assert blocker_scan.extract_refs(text) == [] and "@" not in text and "#" not in text, text
 
 
@@ -736,7 +739,9 @@ def test_applier_never_answers_a_goal_check_park(tmp_path, monkeypatch):
 def test_resolve_releases_the_pair_and_it_does_not_park_again(tmp_path):
     world = _planted(tmp_path)
     rc, out, err = world.end_research()
-    line = re.search(r'goal_check\.py (resolve \.sdlc .*? --reason "\.\.\.")', err).group(1)
+    found = re.search(r'goal_check\.py (resolve \.sdlc .*? --reason "\.\.\.")', err)
+    assert found is not None, "research end printed no resolve command: %r" % ((rc, out, err),)
+    line = found.group(1)
     rc, out, err = world.run("goal_check.py", *shlex.split(line.replace("...", "keep this goal")))
     assert rc == 0 and "resolved: %s and %s" % (A, B) in out, (rc, out, err)
     world.goal(A, "%s.\n" % QA)
