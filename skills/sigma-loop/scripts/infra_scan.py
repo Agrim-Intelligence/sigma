@@ -7,8 +7,9 @@
     python3 skills/sigma-loop/scripts/infra_scan.py pathspecs      # git pathspecs of every file that can carry a hit
 
 `infra-components.json` lists brokers, datastores, caches, queues, identity providers and observability backends.
-Package names match added lines of manifests only (a `.txt` directly in a `requirements/` folder is one); image names match `FROM`, `image:`, `repository:` and Helm chart
-dependency names. `docs/**` and `.sdlc/**` are not scanned. A name also removed in the same file is a version change.
+Package names match added lines of manifests only (a `.txt` or `.in` directly in a `requirements/` folder is one); image
+names match `FROM`, `image:`, `repository:` and Helm chart dependency names. UTF-16 files and a byte-order mark are read.
+Kubernetes manifests are not read. `docs/**` and `.sdlc/**` are not scanned. A name also removed in the same file is a version change.
 Output never carries line text. `.sdlc/config.json` `architecture.new_infra: {"extend": [], "exclude": []}` of the
 owning checkout adjusts the list.
 
@@ -48,10 +49,13 @@ CannotTell = decisions.CannotTell
 CATEGORY = "new-infra"
 END_MARKER = "# risk-detect:end"
 NOT_SCANNED = ("docs/", ".sdlc/")
-_PYTHON = ("*requirements*.txt", "constraints*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
-_MANIFESTS = _PYTHON + ("package.json", "go.mod", "Cargo.toml", "pom.xml", "*.gradle*", "Gemfile", "*.csproj")
+_PYTHON = ("*requirements*.txt", "constraints*.txt", "*requirements*.in", "constraints*.in", "pyproject.toml", "setup.py",
+           "setup.cfg", "Pipfile")
+_MANIFESTS = _PYTHON + ("package.json", "go.mod", "Cargo.toml", "pom.xml", "*.gradle*", "Gemfile", "*.csproj",
+                         "*.versions.toml", "Directory.Packages.props")
 _CHART = "Chart.yaml"
-_IMAGE_FILES = ("Dockerfile*", "*.Dockerfile", "*.dockerfile", "docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml",
+_IMAGE_FILES = ("Dockerfile*", "*.Dockerfile", "*.dockerfile", "Containerfile*", "*.Containerfile", "*.containerfile",
+                "docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml",
                 _CHART, "values*.yaml", "values*.yml")
 _COMMENT = ("#", "//", "<!--", "/*", "*", ";")
 _TOKEN = re.compile(r"[A-Za-z0-9@][A-Za-z0-9@._/+-]*")
@@ -74,7 +78,7 @@ def _named(base, patterns):
 
 def _is_python(path):
     base = posixpath.basename(path)
-    return _named(base, _PYTHON) or (base.endswith(".txt") and posixpath.basename(posixpath.dirname(path))
+    return _named(base, _PYTHON) or (base.endswith((".txt", ".in")) and posixpath.basename(posixpath.dirname(path))
                                      == "requirements")
 
 
@@ -91,7 +95,7 @@ def scannable(path):
 def pathspecs():
     """`scannable`, as git pathspecs: git itself then never loads another file's blobs, and renames between scannable
     files are still paired (a file renamed into one from outside shows as added)."""
-    globs = ["**/" + p for p in _MANIFESTS + _IMAGE_FILES] + ["**/requirements/*.txt"]
+    globs = ["**/" + p for p in _MANIFESTS + _IMAGE_FILES] + ["**/requirements/*.txt", "**/requirements/*.in"]
     return [":(glob)" + g for g in globs] + [":(exclude)" + folder + "**" for folder in NOT_SCANNED]
 
 
@@ -148,9 +152,11 @@ def _new_path(raw):
 
 
 def _sections(text):
-    """(path, [(line number, added text)], [removed text]) per file section of a unified diff."""
+    """(path, [(line number, added text)], [removed text]) per file section of a unified diff. NULs are dropped, so a
+    UTF-16 file reads as its text, and a byte-order mark (`\ufeff`, or `\ufffd` from a UTF-16 one) is stripped from the
+    start of a line."""
     path, added, removed, number, inhunk = "", [], [], 0, False
-    for line in text.split("\n"):
+    for line in text.replace("\0", "").split("\n"):
         line = line.rstrip("\r")
         if line.startswith("diff --git "):
             yield path, added, removed
@@ -161,10 +167,10 @@ def _sections(text):
             hunk = _HUNK.match(line)
             number, inhunk = int(hunk.group(1)) if hunk else 0, True
         elif inhunk and line.startswith("+"):
-            added.append((number, line[1:]))
+            added.append((number, line[1:].lstrip("\ufeff\ufffd")))
             number += 1
         elif inhunk and line.startswith("-"):
-            removed.append(line[1:])
+            removed.append(line[1:].lstrip("\ufeff\ufffd"))
     yield path, added, removed
 
 

@@ -188,18 +188,25 @@ done < <( {
 # NAME contains `"`/`\`/control bytes carries git's C-quoted literal in `file`
 # (valid JSON, findable location, not the raw path).
 # QUOTE, DIFF and SPEC say how one feed renders; the new-infra feed below changes all three.
-QUOTE=(); DIFF=(--no-color -U0); SPEC=("${EXCL[@]}")
+QUOTE=(); DIFF=(--no-color -U0); SPEC=("${EXCL[@]}"); UTF16=0
 emit_combined_diff() {
   git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
   git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff --cached "${DIFF[@]}" "${SPEC[@]}" 2>/dev/null
   [ -z "$BASE_RANGE" ] || git -C "$PROJECT_DIR" ${QUOTE[@]+"${QUOTE[@]}"} diff "${DIFF[@]}" "$BASE_RANGE" "${SPEC[@]}" 2>/dev/null
   while IFS= read -r -d '' f; do
     [ -f "$PROJECT_DIR/$f" ] || continue
-    grep -Iq . -- "$PROJECT_DIR/$f" 2>/dev/null || continue   # skip binary (C locale, pinned at top)
+    # skip binary (C locale, pinned at top) -- except in the new-infra feed, which names only manifests and image
+    # files, where a UTF-16 one (NUL bytes) must still be read
+    text=1; grep -Iq . -- "$PROJECT_DIR/$f" 2>/dev/null || text=0
+    [ "$text" = 1 ] || [ "$UTF16" = 1 ] || continue
     # Prefix a synthetic "diff --git" header so the awk's inhunk reset fires for this
     # block too — an untracked file gets exactly one hunk, all-added.
     printf 'diff --git a/%s b/%s\n+++ b/%s\n@@ -0,0 +1 @@\n' "$f" "$f" "$f"
-    awk '{ print "+" $0 }' "$PROJECT_DIR/$f" 2>/dev/null
+    if [ "$text" = 1 ]; then
+      awk '{ print "+" $0 }' "$PROJECT_DIR/$f" 2>/dev/null
+    else
+      tr -d '\000' < "$PROJECT_DIR/$f" 2>/dev/null | awk '{ print "+" $0 }'   # for an awk that stops at NUL (BSD); UNMEASURED
+    fi
   done < <(git -C "$PROJECT_DIR" ls-files --others --exclude-standard -z "${SPEC[@]}" 2>/dev/null)
   # Completion marker (sigma#244). No diff line can be a bare "#..." (git headers never start with
   # "#", content lines carry a +/-/space prefix), so this can only come from here. If it never
@@ -283,7 +290,7 @@ infra_hits() {
   QUOTE=(-c core.quotePath=false)   # as infra_scan.py's _DIFF: a non-ASCII path is reported as it is named
   DIFF=(-U0 --inter-hunk-context=0 --find-renames --no-ext-diff --no-textconv --no-color --text
         --src-prefix=a/ --dst-prefix=b/)
-  SPEC=(--)
+  SPEC=(--); UTF16=1
   while IFS= read -r s; do SPEC+=("${s%$'\r'}"); done <<< "$specs"
   emit_combined_diff | python3 "$SCRIPT_DIR/infra_scan.py" detect --repo-root "$PROJECT_DIR"
 }

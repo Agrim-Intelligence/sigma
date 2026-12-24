@@ -332,3 +332,105 @@ def test_a_non_ascii_path_is_reported_as_it_is_named(tmp_path, state):
             _git(repo, "add", "-A")
     out, err = _risk(repo, *args)
     assert [h["file"] for h in out["hits"] if h["category"] == "new-infra"] == [name], (out, err)
+
+
+# --- #2506: the added manifest types and encodings ------------------------------------------------------------------
+
+ADDED = [
+    pytest.param("requirements-dev.in", "Kafka_Python", "kafka", id="requirements-in"),
+    pytest.param("ci/constraints.in", "pika==1.3", "rabbitmq", id="constraints-in"),
+    pytest.param("requirements/base.in", "Kafka_Python", "kafka", id="requirements-folder-in"),
+    pytest.param("gradle/libs.versions.toml", 'amqp = { module = "com.rabbitmq:amqp-client" }', "rabbitmq",
+                 id="versions-toml"),
+    pytest.param("Directory.Packages.props", '<PackageVersion Include="RabbitMQ.Client" Version="6" />', "rabbitmq",
+                 id="packages-props"),
+    pytest.param("svc/Containerfile.queue", "FROM redis:7", "redis", id="containerfile-prefix"),
+    pytest.param("api.Containerfile", "FROM redis:7", "redis", id="containerfile-suffix-upper"),
+    pytest.param("deploy/worker.containerfile", "FROM rabbitmq:3", "rabbitmq", id="containerfile-suffix-lower"),
+]
+
+
+@pytest.mark.parametrize("path,line,component", ADDED)
+def test_the_added_manifest_types_hit(tmp_path, path, line, component):
+    assert _components(tmp_path, path, [line]) == [component]
+
+
+def test_the_added_types_are_found_through_real_git(tmp_path):
+    """Through `pathspecs()`: git renders only what they name."""
+    repo = _repo(tmp_path)
+    _git(repo, "checkout", "-qb", "g")
+    cases = [case.values for case in ADDED]
+    for path, line, _ in cases:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(line + "\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "add")
+    out, err = _risk(repo, "--base", "main")
+    assert sorted(h["file"] for h in out["hits"]) == sorted(path for path, _, _ in cases), (out, err)
+
+
+UTF16 = [
+    pytest.param("requirements.txt", "pika\n", "utf-16", 1, id="manifest-bom"),
+    pytest.param("requirements.txt", "flask\npika\n", "utf-16-le", 2, id="manifest-no-bom-le"),
+    pytest.param("requirements.txt", "flask\npika\n", "utf-16-be", 2, id="manifest-no-bom-be"),
+    pytest.param("Dockerfile", "FROM rabbitmq:3\n", "utf-16", 1, id="dockerfile-bom"),
+]
+
+
+@pytest.mark.parametrize("path,text,encoding,line", UTF16)
+def test_utf16_manifests_are_read(tmp_path, path, text, encoding, line):
+    repo = _repo(tmp_path)
+    _git(repo, "checkout", "-qb", "g")
+    (repo / path).write_bytes(text.encode(encoding))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "add")
+    out, err = _risk(repo, "--base", "main")
+    assert out["hits"] == [{"category": "new-infra", "file": path, "line": line, "pattern_id": "rabbitmq"}], (out, err)
+
+
+@pytest.mark.parametrize("path,text,component", [("Dockerfile", "FROM redis:7\n", "redis"),
+                                                 ("go.mod", "github.com/redis/go-redis/v9 v9.5.1\n", "redis")])
+def test_a_utf8_bom_does_not_hide_the_first_line(tmp_path, path, text, component):
+    repo = _repo(tmp_path)
+    _git(repo, "checkout", "-qb", "g")
+    (repo / path).write_bytes(b"\xef\xbb\xbf" + text.encode())
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "add")
+    out, err = _risk(repo, "--base", "main")
+    assert [h["pattern_id"] for h in out["hits"]] == [component], (out, err)
+
+
+def test_dropping_a_bom_is_not_a_new_dependency(tmp_path):
+    assert _components(tmp_path, "Dockerfile", ["FROM redis:8"], removed=["\ufeffFROM redis:7"]) == []
+    assert _components(tmp_path, "Dockerfile", ["FROM redis:8"]) == ["redis"]
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le"])
+def test_risk_detect_reads_an_untracked_utf16_manifest(tmp_path, encoding):
+    repo = _repo(tmp_path)
+    (repo / "requirements.txt").write_bytes("flask\npika\n".encode(encoding))
+    out, err = _risk(repo)
+    assert out["hits"] == [{"category": "new-infra", "file": "requirements.txt", "line": 2,
+                            "pattern_id": "rabbitmq"}], (out, err)
+
+
+def _infra_limits():
+    text = (ROOT / "docs" / "architecture-doc.md").read_text(encoding="utf-8")
+    return " ".join(text.split("\n## New infrastructure\n")[1].split("\n## ")[0].split("\nLimits:\n")[1].split())
+
+
+def test_the_docs_name_what_is_read_and_not_read():
+    limits = _infra_limits()
+    read = limits.split("Only these files are read.")[1].split("Lockfiles")[0]
+    for name in ("`*requirements*.in`", "`constraints*.in`", "`.in`", "`*.versions.toml`",
+                 "`Directory.Packages.props`", "`Containerfile*`", "`*.Containerfile`", "`*.containerfile`",
+                 "UTF-16", "byte-order mark"):
+        assert name in read, name
+    assert "Kubernetes manifests and Helm `templates/` are not read" in limits
+    assert "Also not read" not in limits
+
+
+def test_a_kubernetes_manifest_is_not_scanned(tmp_path):
+    """The documented limit."""
+    assert _components(tmp_path, "k8s/deployment.yaml", ["        image: redis:7"]) == []
+    assert _components(tmp_path, "values.yaml", ["        image: redis:7"]) == ["redis"]
