@@ -31,7 +31,9 @@ A dossier over 1 MiB is not parsed for that decision: `check_research`'s own ove
 broken `## Tests` is not this check's error (the existing `## Tests` check speaks): coverage is skipped with one
 `coverage not judged` warning. With no acceptance record the check refuses when `verify.enforce` is on, and warns
 and skips the map rules when it is off. A corrupt config.json reads as no runners for the coverage rule (a runner
-bullet then gives the warning) while `verify.enforce` still reads it as on. Nothing here is called from a gate.
+bullet then gives the warning) while `verify.enforce` still reads it as on. No gate calls `check-plan`
+(the decision gates use this module's section reader and dossier text). #2482: `check-plan` also reports every
+applicable decision record the plan does not answer, legacy goal or not, as an error.
 Ceilings: one `check_research` call plus two section scans of at most 1 MiB of plan and one criteria read, linear
 in plan size and rows; the dossier is read twice (here and inside `check_research`, each may fall back to a
 `git show`) and the plan file is read before the 1 MiB cap. Measured once each on one machine (Linux, Python 3.13, a small project, not the Apple M4 Pro of the figures
@@ -224,19 +226,20 @@ def dossier_text(sdlc_dir, goal):
     return rc._phase_doc(sdlc_dir, goal, "research") or rc._branch_doc(sdlc_dir, goal, "research")[1]
 
 
-def _section_lines(text, heading):
+def _section_lines(text, heading, every=False):
     """`_numbered_section` without the line numbers, or None."""
-    numbered = _numbered_section(text, heading)
+    numbered = _numbered_section(text, heading, every)
     return None if numbered is None else [line for _number, line in numbered]
 
 
-def _numbered_section(text, heading):
+def _numbered_section(text, heading, every=False):
     """(1-based number, line) for the lines of the first section whose heading line is exactly `## <heading>`, up to the next `## `
     line, or None when there is none; with `heading` None, the lines above the first `## ` line (the
     dossier's header). Fenced lines never count, the heading included: a fence opens on
     ``` or ~~~ and closes only on the same character, `acceptance._section`'s rule (that function itself
-    returns checklist items only and raises on any other line, so it cannot read this section)."""
-    fenced, lines = None, ([] if heading is None else None)
+    returns checklist items only and raises on any other line, so it cannot read this section). `every`: the lines of
+    every section of that heading, not only the first (#2482)."""
+    fenced, lines, inside = None, ([] if heading is None else None), heading is None
     for number, line in enumerate(text.splitlines(), 1):
         fence = _FENCE.match(line)
         if fence:
@@ -246,12 +249,13 @@ def _numbered_section(text, heading):
         if fenced:
             continue
         if line.startswith("## "):
-            if lines is not None:
+            if inside and not every:
                 break
-            if line == "## " + heading:
+            inside = line == "## " + str(heading)
+            if inside and lines is None:
                 lines = []
             continue
-        if lines is not None:
+        if inside:
             lines.append((number, line))
     return lines
 
@@ -858,7 +862,7 @@ def _test_map_errors(lines, ids, goal, covered, tests):
     return errors
 
 
-def _plan_check(sdlc_dir, goal, plan=None):
+def _input_check(sdlc_dir, goal, plan=None):
     """(errors, warnings, plan path or None, RU bullets read, criteria mapped); the path is None when no plan was
     checked."""
     text = dossier_text(sdlc_dir, goal)
@@ -906,6 +910,25 @@ def _plan_check(sdlc_dir, goal, plan=None):
         errors += _test_map_errors(map_lines, ids, goal, covered, tests)
         k = len(ids)
     return errors, warnings, path, cited, k
+
+
+def _decision_errors(sdlc_dir, goal, path):
+    """#2482: what the plan leaves unanswered or answers `conflicts` of the decision records that apply. Outside the
+    legacy return: a legacy goal in a repository with records is checked too."""
+    path = path or _load("review_context").phase_doc_file(sdlc_dir, goal, "plans")
+    decisions = _load("decisions")
+    try:
+        documents = decisions.plan_documents(sdlc_dir, goal, path)
+    except (OSError, ValueError):
+        documents = [("the plan", "", True)]
+    judged = decisions.judge(sdlc_dir, goal, documents)
+    return judged.errors + ["conflicts with a decision record: %s" % c for c in judged.conflicts]
+
+
+def _plan_check(sdlc_dir, goal, plan=None):
+    """`_input_check` with the decision-record errors appended."""
+    errors, warnings, path, cited, k = _input_check(sdlc_dir, goal, plan)
+    return errors + _decision_errors(sdlc_dir, goal, path or plan), warnings, path, cited, k
 
 
 def check_plan(sdlc_dir, goal, plan=None):

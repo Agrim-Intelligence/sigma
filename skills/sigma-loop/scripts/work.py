@@ -162,6 +162,23 @@ ENFORCEMENT_GATES = (
      "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
                   "`system_root` is read from the local config; a repository-URL `system_root` is not checked and "
                   "says so; the default-branch copy is as fresh as the last fetch"},
+    {"control": "Applicable decision records are answered before a plan passes", "function": "_decision_review_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": (),
+     "settings": ("architecture.system_root", "product.decisions_dir"),
+     "mechanism": "`work.py record-plan-review` refuses an approving verdict (exit 2, nothing written) when an "
+                  "accepted ADR or PDR that applies to the goal is not answered under `## Governing decisions` by both "
+                  "the plan and the reviewer, when any answer says `conflicts`, or when the records cannot be read",
+     "condition": "records are read from the default branch; on subagent and inline routes the reviewer's "
+                  "`--review-output` file is written by the maker; a repository with no record passes and says so"},
+    {"control": "Applicable decision records are answered before the pull request", "function": "_decision_answer_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
+     "settings": ("architecture.system_root", "product.decisions_dir", "gates.plan_review"),
+     "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) when a record that applies, diff paths included, "
+                  "is not answered in the dossier or plan or is answered `conflicts`, when the records cannot be read "
+                  "or the default branch cannot be fetched, and, with `gates.plan_review` on, when the recorded "
+                  "plan-review did not answer a record that applies without the diff paths",
+     "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
+                  "`system_root` and `decisions_dir` come from the local config; no git remote means nothing binds"},
     {"control": "New infrastructure needs an accepted decision record", "function": "_new_infra_review_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
      "settings": ("architecture.system_root", "architecture.new_infra"),
@@ -1998,7 +2015,44 @@ def _plan_inputs_refusal(sdlc_dir, goal, reviewed):
             + f" (fix {pathlib.Path(reviewed).as_posix()}, then run a fresh plan-review)")
 
 
-def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", run=None, agent_id=""):
+def _decision_review_refusal(sdlc_dir, goal, reviewed, route, review_output, run):
+    """#2482: (refusal or "", the ids answered). An approving verdict needs every decision record that applies to be
+    answered by the plan AND by the reviewer, no `conflicts` in dossier, plan or reviewer text, and readable records,
+    whatever `verify.enforce` or the dossier's age say. The reviewer's text is the run's receipt on a process or command
+    route and the `--review-output` file on the others (written by the maker there, the same trust as the verdict
+    word)."""
+    mechanism = route.get("mechanism")
+    text = ""
+    try:
+        if mechanism in ("process", "command"):
+            if review_output:
+                return (f"--review-output is refused on the `{mechanism}` reviewer route: the reviewer's answers are "
+                        "read from its own run. Drop the flag and re-run."), []
+            state_of, got = _load("reviewer")._read_receipt(sdlc_dir, goal, "plan_review")
+            text = str(got.get("findings") or "") if state_of == "ok" else ""
+        elif review_output:
+            with open(review_output, "rb") as fh:
+                text = fh.read(1024 * 1024 + 1)[:1024 * 1024].decode("utf-8", "replace")
+        decisions = _load("decisions")
+        judged = decisions.judge(
+            sdlc_dir, goal, [*decisions.plan_documents(sdlc_dir, goal, reviewed), ("the reviewer", text, True),
+                             ("dossier", _load("reuse").dossier_text(sdlc_dir, goal), False)],
+            run=run, unmatched=("the reviewer",))
+    except Exception as exc:                # noqa: BLE001 - an unrunnable check is stated, never a pass
+        return f"could not read decisions ({type(exc).__name__}: {exc}), so Plan-Review cannot pass", []
+    problems = judged.errors + ["conflicts with a decision record: %s" % c for c in judged.conflicts]
+    if judged.note.startswith("no decision records exist"):
+        print("work: %s" % judged.note, file=sys.stderr)
+    if not problems:
+        return "", sorted(one["id"] for one in judged.applicable)
+    hint = ("" if text or mechanism in ("process", "command")
+            else "; pass the reviewer's `## Governing decisions` with --review-output <file>")
+    return ("the decision records are not answered, so Plan-Review cannot pass: %s%s (fix, then run a fresh "
+            "plan-review)" % ("; ".join(problems), hint)), []
+
+
+def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", run=None, agent_id="",
+                       review_output=""):
     """Record a plan-review verdict against the exact plan bytes the reviewer was briefed on (#258).
 
     `plan_sha256` is the `Plan sha256:` line of the brief written at DISPATCH time, never a rebuilt
@@ -2021,7 +2075,11 @@ def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", 
     produced it. A determined maker can still hash an edited plan by hand; this stops honest drift.
 
     The record is replaced atomically (`review_context._atomic_bytes`): a re-review overwrites it, a
-    failed write leaves the prior record whole. `reason` goes to the journal mirror's `why` only."""
+    failed write leaves the prior record whole. `reason` goes to the journal mirror's `why` only.
+
+    #2482: an approving verdict is also refused unless the plan and the reviewer answer every applicable decision
+    record (`review_output` carries the reviewer's text on subagent and inline routes).
+    """
     target = plan_review_record_path(sdlc_dir, goal)
     sha = str(plan_sha256 or "").strip().lower()
     if not _SHA256_HEX.match(sha):
@@ -2074,6 +2132,11 @@ def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", 
         refusal = _load("reviewer").independent_run_refusal(sdlc_dir, goal, "plan_review", sha)
         if refusal:
             raise ValueError(refusal)
+    answered = []
+    if mapped in _PLAN_REVIEW_APPROVING:     # #2482: whatever verify.enforce says
+        refusal, answered = _decision_review_refusal(sdlc_dir, goal, reviewed, route, review_output, run or _run)
+        if refusal:
+            raise ValueError(refusal)
     plan_rel = (_relative_posix(main, project_root(sdlc_dir)) if main
                 else _relative_posix(branch, rec["worktree"]))
     command = reviewer.verdict_command(sdlc_dir, goal, "plan_review", route,
@@ -2083,6 +2146,8 @@ def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", 
               "reviewer_route": {**{key: route.get(key) for key in ("host", "mechanism", "verified")},
                                  **({"command": command} if command else {})},
               "verdict": mapped}
+    if answered:
+        record["decisions_answered"] = answered       # #2482: what `pr` may rely on
     # D2 F03 (owner ruling 2026-10-14): plan-review judges correctness alone when the north-star is
     # `unreachable`, and that fact is RECORDED here, not only said in the reviewer's prose. Resolved
     # from the goal's worktree when there is one (the reviewer's own vantage), else the project root.
@@ -5633,19 +5698,22 @@ def _adr_record_refusal(sdlc_dir, rec, run):
     path, remote, base = rec["worktree"], rec["remote"], rec["base"]
     tail = (f" (nothing pushed). Unattended: run `git fetch {remote}`, then park the goal; do not retry.")
     try:
-        url, folder = decisions.records_folder(sdlc_dir, path)
+        url, adr = decisions.records_folder(sdlc_dir, path)
+        folders = [decisions.pdr_folder(sdlc_dir)]                            # #2482: PDRs too
         if url:
             print(f"work: decision records live at {url}: not checked", file=sys.stderr)
-            return None
+        else:
+            folders.append(adr)
         # No pathspec: inherited GIT_*_PATHSPECS settings can make git refuse one. Filtered here instead. C-quoted
         # (no -z), so the output is ASCII and a file name in any encoding survives `run`'s strict decode.
         listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
                             f"{remote}/{base}...HEAD", "--"])
-        touched = [name for name in map(_unquote_path, (listed or "").splitlines()) if name.startswith(f"{folder}/")]
+        touched = [name for name in map(_unquote_path, (listed or "").splitlines())
+                   if name.startswith(tuple(f"{folder}/" for folder in folders))]
         if not touched:
             return None
         if any("\ufffd" in name for name in touched):        # its blobs would all read as "not there"
-            raise decisions.CannotTell(f"a file name under {folder}/ is not UTF-8")
+            raise decisions.CannotTell("a file name under %s/ is not UTF-8" % "/ or ".join(folders))
         default = _default_branch(path, run)
         if not default:
             raise decisions.CannotTell("could not read the default branch")
@@ -5662,6 +5730,54 @@ def _adr_record_refusal(sdlc_dir, rec, run):
         return None
     return (f"REFUSED: this branch accepts or changes an accepted decision record: {'; '.join(refused)}; a person "
             f"opens that PR, not `work.py pr`{tail}")
+
+
+def _decision_answer_refusal(sdlc_dir, config, rec, goal, run):
+    """#2482: None or the refusal for `pr` when a decision record that applies to the branch is not answered in the
+    dossier or the plan, is answered `conflicts`, cannot be read, or (with `gates.plan_review` on) was not in the
+    recorded plan-review. The default branch is fetched first, and only `gh`'s name for it counts. A worktree with no
+    git or no remote has no records and costs nothing."""
+    decisions = _load("decisions")
+    path, remote, base = rec["worktree"], rec["remote"], rec["base"]
+    tail = f" (nothing pushed). Unattended: run `git fetch {remote}`, then park the goal; do not retry."
+    try:
+        root = pathlib.Path(path).resolve()
+        if not any((folder / ".git").exists() for folder in (root, *root.parents)):
+            return None
+        remotes = decisions._git(path, ["remote"]).decode("utf-8", "replace").split()
+        if not remotes:
+            return None
+        name = _default_branch(path, run)
+        if name and remote in remotes:
+            try:       # the explicit destination: a narrowed clone would otherwise write only FETCH_HEAD
+                run(path, ["git", "fetch", remote, f"+refs/heads/{name}:refs/remotes/{remote}/{name}"])
+            except Exception as exc:                  # noqa: BLE001 - a stale default is never judged
+                return f"REFUSED: cannot fetch the default branch to read the decision records: {exc}{tail}"
+        listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
+                            f"{remote}/{base}...HEAD"])
+        main, branch = plan_copies(sdlc_dir, goal, rec, run)
+        plan = branch or main
+        judged = decisions.judge(
+            sdlc_dir, goal,
+            [("dossier or plan", _load("reuse").dossier_text(sdlc_dir, goal), True),
+             ("dossier or plan", plan.read_text(encoding="utf-8") if plan else "", True)],
+            extra_paths=[_unquote_path(line) for line in (listed or "").splitlines()],
+            repo_root=path, remote=remote, run=run, strict=True, ask=lambda: name)
+        problems = judged.errors + ["conflicts with a decision record: %s" % c for c in judged.conflicts]
+        if problems:
+            return ("REFUSED: the decision records are not answered: %s (answer under `## Governing decisions` in the "
+                    "dossier or the plan)%s" % ("; ".join(problems), tail))
+        record = plan_review_record_path(sdlc_dir, goal)
+        if not (_plan_review_on(config) and judged.without_paths and record.is_file()):
+            return None
+        reviewed = set(json.loads(record.read_text(encoding="utf-8")).get("decisions_answered") or ())
+        unreviewed = sorted(one["id"] for one in judged.without_paths if one["id"] not in reviewed)
+        if not unreviewed:
+            return None
+        return ("REFUSED: the recorded plan-review does not answer %s: run a fresh plan-review and record it (the "
+                "plan need not change)%s" % (", ".join(unreviewed), tail))
+    except Exception as exc:                  # noqa: BLE001 - an unjudged branch is never pushed
+        return f"REFUSED: could not read decisions: {exc}{tail}"
 
 
 def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
@@ -5782,7 +5898,8 @@ def pr(sdlc_dir, config, goal, run=None, no_tests=None, land=False):
     if sealed_refusal:
         return sealed_refusal
 
-    adr_refusal = _adr_record_refusal(sdlc_dir, rec, run)     # #665: before anything leaves this machine
+    adr_refusal = (_adr_record_refusal(sdlc_dir, rec, run)     # #665: before anything leaves this machine
+                   or _decision_answer_refusal(sdlc_dir, config, rec, goal, run))    # #2482
     if adr_refusal:
         return adr_refusal
     refusal = (_hs_push_stop(sdlc_dir, config, rec, f"git push -u {remote} {rec['branch']}")
@@ -11473,7 +11590,7 @@ _SEAL_RETIRE_USAGE = ("usage: work.py seal-retire <sdlc_dir> <goal> --reason \"<
 _RECORD_PLAN_REVIEW_USAGE = ("usage: work.py record-plan-review <sdlc_dir> <goal> [--verdict "
                              "SOUND|SOUND-WITH-REFINEMENTS|FIX-FIRST (subagent and inline routes only)] "
                              "--plan-sha256 <hex> "
-                             "[--agent-id <reviewer agentId>] [--reason \"<text>\"]")
+                             "[--agent-id <reviewer agentId>] [--reason \"<text>\"] [--review-output <file>]")
 _RECORD_REVIEW_USAGE = ("usage: work.py record-review <sdlc_dir> <goal> --verdict "
                         "APPROVE|SEND-BACK|BLOCK [--agent-id <reviewer agentId>] [--reason \"<text>\"] "
                         "[--review-output <file>]")
@@ -11667,7 +11784,8 @@ def main(argv):
             result = record_plan_review(argv[2], config, argv[3],
                                         _flag(argv, "--verdict") if "--verdict" in argv else None,
                                         _flag(argv, "--plan-sha256"), reason=reason,
-                                        agent_id=_flag(argv, "--agent-id"))
+                                        agent_id=_flag(argv, "--agent-id"),
+                                        review_output=_flag(argv, "--review-output"))
         except (state.ConfigMissing, OSError, ValueError, RuntimeError) as exc:
             print(f"work: {exc}", file=sys.stderr)
             return 2
@@ -11890,7 +12008,7 @@ def main(argv):
           "         start [--session-pid <pid>] [--land]   checkpoint   commit --message|-m \"<text>\"   finish [--force]\n"
           "         post-review --verdict approve|block|unblock --evidence <path> [--reason \"<changes>\"]\n"
           "       work.py record-plan-review <sdlc_dir> <goal> --verdict SOUND|SOUND-WITH-REFINEMENTS|FIX-FIRST "
-          "--plan-sha256 <hex> [--reason \"<text>\"]\n"
+          "--plan-sha256 <hex> [--reason \"<text>\"] [--review-output <file>]\n"
           "       work.py seal-tests <sdlc_dir> <goal>   (opt-in, gates.sealed_acceptance.enabled)\n"
           "       work.py seal-retire <sdlc_dir> <goal> --reason \"<why>\"   (fold sealed tests, then disarm the gates)\n"
           "       work.py quality-waive <sdlc_dir> <goal> --metric <name> --reason \"<why>\"   "
