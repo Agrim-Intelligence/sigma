@@ -393,9 +393,11 @@ def _git_out(root, args):
     reasons: a brief that lost one input is a working reviewer while a crash is a skipped review,
     and a wedged git (an `index.lock`, a network filesystem, a credential helper waiting on a
     terminal) must not freeze the phase that called it."""
+    # #2485: a plan or dossier committed with non-UTF-8 bytes still reads; an acceptance record keeps failing loudly.
+    errors = "replace" if args[0] == "show" and "/acceptance/" not in args[-1] else "strict"
     try:
         proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                              timeout=10)
+                              errors=errors, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     return proc.stdout if proc.returncode == 0 else None

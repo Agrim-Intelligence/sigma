@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from test_goal_check import (A, B, QA, QB, QREC, ROOT, W, _planted, _question, blocker_scan, dossier, gc, opposes,
-                             record_mod, undoes)
+                             record_mod, undoes, COPY, REASON, Goal, _git, _leak_world, _work_mod)
 
 CFG = {}
 
@@ -278,3 +278,18 @@ def test_words_a_judged_goal_already_says_are_not_a_leak(tmp_path, where, refuse
     world, rid = _suite(tmp_path, where)
     got = gc.leaks(str(world.sdlc), A + ".md", ["We %s before merge." % PHRASE])
     assert got == ([rid] if refused else []), got
+
+
+def test_non_utf8_bytes_do_not_hide_copied_record_words(tmp_path):
+    """The dossier is only on the goal branch and neither file is UTF-8: it still names what to compare with."""
+    world, rid = _leak_world(tmp_path)
+    goal = Goal(world)
+    local = world.sdlc / "research" / (A + ".md")
+    body = b"\xff\n" + local.read_bytes()
+    local.unlink()
+    goal.put("research/%s.md" % A, "")
+    (goal.wt / ".sdlc" / "research" / (A + ".md")).write_bytes(body + COPY.encode())
+    _git(goal.wt, "add", "-A")
+    _git(goal.wt, "commit", "-q", "-m", "bytes")
+    said = _work_mod()._goal_check_commit_refusal(str(world.sdlc), A + ".md", str(goal.wt))
+    assert "repeats the words of record %s" % rid in said and REASON not in said, said
