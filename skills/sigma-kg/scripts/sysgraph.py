@@ -30,7 +30,7 @@ USAGE = ("usage: sysgraph.py validate <file> [--max-bytes N]\n"
 
 _VERSION_RE = re.compile(r"^[0-9]{1,3}\.[0-9]{1,3}$")
 _TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: Unanchored on purpose: used with fullmatch only, because `$` accepts a trailing newline.
 _BLOB_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -204,8 +204,8 @@ def _check_entry(entry, schema, where, out):
             bad("line", "must be an integer of at least 1 (got %s)" % _echo(entry["line"]))
     if "commit" in entry:
         c = entry["commit"]
-        if not (isinstance(c, str) and len(c) == 40 and _COMMIT_RE.match(c)):
-            bad("commit", "must be 40 lowercase hex characters (got %s)" % json.dumps(_echo(c)))
+        if not (isinstance(c, str) and _COMMIT_RE.fullmatch(c)):
+            bad("commit", "must be 40 or 64 lowercase hex characters (got %s)" % json.dumps(_echo(c)))
     if "blob" in entry:
         b = entry["blob"]
         if not (isinstance(b, str) and _BLOB_RE.fullmatch(b)):

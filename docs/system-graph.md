@@ -17,7 +17,7 @@ external validator reads it. The script reads every list below from that file, a
   "nodes": [ { "id": "Service:billing", "type": "Service", "name": "billing" } ],
   "edges": [ { "type": "calls", "from": "Service:billing", "to": "Endpoint:users:POST /v1/auth/token",
                "evidence": [ { "source": "static", "file": "src/billing/client.py", "line": 42,
-                               "commit": "<40 lowercase hex>", "extracted_at": "2026-10-17T09:30:00Z",
+                               "commit": "<40 or 64 lowercase hex>", "extracted_at": "2026-10-17T09:30:00Z",
                                "confidence": "resolved" } ] } ] }
 ```
 
@@ -109,7 +109,7 @@ naming the edge. Fields:
 - `source`: one of `contract`, `static`, `trace`, `human`, `doc`, `model`.
 - `file`: repository-relative path (no leading `/`, no drive letter, no `..` segment, at most 1,024 characters).
 - `line`: integer of at least 1.
-- `commit`: 40 lowercase hex characters.
+- `commit`: 40 or 64 lowercase hex characters (SHA-1 or SHA-256 repositories).
 - `blob`: the git blob id of the cited `file`, 40 or 64 lowercase hex characters. It requires `file`, and a
   malformed one is a finding even beside a good `commit`.
 - `url`: `http` or `https`, at most 2,048 characters, no userinfo and no query string or fragment.
