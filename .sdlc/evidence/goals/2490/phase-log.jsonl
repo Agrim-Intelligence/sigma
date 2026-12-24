@@ -62,3 +62,13 @@
 {"actor": "loop", "exit": "0", "goal": "2490", "kind": "verify_run", "ms": "4071880", "ok": "True", "thread": "main", "ts": "2026-12-24T14:19:02.644Z"}
 {"actor": "loop", "gate": "risk_migration", "goal": "2490", "kind": "gate", "thread": "main", "ts": "2026-12-24T14:30:14.399Z", "verdict": "absent", "why": "risk-detect trigger fired (migration); no risk-skill verdict recorded"}
 {"actor": "loop", "exit": "0", "goal": "2490", "kind": "verify_run", "ms": "3914093", "ok": "True", "thread": "main", "ts": "2026-12-24T15:36:18.676Z"}
+{"actor": "loop", "gate": "post_review", "goal": "2490", "kind": "gate", "thread": "main", "ts": "2026-12-24T15:41:03.262Z", "verdict": "pass"}
+{"actor": "loop", "detail": "awaiting merge: PR #2536 reviewed (approve) and CI green; the owner ruled that the supervisor merges. The PR says Part of #2490, not Closes: goal decisions are not in the graph yet (deferred until #2484, which landed during this goal), so this issue stays open unless someone decides to close it as it stands.", "goal": "2490", "kind": "recorded", "result": "review", "thread": "main", "ts": "2026-12-24T15:44:18.298Z"}
+{"actor": "loop", "exit": "1", "goal": "2490", "kind": "verify_run", "ms": "6367831", "ok": "False", "thread": "main", "ts": "2026-12-24T19:38:24.114Z"}
+{"actor": "loop", "goal": "2490", "kind": "claimed", "thread": "main", "ts": "2026-12-24T21:40:02.402Z"}
+{"actor": "loop", "goal": "2490", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-24T21:48:45.324Z"}
+{"actor": "agent", "goal": "2490", "kind": "agent_dispatch", "model": "opus", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T21:48:45.509Z"}
+{"actor": "loop", "agent_id": "a4dd1e57180461d8a", "cost": "unavailable", "goal": "2490", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T22:15:08.226Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2490", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T22:15:08.520Z"}
+{"actor": "loop", "goal": "2490", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-24T22:15:28.613Z"}
+{"actor": "agent", "goal": "2490", "kind": "agent_dispatch", "model": "opus", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-24T22:15:29.369Z"}

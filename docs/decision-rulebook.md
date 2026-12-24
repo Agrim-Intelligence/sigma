@@ -140,6 +140,8 @@ counts toward a level even if it is later moved into the store.
 - A failed write is reported and the gesture still happens. A linked worktree whose main checkout cannot be told
   (git failed, a bare or separate git directory) records nothing and says so.
 - Label and chain answers may be logged again when the same answers file is run again.
+- `graph.py build`, `status` and `check` read these files and put their id, date, `how` and goal in the local graph, never
+  `choice` or `reason` ([goal decisions in the graph](knowledge-graph.md#goal-decisions-in-the-graph)).
 - Nothing prunes the folder (about one small file per choice). `/sigma-doctor` shows the unsent count and the oldest
   age and warns above 5,000 files.
 
@@ -147,7 +149,8 @@ counts toward a level even if it is later moved into the store.
 
 A record is one file `<store_dir>/<id>.json` (default folder `.sdlc/decisions`), created exclusively, so parallel
 worktrees add distinct files and never edit a shared one. The files travel on the goal's own branch through the normal
-commit flow. About 1 KB each.
+commit flow. About 1 KB each. `work.py pr` refuses a branch that adds or changes one that names no usable goal or is
+not a readable record ([the clauses](knowledge-graph.md#goal-decisions-in-the-graph)).
 
 Fields: `id`, `time`, `gesture`, `qkind`, `area`, `choice`, `reason`, `how`, `issue`, and `rule_id` when a rule was
 involved. `choice` and `reason` are the only free-text fields.
