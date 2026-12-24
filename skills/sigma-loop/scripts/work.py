@@ -155,13 +155,15 @@ ENFORCEMENT_GATES = (
     {"control": "Accepted decision records change only through a person", "function": "_adr_record_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
      "settings": ("architecture.system_root",),
-     "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) when the branch accepts a decision record under "
+     "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) and `work.py merge` (`PARK: REFUSED:`, nothing "
+                  "merged or armed, whatever `auto_merge` says) when the branch accepts a decision record under "
                   "`<architecture.system_root>/decisions/`, or changes, supersedes, deprecates, deletes or renames an "
                   "accepted one, judged against the PR base and the default branch; `proposed` drafts pass; a record "
-                  "that cannot be judged is refused",
-     "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
+                  "that cannot be judged is refused; `merge` fetches first and judges the head it would merge",
+     "condition": "not checked: a push after an auto-merge is armed (a park does not disarm it), `feature/<unit>` "
+                  "landing paths, and a merge by a person or the host; `pr` judges refs as of the last fetch; "
                   "`system_root` is read from the local config; a repository-URL `system_root` is not checked and "
-                  "says so; the default-branch copy is as fresh as the last fetch"},
+                  "says so"},
     {"control": "A decision record a branch adds or changes must pass the link check", "function": "_decision_link_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
      "settings": ("architecture.system_root", "product.decisions_dir"),
@@ -195,7 +197,7 @@ ENFORCEMENT_GATES = (
                   "(`infra-components.json`) and the PR description names no accepted decision record whose "
                   "`applies_to` lists that component; anything it cannot read is a block",
      "condition": "on by default, for PR reviews of a goal with a work record; only listed names in manifests, "
-                  "Dockerfiles, compose files, charts and values are seen (not lockfiles, `docs/**` or `.sdlc/**`); "
+                  "Dockerfiles, Containerfiles, compose files, charts and values are seen (not lockfiles, `docs/**` or `.sdlc/**`); "
                   "`architecture.new_infra.exclude` is read from the local, agent-editable config, so the gate is as "
                   "strong as that file; a repository-URL `system_root` is not judged and says so; the default-branch "
                   "copy is as fresh as the last fetch"},
@@ -768,6 +770,12 @@ _PARK_STALE_RESUME_CONFLICT = "the automatic rebase could not apply cleanly"
 #: consecutive transient parks, and a DNS blip stamped "escalate_l1 — send this to a mid-senior
 #: engineer" in the review queue is exactly the noise #1185/#1240 exist to keep out.
 _STALE_RESUME_TRANSIENT = "likely transient (a network blip, a push race)"
+#: #2506: `merge()`'s "cannot tell" from the decision-record check (a fetch or a default-branch read failed, or a record
+#: cannot be read). A mechanics failure, so it is in MECHANICAL_PARK_PREFIXES below.
+_PARK_MERGE_RECORDS_UNJUDGED = "could not judge the decision records at merge"
+#: #2506: the refusal itself, both at `pr` and `merge`. A person's decision: loop.py's `_REASON_CLASS_RULES` reads it.
+ADR_RECORD_CHANGE = "this branch accepts or changes an accepted decision record"
+_FETCH_RETRY_PAUSE = 1                       # seconds before the one retry of a fetch (a ref lock another slot holds)
 
 MECHANICAL_PARK_PREFIXES = (
     _PARK_MERGEABILITY_UNKNOWN,
@@ -778,6 +786,7 @@ MECHANICAL_PARK_PREFIXES = (
     _PARK_BEHIND_RACE_EXHAUSTED,
     _PARK_STALE_RESUME_CONFLICT,
     _STALE_RESUME_TRANSIENT,
+    _PARK_MERGE_RECORDS_UNJUDGED,
     commit_signing.NEEDLE,      # #2135: a down commit signer is a machine fault, never a decision
 )
 
@@ -5698,21 +5707,41 @@ def _unquote_path(line):
     return line[1:-1].encode("ascii").decode("unicode_escape").encode("latin-1").decode("utf-8", "replace")
 
 
-def _branch_paths(path, remote, base, run):
-    """The paths this branch changes since the merge base, a rename counting at both. No pathspec: inherited
+def _branch_paths(path, base_ref, head, run):
+    """The paths `head` changes since its merge base with `base_ref`, a rename counting at both. No pathspec: inherited
     GIT_*_PATHSPECS settings can make git refuse one. C-quoted (no -z), so the output is ASCII and a file name in any
     encoding survives `run`'s strict decode."""
     listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
-                        f"{remote}/{base}...HEAD", "--"])
+                        f"{base_ref}...{head}", "--"])
     return [_unquote_path(line) for line in (listed or "").splitlines()]
 
 
-def _adr_record_refusal(sdlc_dir, rec, run):
+def _fetch_tracking(path, remote, branch, run, sleep=time.sleep):
+    """Fetch `branch` into `refs/remotes/<remote>/<branch>`, retried once (parallel slots share the refs, so a ref lock
+    can clash); the second failure raises. Both halves of the refspec are needed: without `+` a force-pushed branch is
+    rejected, and without the destination a narrowed clone writes only FETCH_HEAD."""
+    argv = ["git", "fetch", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"]
+    try:
+        run(path, argv)
+    except Exception:                             # noqa: BLE001 - idempotent, so one retry; then the caller refuses
+        sleep(_FETCH_RETRY_PAUSE)
+        run(path, argv)
+
+
+def _adr_record_refusal(sdlc_dir, rec, run, merge_head=None, sleep=time.sleep):
     """#665: None or the refusal for a branch that accepts a decision record, or changes, supersedes, deprecates, deletes
     or renames an accepted one (`decisions.change_refusals`); proposed drafts pass. Acceptance is a person's act: that
-    PR is opened outside `work.py pr`. A branch that touches no record costs one `git diff`. Cannot tell is refused."""
+    PR is opened outside `work.py pr`. Cannot tell is refused.
+
+    `pr` (no `merge_head`) judges `HEAD` against the refs as of the last fetch; a branch that touches no record costs one
+    `git diff`. `merge()` (#2506) passes the vetted head as `merge_head`: the base is fetched first, and the default
+    branch too when a record is touched."""
     decisions = _load("decisions")
     path, remote, base = rec["worktree"], rec["remote"], rec["base"]
+    at_merge = merge_head is not None
+    head = merge_head if at_merge else "HEAD"
+    # the full name at merge, so a local branch called `<remote>/<base>` cannot stand in for it
+    base_ref = f"refs/remotes/{remote}/{base}" if at_merge else f"{remote}/{base}"
     tail = (f" (nothing pushed). Unattended: run `git fetch {remote}`, then park the goal; do not retry.")
     try:
         url, adr = decisions.records_folder(sdlc_dir, path)
@@ -5721,7 +5750,9 @@ def _adr_record_refusal(sdlc_dir, rec, run):
             print(f"work: decision records live at {url}: not checked", file=sys.stderr)
         else:
             folders.append(adr)
-        touched = [name for name in _branch_paths(path, remote, base, run)
+        if at_merge:
+            _fetch_tracking(path, remote, base, run, sleep)
+        touched = [name for name in _branch_paths(path, base_ref, head, run)
                    if name.startswith(tuple(f"{folder}/" for folder in folders))]
         if not touched:
             return None
@@ -5731,18 +5762,25 @@ def _adr_record_refusal(sdlc_dir, rec, run):
         if not default:
             raise decisions.CannotTell("could not read the default branch")
         default_ref = f"refs/remotes/{remote}/{default}"
+        if at_merge and default != base:
+            _fetch_tracking(path, remote, default, run, sleep)
         run(path, ["git", "rev-parse", "--verify", default_ref])     # an unknown rev reads as "not there" below
-        merge_base = run(path, ["git", "merge-base", f"{remote}/{base}", "HEAD"])
-        specs = [f"{rev}:{name}" for name in touched for rev in (merge_base, "HEAD", default_ref)]
+        merge_base = run(path, ["git", "merge-base", base_ref, head])
+        specs = [f"{rev}:{name}" for name in touched for rev in (merge_base, head, default_ref)]
         blobs = decisions.read_blobs(path, specs)
         refused = decisions.change_refusals(
             [(name, *blobs[3 * i:3 * i + 3]) for i, name in enumerate(touched)])
-    except Exception as exc:                  # noqa: BLE001 - an unjudged record change is never pushed
+    except Exception as exc:                  # noqa: BLE001 - an unjudged record change is never pushed or merged
+        if at_merge:
+            return (f"REFUSED: {_PARK_MERGE_RECORDS_UNJUDGED}: {exc} (nothing merged); fix that (check `git fetch "
+                    f"{remote}` and `gh auth status`), then `/sigma-unpark` the goal or re-run `work.py merge` by hand")
         return f"REFUSED: cannot tell whether this branch changes an accepted decision record: {exc}{tail}"
     if not refused:
         return None
-    return (f"REFUSED: this branch accepts or changes an accepted decision record: {'; '.join(refused)}; a person "
-            f"opens that PR, not `work.py pr`{tail}")
+    if at_merge:
+        return (f"REFUSED: {ADR_RECORD_CHANGE}: {'; '.join(refused)}; a person merges that PR, not `work.py merge` "
+                "(nothing merged)")
+    return f"REFUSED: {ADR_RECORD_CHANGE}: {'; '.join(refused)}; a person opens that PR, not `work.py pr`{tail}"
 
 
 def _as_record_paths(path, folders, names):
@@ -5791,7 +5829,7 @@ def _decision_link_refusal(sdlc_dir, rec, run):
         if not folders:                       # both folders must still be named to know what "touched" means
             # a repository-URL system_root never gets here: `record_folders` returns for one without raising
             folders = [decisions.pdr_folder(sdlc_dir), decisions.records_folder(sdlc_dir, path)[1]]
-        touched = _as_record_paths(path, folders, _branch_paths(path, remote, base, run))
+        touched = _as_record_paths(path, folders, _branch_paths(path, f"{remote}/{base}", "HEAD", run))
     except Exception as exc:                  # noqa: BLE001
         return unknown(cannot or exc)
     blocking, warnings = [], []
@@ -5840,8 +5878,8 @@ def _decision_answer_refusal(sdlc_dir, config, rec, goal, run):
             return None
         name = _default_branch(path, run)
         if name and remote in remotes:
-            try:       # the explicit destination: a narrowed clone would otherwise write only FETCH_HEAD
-                run(path, ["git", "fetch", remote, f"+refs/heads/{name}:refs/remotes/{remote}/{name}"])
+            try:
+                _fetch_tracking(path, remote, name, run)
             except Exception as exc:                  # noqa: BLE001 - a stale default is never judged
                 return f"REFUSED: cannot fetch the default branch to read the decision records: {exc}{tail}"
         listed = run(path, ["git", "-c", "core.quotePath=true", "diff", "--name-only", "--no-renames",
@@ -10312,6 +10350,9 @@ def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
     """Three questions in the order that matters: may we merge, should we, and is anything actually
     enforcing the answer.
 
+    #2506: before any merge, arm or `auto_merge: off` return it refuses a branch that accepts a decision record or
+    changes an accepted one (`_adr_record_refusal`, after fetching; cannot tell is refused too).
+
     A line beginning `PARK:` means a human is needed and the caller records that reason. `PR #N
     merged (...)` is the one line after which the caller records `done` (#232: done means merged).
     Every other non-PARK line (`PR #N opened`, `auto-merge armed`, `... leaving PR #N for a human`,
@@ -10472,6 +10513,14 @@ def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
                               verdict=("pass" if rok else "block"), why=None if rok else rverdict)
     if not rok:
         return f"PARK: {rverdict}"
+    # #2506: before the `off` return, so no outcome -- left for a human, armed or merged -- follows a record change; on
+    # the head `gate()` read (after any BEHIND rebase), which is the one a merge would carry.
+    head = (ci["head_sha"] or "").strip()
+    if not head:
+        return f"PARK: {_PARK_NO_REMOTE_HEAD}"
+    refused = _adr_record_refusal(sdlc_dir, rec, run, merge_head=head, sleep=sleep)
+    if refused:
+        return "PARK: " + refused
     # #1637: the quality ratchet measures only before a merge or arm that will really happen, so the
     # two returns below that perform neither say it did not run (the gate is on but measured nothing).
     ratchet_skipped = (" — quality ratchet not run (no merge here)"

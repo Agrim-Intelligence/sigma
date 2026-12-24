@@ -4941,6 +4941,7 @@ _REASON_CLASS_RULES = (
     # #278: `work.rebase()`'s tree-guard refusal. Before "rebase deferred" and its own needle: nothing
     # conflicts -- the base holds a revert of the goal's own work, and a human decides what it means.
     (work.REBASE_WOULD_DROP, "needs_decision"),
+    (work.ADR_RECORD_CHANGE, "needs_decision"),     # #2506: a person accepts or changes a decision record
     ("rebase deferred", "merge_conflict"),
     ("conflicts with the base branch", "merge_conflict"),
     ("stale head", "merge_conflict"),
