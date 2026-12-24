@@ -32,3 +32,5 @@
 {"actor": "loop", "exit": "0", "goal": "2491", "kind": "verify_run", "ms": "5233407", "ok": "True", "thread": "main", "ts": "2026-12-24T11:15:29.966Z"}
 {"actor": "loop", "gate": "post_review", "goal": "2491", "kind": "gate", "thread": "main", "ts": "2026-12-24T11:16:49.671Z", "verdict": "pass"}
 {"actor": "loop", "detail": "PR #2529 approved by the loop's own review; not merged: the supervisor merges under the owner's ruling (awaiting merge)", "goal": "2491", "kind": "recorded", "result": "review", "thread": "main", "ts": "2026-12-24T11:17:01.687Z"}
+{"actor": "loop", "gate": "risk_security", "goal": "2491", "kind": "gate", "thread": "main", "ts": "2026-12-24T12:24:14.745Z", "verdict": "absent", "why": "risk-detect trigger fired (sensitive); no risk-skill verdict recorded"}
+{"actor": "loop", "exit": "0", "goal": "2491", "kind": "verify_run", "ms": "4971753", "ok": "True", "thread": "main", "ts": "2026-12-24T13:47:38.106Z"}
