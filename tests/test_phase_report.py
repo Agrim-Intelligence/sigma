@@ -4286,6 +4286,13 @@ def test_cost_verb_prints_per_phase_and_total(tmp_path):
     pr.marker_path(sdlc, "43").unlink()
     assert _cli(env, "end", str(sdlc), "43", "research", "--agent-id", "abc").returncode == 0
     assert "$24.00" in total_of("43") and "4,000,000" in total_of("43")
+    # a Codex read starts at a time: two windows of one agent, and two agents in one window, are
+    # each separate measurements
+    read = {"source": "codex", "tokens_in": 1, "tokens_out": 1, "cost_usd": None}
+    for agent, epoch in (("t", 100), ("t", 200), ("u", 100)):
+        pr._write_phase_cost(str(sdlc), "44", "research",
+                             {"phase": "research", "ts_start_epoch": epoch}, read, agent)
+    assert _mod("actionlog").cost_summary(str(sdlc), "44")["total"]["tokens"] == 6
 
 
 # ---- #395: the opt-in budget pause at a phase start -------------------------------------------

@@ -608,13 +608,20 @@ def test_cost_summary_counts_an_attempt_once(tmp_path):
         _cost_row(attempt="f", phase="goal", window="w", reason="stale"),
         _cost_row(attempt="g", phase="goal", agent_id="A", reason="marker gone"),
         _cost_row(attempt="h", phase="goal", window="w", agent_id="B", reason="no transcript"),
+        # none of these repeats a measurement, so each counts: the same agent in another window or
+        # phase; no agent and no window; another phase's window.
+        _cost_row(attempt="i", phase="goal", window="w2", agent_id="A", reason="no transcript"),
+        _cost_row(attempt="j", phase="implement", agent_id="A", reason="no transcript"),
+        _cost_row(attempt="k", reason="no transcript"),
+        _cost_row(attempt="l", phase="implement", window="w", reason="no transcript"),
     ]
     path.write_text("not json\n[1]\n" + "".join(json.dumps(r) + "\n" for r in rows))
     assert getattr(actionlog, "cost_summary", None) is not None
     summary = actionlog.cost_summary(d, "158")
-    assert summary["phases"].get("goal") == {"tokens": 3, "usd": 1.0, "priced": 1, "unpriced": 1}
-    assert summary["total"] == {"tokens": 26, "usd": 5.5, "priced": 4, "unpriced": 3}
-    assert summary["phases"]["research"] == {"tokens": 10, "usd": 1.0, "priced": 1, "unpriced": 0}
+    assert summary["phases"].get("goal") == {"tokens": 3, "usd": 1.0, "priced": 1, "unpriced": 2}
+    assert summary["total"] == {"tokens": 26, "usd": 5.5, "priced": 4, "unpriced": 7}
+    assert summary["phases"]["research"] == {"tokens": 10, "usd": 1.0, "priced": 1, "unpriced": 1}
+    assert summary["phases"]["implement"] == {"tokens": 0, "usd": None, "priced": 0, "unpriced": 2}
     assert summary["phases"]["plan"] == {"tokens": 13, "usd": 3.0, "priced": 1, "unpriced": 1}
     text = actionlog.format_cost_summary("158", summary)
     assert "at least $5.50" in text and "plan" in text
