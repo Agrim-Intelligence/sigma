@@ -123,8 +123,8 @@ in the graph; untracked files are counted and not read. Two builds of the same t
 | 4 | `--out` could not be written (missing folder, not a regular file, full disk); what was there is left as it was |
 
 Whether the graph should push function candidates at a goal is measured, not assumed:
-[the method and stop rule](graph-measurement.md), written before the first run. No run has been made, so there is
-no verdict.
+[the method and stop rule](graph-measurement.md), written before the first run. The
+[stage 1 results](graph-measurement-results.md) say **do not push**, for the one ranker that was measured.
 
 ### Asking it a narrow question
 
