@@ -24,6 +24,9 @@ person or an agent exported the value: it belongs in the environment's own setti
 which refusal is named. `goal_command_conflict` is the same question asked once at RECORD time
 (`acceptance.py record`); it can only REFUSE, never grant, and fails open on every doubt, because verify time
 stays the authority.
+
+#2535 adds a second, separate value, `SIGMA_TRUSTED_AFFECTED_SHA256`, asked only through `affected_refusal`: it
+approves one affected-only command template under its own hash domain, so neither value stands in for the other.
 """
 
 import collections
@@ -41,6 +44,10 @@ _KEY = "sigma.allowRepositoryShellCommands"
 
 TRUSTED_VERIFY_ENV = "SIGMA_TRUSTED_VERIFY_SHA256"
 _DOMAIN = "sigma-verify-approval/v1\n"
+#: #2535: the SEPARATE operator approval of the affected-only command template. Its own variable and hash domain, so
+#: neither value can stand in for the other.
+TRUSTED_AFFECTED_ENV = "SIGMA_TRUSTED_AFFECTED_SHA256"
+_AFFECTED_DOMAIN = "sigma-affected-approval/v1\n"
 _VALUE = re.compile(r"[0-9a-f]{64}")
 _IDENTITY = re.compile(r"\A[a-z0-9_.-]+/[a-z0-9_.-]+\Z")
 #: Committed files a host loads into the process environment declaratively. A tracked one that names
@@ -102,9 +109,14 @@ def refusal_message():
             "sigma.allowRepositoryShellCommands true` after inspecting the project")
 
 
-def approval_value(identity, command):
+def approval_value(identity, command, domain=_DOMAIN):
     """The value an operator sets in TRUSTED_VERIFY_ENV to approve ``command`` in repository ``identity``."""
-    return hashlib.sha256((_DOMAIN + identity + "\n" + command).encode("utf-8")).hexdigest()
+    return hashlib.sha256((domain + identity + "\n" + command).encode("utf-8")).hexdigest()
+
+
+def affected_approval_value(identity, template):
+    """The value an operator sets in TRUSTED_AFFECTED_ENV to approve the affected-only ``template``."""
+    return approval_value(identity, template, _AFFECTED_DOMAIN)
 
 
 class _GitFailed(Exception):
@@ -174,7 +186,8 @@ def _vetoed(path):
 
 def _names_variable(text):
     decoded = _ESCAPE.sub(lambda m: chr(int(m.group(1) or m.group(2) or m.group(3), 16)), text)
-    return TRUSTED_VERIFY_ENV.casefold() in decoded.casefold()
+    folded = decoded.casefold()
+    return any(name.casefold() in folded for name in (TRUSTED_VERIFY_ENV, TRUSTED_AFFECTED_ENV))
 
 
 def _matches(rel, patterns):
@@ -253,9 +266,30 @@ def _repository_sourced(path, found, roots):
 def environment_approval(path, commands, environ=None, roots=()):
     """-> (reason, detail). Only ("match", identity) approves; every other reason refuses. Nothing spawns until the
     value is well formed. Total: any exception is ("error", None)."""
+    return _approval(path, commands, environ, roots, TRUSTED_VERIFY_ENV, _DOMAIN)
+
+
+def affected_refusal(path, template, environ=None, roots=()):
+    """-> None only when the operator approved this exact affected-only ``template`` (#2535), else why not, as one
+    sentence that names no value, command or variable. The template must end in its one ``{files}`` slot, so what the
+    approval hashes is exactly the string the test paths are appended to. Total: any doubt is a refusal."""
+    try:
+        if (not isinstance(template, str) or template.count("{files}") != 1 or not template.endswith(" {files}")
+                or any(c in template for c in "\r\n\x00")):
+            return "the affected command is not one line ending in a single {files} slot, so it cannot be approved"
+        reason, _detail = _approval(path, [template], environ, roots, TRUSTED_AFFECTED_ENV, _AFFECTED_DOMAIN)
+        if reason == "match":
+            return None
+        return "the environment approval cannot cover the affected command (no matching separate approval: %s)" % reason
+    except Exception:                        # noqa: BLE001 - any doubt is a refusal
+        return "the affected command's approval could not be checked"
+
+
+def _approval(path, commands, environ, roots, var, domain):
+    """The clauses of one environment approval: variable `var`, hash domain `domain`."""
     try:
         env = os.environ if environ is None else environ
-        value = env.get(TRUSTED_VERIFY_ENV)
+        value = env.get(var)
         if value is None:
             return "unset", None
         if value == "":
@@ -279,7 +313,7 @@ def environment_approval(path, commands, environ=None, roots=()):
         sourced = _repository_sourced(path, found, roots)
         if sourced:
             return "repository-sourced", sourced
-        if all(approval_value(identity, c) == value for c in commands):
+        if all(approval_value(identity, c, domain) == value for c in commands):
             return "match", identity
         return "mismatch", identity
     except Exception:                        # noqa: BLE001 - any doubt is a refusal

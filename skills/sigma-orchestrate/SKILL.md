@@ -116,7 +116,7 @@ resumed, never restarted.
 
 ## 2. Resolve and acknowledge (read only)
 
-Turn the input into issue numbers:
+Turn input into issue numbers:
 
 - Numbers: as given.
 - A GitHub search: `gh api -X GET search/issues -f q="repo:<o>/<r> is:issue is:open <query>" -f per_page=100 --paginate --jq '.items[].number'`
@@ -172,8 +172,8 @@ For each in-scope goal gather one `goals.json` row (schema at the top of `${CLAU
   go-ahead screen which goals fell back to `*` or to their own file mentions, because that is what limits parallelism.
 - Model signals and needs-a-person signals ([launch § model](references/launch.md#model)).
 
-For more than ~15 goals, hand batches of 10-15 numbers to read-only subagents that return exactly these
-fields as JSON; check the claims yourself for each goal before you launch it.
+Over ~15 goals, give read-only subagents 10-15 numbers each, returning exactly these fields as JSON; check
+each goal's claims yourself before launching it.
 
 ## 4. Waves (read only)
 
@@ -210,6 +210,8 @@ Show the person, briefly:
   refused unattended starts. A local desktop supervisor gets the warning and the cloud-supervisor recommendation; no wake-up
   tool or no way to start sessions unattended is said plainly ("unattended mode is not possible here") and the batch runs
   at `checkpoint` instead. With the background launcher enabled, print `launchers.first_use_line` once per project.
+
+Offer [one feature branch](references/one-branch.md) here when it applies.
 
 `--dry-run`: stop here. Otherwise ask once and wait for a clear yes, unless `--yes`. A no ends the run with
 nothing written.

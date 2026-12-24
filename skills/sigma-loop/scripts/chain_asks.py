@@ -51,7 +51,8 @@ ELSEWHERE_OPTIONS = [WAIT_FOR_THEM, TAKE_OVER]
 ELSEWHERE_WAIT_ONLY = [WAIT_FOR_THEM]
 #: the kinds that are one decision each about named members, whose text is what the person decides on (a group
 #: question prints only "N questions share these options" and would hide it): the sheet never folds them into a group
-UNGROUPED = (PARK, BLOCKED, WAIT, ELSEWHERE, "irreversible", "closed_gate", "cross_unit")
+UNGROUPED = (PARK, BLOCKED, WAIT, ELSEWHERE, "irreversible", "closed_gate", "cross_unit",
+             "feature_branch")
 WHY_CHARS = 140
 NAMES_SHOWN = 8
 KEYS_ONLY_WHY = "(wording withheld: this repository's decision records are keys-only)"

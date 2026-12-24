@@ -32,8 +32,11 @@ injected (`run=`), the same `(cwd, argv) -> stdout` contract `feature_sync._run`
 and `work._run` all share, so a runner written here could be handed to any of them unchanged.
 """
 import importlib.util
+import json
 import pathlib
 import sys
+
+import pytest
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFINE_SCRIPTS = _ROOT / "skills" / "sigma-define" / "scripts"
@@ -1407,3 +1410,97 @@ def test_a_local_base_is_no_longer_the_source(tmp_path):
     assert _pushed(run) == "f" * 40 + ":refs/heads/feature/voice"
 
 
+
+
+# ------------------------------------------------------------------------------- adopting filed issues (#2535)
+
+
+class AdoptSource(FakeSource):
+    """`FakeSource` plus the body append `deps.mark` already uses."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.appended = []
+
+    def append_to_body(self, goal, marker):
+        self.appended.append((goal, marker))
+        self.bodies[goal] = self.bodies[goal].rstrip() + "\n\n" + marker + "\n"
+
+
+def _registry(tmp_path, unit="chain-7", open_=True):
+    sdlc = _sdlc(tmp_path)
+    directory = sdlc / "features" / "units"
+    directory.mkdir(parents=True)
+    (sdlc / "features" / "index.json").write_text(json.dumps(
+        {"schema": "sigma/features@1", "features": {unit: {"title": unit, "open": open_, "repos": {}}}}), encoding="utf-8")
+    return sdlc
+
+
+def _adopter(bodies, **kw):
+    kw.setdefault("repo_labels", {"feature:chain-7"})
+    return AdoptSource(bodies, **kw)
+
+
+def test_adopt_stamps_filed_issues_labels_them_and_is_idempotent(tmp_path):
+    sdlc = _registry(tmp_path)
+    src = _adopter({1: "Do a.", 2: "Do b.\n"})
+    report = define.adopt(src, sdlc, "CHAIN-7", [1, 2])
+    assert report["ok"] and report["unit"] == "chain-7", report
+    assert [features.parse_body(src.bodies[n]) for n in (1, 2)] == ["chain-7", "chain-7"]
+    assert src.attached == [(1, "feature:chain-7"), (2, "feature:chain-7")]
+    again = define.adopt(src, sdlc, "chain-7", [1, 2])
+    assert again["ok"] and len(src.appended) == 2, "a second run appends nothing"
+
+
+@pytest.mark.parametrize("unit, open_", [("other", True), ("chain-7", False)])
+def test_adopt_needs_a_registered_open_unit(tmp_path, unit, open_):
+    sdlc = _registry(tmp_path, unit, open_)
+    src = _adopter({1: "Do a."})
+    report = define.adopt(src, sdlc, "chain-7", [1])
+    assert not report["ok"] and "open unit" in report["why"]
+    assert src.appended == [] and src.attached == []
+
+
+@pytest.mark.parametrize("body, labels", [
+    ("Feature: other\nBranch: feature/other\n\nx", []),
+    ("x", ["feature:other"]),
+    ("Feature: a1\nFeature: b2\n", []),
+    ("```\nnever closed", []),
+])
+def test_adopt_skips_an_issue_it_cannot_stamp_cleanly_and_goes_on(tmp_path, body, labels):
+    sdlc = _registry(tmp_path)
+    src = _adopter({1: body, 2: "Do b."}, labels={1: labels})
+    report = define.adopt(src, sdlc, "chain-7", [1, 2])
+    assert not report["ok"]
+    assert report["issues"][0]["outcome"] != define.DECLARED and report["issues"][0]["why"]
+    assert report["issues"][1]["outcome"] == define.DECLARED
+    assert src.bodies[1] == body and [g for g, _ in src.attached] == [2]
+
+
+def test_adopt_reads_back_what_it_wrote(tmp_path):
+    sdlc = _registry(tmp_path)
+    src = _adopter({1: "Do a."})
+    src.append_to_body = lambda goal, marker: None            # the write silently lands nowhere
+    report = define.adopt(src, sdlc, "chain-7", [1])
+    assert not report["ok"] and report["issues"][0]["outcome"] == define.NOT_DECLARED
+
+
+def test_adopt_reports_an_unreadable_issue_and_a_source_with_no_label_surface(tmp_path):
+    sdlc = _registry(tmp_path)
+    report = define.adopt(_adopter({2: "b"}), sdlc, "chain-7", [1, 2])
+    assert [r["outcome"] for r in report["issues"]] == [define.UNREADABLE, define.DECLARED]
+
+    class NoLabels:
+        def append_to_body(self, goal, marker):
+            raise AssertionError("nothing may be written")
+    report = define.adopt(NoLabels(), sdlc, "chain-7", [1])
+    assert report["outcome"] == define.NOT_SUPPORTED
+
+
+def test_adopt_is_a_verb_of_the_cli(tmp_path, monkeypatch, capsys):
+    sdlc = _registry(tmp_path)
+    (sdlc / "config.json").write_text("{}", encoding="utf-8")
+    src = _adopter({"1": "Do a."})
+    monkeypatch.setattr(define.sources, "get_source", lambda *a, **k: src)
+    assert define.main(["define.py", "adopt", str(sdlc), "--unit", "chain-7", "--issues", "1"]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True

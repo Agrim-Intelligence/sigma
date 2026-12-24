@@ -24,8 +24,13 @@ new tests join the group when the goal lands on the feature branch. Nothing is w
 
 FAIL CLOSED: anything this module cannot judge returns `full: True` with a reason. Not a feature base, no plan or
 `## Test map`, a map entry that is UNTESTABLE / runner-form / missing on disk, a change to shared test or build config,
-a command without `{files}`, none configured and none derivable, a trust source other than the git-local grant (the environment approval hashes the
-verify command alone, so it cannot cover this one), or any exception.
+a command without `{files}`, none configured and none derivable, no verify trust, or any exception.
+
+Under the git-local grant the selection runs as above. Under the environment approval alone (#2535) it runs only with a
+SECOND, separate operator approval of the affected template (`shell_policy.affected_refusal`), only when every selected
+file is a plain `tests/.../test_*.py` path and the approved `verify.command` line does not leave it out
+(`environment_problem`). Without all of that: "the environment approval cannot cover the affected command" (or the
+specific doubt) and the full command. `addopts`/`testpaths` exclusions in pytest's ini files are not read.
 
 LIMITS (stated, not measured). Impact is the plan's declared Test map plus the group, not computed from imports: a
 coupling the plan did not declare is caught at the full landing run, not before. No speedup has been measured on a
@@ -33,9 +38,11 @@ large suite. The evidence this produces carries `scope: "affected"`, which `stat
 feature base, and `feature_land` re-runs the whole `verify.command` regardless of this setting.
 """
 import datetime
+import fnmatch
 import importlib.util
 import json
 import pathlib
+import posixpath
 import re
 import shlex
 import subprocess
@@ -137,6 +144,97 @@ def not_applicable_reason(config, base):
         return "verify.affected is off (enabled: false, or no verify block)"
     return ("the goal's base is not a feature branch (base: %s); write verify.affected.enabled: true to select there"
             % (base or "none"))
+
+
+# ---------------------------------------------------------------- #2535: the run under the environment approval only
+
+_APPENDABLE = re.compile(r"tests/(?:[A-Za-z0-9._-]+/)*test_[A-Za-z0-9._-]*\.py")
+#: pytest options that take their value as the NEXT word, so it is not read as a test path. An option missing here
+#: has its value read as a path, which can only force the full run.
+_TAKES_VALUE = frozenset(("-n", "-p", "-k", "-m", "-c", "-o", "-W", "-r", "--tb", "--maxfail", "--durations",
+                          "--rootdir", "--confcutdir", "--junitxml", "--cov", "--cov-report", "--timeout", "--dist",
+                          "--color", "--import-mode", "--log-level", "--capture", "--basetemp"))
+_EXCLUDERS = ("--ignore", "--ignore-glob", "--deselect")
+
+
+def appendable(name):
+    """Whether `name` may be appended to a command run under the environment approval: a plain test module under
+    `tests/`, with nothing a shell or pytest reads as anything else."""
+    return (_APPENDABLE.fullmatch(name) is not None
+            and not any(part in (".", "..") for part in name.split("/")))
+
+
+def _under_path(name, path):
+    path = posixpath.normpath(path)
+    return path == "." or name == path or name.startswith(path + "/")
+
+
+def _excluded(files, command):
+    """-> why appending `files` could run what the approved `command` leaves out, else None. Reads the command line
+    only: an `addopts` or `testpaths` exclusion in pytest's ini files is NOT seen (docs/threat-model.md)."""
+    if not isinstance(command, str) or not command or re.search(r"[;&|<>$`()#\r\n\x00]", command):
+        return "the approved verify command could not be read for exclusions"
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return "the approved verify command could not be split"
+    if words[:1] == ["pytest"]:
+        rest = words[1:]
+    elif len(words) > 2 and re.fullmatch(r"python[0-9.]*", words[0]) and words[1:3] == ["-m", "pytest"]:
+        rest = words[3:]
+    else:
+        return "the approved verify command is not a plain pytest call, so what it leaves out is unknown"
+    paths, excluded = [], []
+    queue = iter(rest)
+    for word in queue:
+        if word == "--":
+            paths.extend(queue)
+        elif word.startswith("@"):
+            return "the approved verify command reads arguments from a file"
+        elif word.startswith("--"):
+            flag, eq, value = word.partition("=")
+            if flag in _EXCLUDERS:
+                excluded.append((flag, value if eq else next(queue, "")))
+            elif any(full.startswith(flag) for full in _EXCLUDERS):
+                return "the approved verify command abbreviates an exclusion option"
+            elif not eq and flag in _TAKES_VALUE:
+                next(queue, None)
+        elif word.startswith("-"):
+            if word in _TAKES_VALUE:
+                next(queue, None)
+        else:
+            paths.append(word)
+    for name in files:
+        if paths and not any(_under_path(name, p) for p in paths):
+            return "a selected file is outside the paths the approved verify command names (%s)" % name
+        parts = name.split("/")
+        prefixes = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+        for flag, value in excluded:
+            if not value or value.startswith("/"):
+                return "the approved verify command has an exclusion that cannot be compared"
+            if flag == "--ignore":
+                hit = _under_path(name, value)
+            elif flag == "--deselect":
+                hit = _under_path(name, value.split("::")[0])
+            else:
+                glob = value[2:] if value.startswith("./") else value
+                hit = any(fnmatch.fnmatch(p, glob) or fnmatch.fnmatch("/root/" + p, glob) for p in prefixes)
+            if hit:
+                return "the approved verify command leaves a selected file out (%s)" % name
+    return None
+
+
+def environment_problem(template, files, approval, command):
+    """-> None when the affected run may happen on the environment approval alone, else why the full run is used.
+    `approval` is `shell_policy.affected_refusal` bound to the repository, `command` the approved verify.command. A
+    doubt about ONE file makes the whole run full: a file is never dropped from a run that still says affected-only."""
+    why = approval(template)
+    if why:
+        return why
+    bad = [name for name in files if not appendable(name)]
+    if bad:
+        return "a selected file is not a plain test module under tests/ (%r)" % bad[0]
+    return _excluded(files, command)
 
 
 def _full(reason):
@@ -365,9 +463,11 @@ def _map_files(plan, root, missing_ok=False):
     return files, None
 
 
-def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False):
+def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False, approval=None):
     """-> None when the feature does not apply (`applies`); else a dict `{full, files, omitted, command, reason, group}`.
-    `changed` is the list of paths the goal changed (None when it could not be read); `trust` the verify trust source."""
+    `changed` is the list of paths the goal changed (None when it could not be read); `trust` the verify trust source.
+    `approval` (#2535) is `shell_policy.affected_refusal` bound to this repository: under `environment` trust the
+    selection is used only when it and `environment_problem` both return None."""
     try:
         conf = applies(config, base)
         if conf is None:
@@ -379,7 +479,12 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
             return _full("the goal has no base branch")
         if unit == "":
             return _full("the feature unit name is not a plain name")
-        if trust != "git-local":
+        by_environment = trust == "environment" and approval is not None
+        if by_environment:
+            why = approval(conf["command"])
+            if why:
+                return _full(why)
+        elif trust != "git-local":
             return _full("the affected command runs only under the git-local grant (trust: %s)" % (trust or "none"))
         if plan is None:
             return _full("the goal has no plan")
@@ -435,6 +540,10 @@ def select(config, plan, root, sdlc_name, base, changed, trust, missing_ok=False
         files = sorted(mapped_all | group | always)
         if not files:
             return _full("nothing in the selection exists yet")
+        if by_environment:
+            why = environment_problem(conf["command"], files, approval, (config.get("verify") or {}).get("command"))
+            if why:
+                return _full(why)
         return {"full": False, "files": files, "omitted": len(gone), "omitted_why": gone, "reason": "affected-only",
                 "command": conf["command"].replace("{files}", shlex.join(files)), "group": len(group),
                 "always": len(always), "mapped": sorted(mapped), "from_map": from_map, "from_dirs": from_dirs,

@@ -252,6 +252,87 @@ def _environment_hint(sp, decision, project, command):
     return hint
 
 
+_AFFECTED_ROW = "affected-only verify will select"
+
+
+def _affected_row(sdlc_dir, config):
+    """#2535: would a goal on a `feature/` base run only its related tests in this checkout? -> a row, or None when
+    there is no verify.command or `verify.affected` does not apply. Never red (a full run is still a correct run); a
+    row that is not a `yes` is a WARN. Any failure to check is "could not be checked", never a yes."""
+    command = _block(config, "verify").get("command")
+
+    def row(text, warn=True):
+        out = {"name": _AFFECTED_ROW, "ok": True, "fix": text}
+        if warn:
+            out["level"] = "WARN"
+        return out
+
+    try:
+        conf = _load_loop_script("affected_tests").settings(config)
+        if conf is None:
+            return None
+        if "error" in conf:
+            return row("no: %s; verify runs the full command" % conf["error"])
+        sp = _load_loop_script("shell_policy")
+        sdlc = pathlib.Path(os.path.abspath(sdlc_dir))
+        roots = (sdlc.resolve().parent,)
+        source = sp.verify_decision(sdlc.parent, [command], roots=roots).source
+        if source == "git-local":
+            return row("yes, for a goal on a feature/ base; a run may still run full (its verify line says why)",
+                       warn=False)
+        if source == "environment":
+            refusal = sp.affected_refusal(sdlc.parent, conf["command"], roots=roots)
+            if refusal:
+                return row("no: %s; verify runs the full command (`doctor.py verify-approval --affected` prints the "
+                           "value for the operator to set)" % refusal)
+            return row("yes, for a goal on a feature/ base under the two environment approvals; a run may still run "
+                       "full, and landing the unit still needs the git-local grant", warn=False)
+        return row("no: no verify trust in this checkout, so `loop.py verify` refuses the command")
+    except Exception as exc:                 # noqa: BLE001 - a partial install is reported, never a yes
+        return row("could not be checked (%s)" % type(exc).__name__)
+
+
+def _verify_affected_approval(sdlc_dir):
+    """#2535 `doctor.py verify-approval --affected [sdlc_dir]`: the SECOND value, for the affected-only command
+    template. Prints the repository, the value and where the template comes from, never the template or the remote
+    URL. Exit 2 when there is no approvable template or no repository identity."""
+    try:
+        config = _cfg(sdlc_dir)
+        sp = _load_loop_script("shell_policy")
+        conf = _load_loop_script("affected_tests").settings(config)
+    except Exception as exc:                 # noqa: BLE001
+        print("verify-approval: cannot load sigma-loop's modules (%s)" % type(exc).__name__, file=sys.stderr)
+        return 2
+    template = (conf or {}).get("command")
+    if (not _block(config, "verify").get("command") or not isinstance(template, str)
+            or template.count("{files}") != 1 or not template.endswith(" {files}")
+            or any(c in template for c in "\r\n\x00")):
+        print("verify-approval: there is no affected-only command to approve: it needs verify.command, "
+              "verify.affected not turned off, and a one-line template ending in its single {files} slot (set in "
+              "verify.affected.command, or derived from a plain pytest verify.command)", file=sys.stderr)
+        return 2
+    identity = sp.repository_identity(pathlib.Path(os.path.abspath(sdlc_dir)).parent)
+    if identity is None:
+        print("verify-approval: this checkout's one local origin URL does not name an owner/name repository, so an "
+              "environment approval cannot apply here", file=sys.stderr)
+        return 2
+    try:
+        value = sp.affected_approval_value(identity, template)
+    except Exception as exc:                 # noqa: BLE001 - a template that is not one valid UTF-8 string
+        print("verify-approval: no value can be made for this template (%s)" % type(exc).__name__, file=sys.stderr)
+        return 2
+    block = _block(config, "verify").get("affected")
+    own = isinstance(block, dict) and block.get("command")
+    print("repository: " + identity)
+    print("%s=%s" % (sp.TRUSTED_AFFECTED_ENV, value))
+    print("Read the template first: %s in .sdlc/config.json (%s). Only the operator sets this, in the environment's "
+          "own settings, next to the verify approval; an agent never sets it. With it, a run may append repository "
+          "test paths to that exact command." % ("verify.affected.command" if own else "verify.command",
+                                                 "verify.affected.command" if own
+                                                 else "derived from verify.command"))
+    return 0
+
+
 def _verify_approval(sdlc_dir):
     """#2066 `doctor.py verify-approval [sdlc_dir]`: the value an operator sets in an environment's own settings to
     approve this checkout's verify.command for its repository. Prints the repository and the value, never the
@@ -5256,6 +5337,9 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
     # repository input: it is never put in the fix line. #2066: an operator's environment approval also counts.
     if verify.get("command"):
         out.append(_verify_trust_row(pathlib.Path(os.path.abspath(sdlc_dir)).parent, verify.get("command")))
+        affected = _affected_row(sdlc_dir, cfg)
+        if affected:
+            out.append(affected)
 
     # A backlog cross-check whose park_threshold sits BELOW its candidate threshold parks EVERYTHING it
     # finds — the opposite of "confident hits only". Flag it (only when the feature is actually on).
@@ -7895,7 +7979,7 @@ def features(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None):
 
 
 USAGE = ("usage: doctor.py check [sdlc_dir] [--progress] | features [sdlc_dir] | hygiene [sdlc_dir] [repo_root]"
-         " | rules [sdlc_dir] [repo_root] | verify-approval [sdlc_dir]")
+         " | rules [sdlc_dir] [repo_root] | verify-approval [--affected] [sdlc_dir]")
 
 
 def main(argv):
@@ -7903,7 +7987,10 @@ def main(argv):
         print(USAGE)
         return 0
     if len(argv) >= 2 and argv[1] == "verify-approval":
-        return _verify_approval(argv[2] if len(argv) > 2 else ".sdlc")
+        rest = argv[2:]
+        if rest[:1] == ["--affected"]:
+            return _verify_affected_approval(rest[1] if len(rest) > 1 else ".sdlc")
+        return _verify_approval(rest[0] if rest else ".sdlc")
     if len(argv) >= 2 and argv[1] == "features":
         for name, state, enable in features(argv[2] if len(argv) > 2 else ".sdlc"):
             print(f"  {name}: {state}\n      enable/change: {enable}")

@@ -112,6 +112,21 @@ Its ceiling is the operator-versus-agent line:
   and a git location variable refuses.
 - The approval binds the command text, not the files it runs.
 
+**The affected-only command (#2535).** A second environment value approves one command template, ending in its
+single `{files}` slot, under its own hash domain; it never substitutes for the verify approval, and neither
+substitutes for it. The selected paths are appended to that template, so each one must be a plain
+`tests/**/test_*.py` path, and the approved `verify.command` must not name paths around it or exclude it
+(`--ignore`, `--ignore-glob`, `--deselect`). The before run applies the same checks. Residuals:
+- Repository content (the plan's Test map, `tools/test_deps.json`, the group files) picks which tests run, so a
+  green subset is weaker evidence than a full green.
+- An appended test file runs code the branch wrote, as the full run would; the claim that a subset adds no new
+  code is not made.
+- Exclusions written as `testpaths` or `addopts` in pytest's ini files are NOT seen.
+- An option that takes a separate value and is not on Sigma's list has that value read as a path, which only
+  forces the full run.
+- Nothing forces the full run before someone merges the feature branch into the base by hand. `feature_land.py`
+  runs it, and only under the git-local grant.
+
 Setup, refusals and residuals:
 [cloud sessions](cloud-sessions.md#cloud-environment-setup).
 

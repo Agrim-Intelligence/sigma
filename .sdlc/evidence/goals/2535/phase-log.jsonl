@@ -18,3 +18,7 @@
 {"actor": "agent", "goal": "2535", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T15:25:59.586Z"}
 {"actor": "loop", "detail": "the issue's Done when no longer matches the recorded original criteria; the record wins and the agent never edits it: a person restores the issue's `## Done when` to match the record, or, to change the criteria, closes this goal and files a new one", "goal": "2535", "kind": "recorded", "result": "parked", "thread": "main", "ts": "2026-12-24T15:36:15.700Z"}
 {"actor": "loop", "goal": "2535", "kind": "claimed", "thread": "main", "ts": "2026-12-24T15:37:07.319Z"}
+{"actor": "loop", "goal": "2535", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-24T17:03:46.430Z"}
+{"actor": "agent", "goal": "2535", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T17:03:46.647Z"}
+{"actor": "agent", "goal": "2535", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T18:02:19.179Z"}
+{"actor": "loop", "agent_id": "aa7b6cadf8a2d2997", "cost": "unavailable", "goal": "2535", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T18:02:19.523Z", "verified": "transcript"}
