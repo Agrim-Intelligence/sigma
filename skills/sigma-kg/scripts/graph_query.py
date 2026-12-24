@@ -163,6 +163,11 @@ def spelled(seed, view):
     return path + mark + name
 
 
+def goal_ref(node_id):
+    """A goal's number or local id. Its node name may be its title (#2491), so it is read from the id."""
+    return node_id.split("#", 1)[1]
+
+
 def match(nodes, seed):
     """(sorted node ids, found only by ignoring case). The first tier with a hit wins for this seed: exact
     id or path (a function also as `path::qualname`); then basename, stem, function qualname or its last part, goal number; then both again
@@ -181,7 +186,7 @@ def match(nodes, seed):
             return key in (fold(base), fold(posixpath.splitext(base)[0]))
         if node["type"] == "Function":
             return key in (fold(name), fold(name.rsplit(".", 1)[-1]))
-        return fold(name) == (fold(number) if node["type"] == "Goal" else None)
+        return node["type"] == "Goal" and fold(goal_ref(node["id"])) == fold(number)
 
     for folded, fold in ((False, str), (True, str.casefold)):
         key = fold(seed)
@@ -311,8 +316,8 @@ class Cited:
             lines = [line for key, found in self.graph.edges.items() if key[1] == node_id
                      for line, file, *_rest in found["evidence"] if file == record]
             item.update(self.cite(record, min(lines, default=1), "resolved", "doc"))
-            if node["type"] == "Goal" and node["name"].isdigit():
-                item["issue"] = int(node["name"])
+            if node["type"] == "Goal" and goal_ref(node_id).isdigit():
+                item["issue"] = int(goal_ref(node_id))
         return item
 
     def edge(self, key):
@@ -495,7 +500,7 @@ def _where(item):
 
 
 def _node_line(node):
-    name = "goal #%s" % node["name"] if node["type"] == "Goal" else _bare(node["id"])
+    name = "goal #%s" % goal_ref(node["id"]) if node["type"] == "Goal" else _bare(node["id"])
     issue = "  issue #%d" % node["issue"] if "issue" in node else ""
     return "node %s %s  %s%s" % (node["type"], name, _where(node), issue)
 
@@ -532,11 +537,11 @@ def _who(cited, matched, budget):
         first = cited.cite(file, at, confidence, origin)
         relations = ",".join(sorted({k[0] for k in keys}, key=RELATIONS.index))
         targets = ", ".join(sorted({_bare(k[2]) for k in keys}))
-        node = graph.nodes[source]
         head = "%s:%d  %s  %s" % (file, at, relations, targets)
-        if node["type"] == "Goal":
-            issue = "  issue #%s" % node["name"] if node["name"].isdigit() else ""
-            head = "goal #%s  %s%s" % (node["name"], head, issue)
+        if graph.nodes[source]["type"] == "Goal":
+            number = goal_ref(source)
+            issue = "  issue #%s" % number if number.isdigit() else ""
+            head = "goal #%s  %s%s" % (number, head, issue)
         tail = "  confidence=%s source=%s staleness=%s" % (confidence, origin, first["staleness"])
         tail += "  %s" % first["note"] if "note" in first else ""
         return head + tail + ("  +%d more" % (len(evidence) - 1) if len(evidence) > 1 else "")
@@ -548,8 +553,7 @@ def _who(cited, matched, budget):
 
     notes = []
     for node in filter(record, matched):
-        name = graph.nodes[node]["name"]
-        name = "#" + name if graph.nodes[node]["type"] == "Goal" else name
+        name = "#" + goal_ref(node) if graph.nodes[node]["type"] == "Goal" else graph.nodes[node]["name"]
         notes.append("`who` takes files and functions; %s is a goal or its record. To see what it names: "
                      "graph.py find %s" % (name, shlex.quote(name)))
     matched = [n for n in matched if not record(n)]
@@ -605,9 +609,15 @@ def answer(verb, seeds, depth, budget, directory, G):
     checkout, graph = made.checkout, made.graph
     cited = Cited(G, made)
     matched, unmatched, checks, functions = [], [], [], []
+    # A goal no plan or research record names (known from the map or from commits, #2491) has no file and
+    # line to cite, and neither has a Feature node no decision record governs: neither is answered from.
+    governed = {key[2] for key in graph.edges if key[0] == "governs"}
+    citable = {node_id: node for node_id, node in graph.nodes.items()
+               if node["type"] in ("File", "Function") or node_id in graph.records
+               or node["type"] in ("Repo", "Feature") and node_id in governed}
     used = {key[2] for key in graph.edges if key[0] != "contains"}         # what something imports or names
     for raw, seed in zip(seeds, cleaned):
-        found, folded = match(graph.nodes, spelled(raw, checkout.view))
+        found, folded = match(citable, spelled(raw, checkout.view))
         if any(graph.nodes[n]["type"] == "Function" for n in found):
             functions.append(term_of(seed, checkout.repo))
         if found:
@@ -706,7 +716,7 @@ def _refuse(verb, seeds, cleaned, checkout, G):
     if verb == "why":
         print("not answerable: `why` does not read the graph's decision records yet")
     else:
-        print("not answerable: the graph has no changed edges (#2491)")
+        print("not answerable: `history` does not read `changed` edges yet")
         print("`who` shows the goal records that planned or reused a file; a plan is not history.")
     for command in dict.fromkeys(_checks_without_a_build(verb, raw, term_of(seed, checkout.repo), checkout, G)
                                  for raw, seed in zip(seeds, cleaned)):

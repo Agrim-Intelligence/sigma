@@ -347,7 +347,7 @@ def test_a_query_that_reaches_decision_nodes_cites_each_one(tmp_path):
     for term in ("src/a.py", "ADR:proj/" + ONE, "Repo:proj", "PDR:proj/" + ONE):
         code, out, err = cli(root, "find", term, "--depth", "3")
         assert code == 0 and "node " in out, (term, code, out, err)
-    code, out, err = cli(root, "find", "Feature:proj/voice")
+    code, out, err = cli(root, "find", "Feature:proj#voice")
     assert code == 0 and "node Feature " in out, (code, out, err)
     code, out, err = cli(root, "find", "src/a.py", "--depth", "2")
     lines = [line for line in out.splitlines() if line.startswith("node ")]
@@ -622,12 +622,12 @@ def test_governs_and_supersedes_edges(tmp_path):
     repo_id = "Repo:proj"
     two = "ADR:proj/" + TWO
     assert {b for a, b in links(frag, "governs") if a == two} == {
-        "File:proj/src/a.py", "File:proj/src/b.py", "File:proj/src/notes.txt", "Feature:proj/Billing", repo_id}
+        "File:proj/src/a.py", "File:proj/src/b.py", "File:proj/src/notes.txt", "Feature:proj#Billing", repo_id}
     assert {b for a, b in links(frag, "governs") if a == "ADR:proj/" + ONE} == {"File:proj/src/a.py"}
     for stem in (ONE, TWO, "2026-03-03-n"):                  # everything, a symlink-only path, nothing declared
         assert {b for a, b in links(frag, "governs") if a == "PDR:proj/" + stem} == {repo_id}
     assert links(frag, "supersedes") == {(two, "ADR:proj/" + ONE)}
-    assert {n["id"] for n in frag["nodes"] if n["type"] in ("Repo", "Feature")} == {repo_id, "Feature:proj/Billing"}
+    assert {n["id"] for n in frag["nodes"] if n["type"] in ("Repo", "Feature")} == {repo_id, "Feature:proj#Billing"}
     assert nodes(frag)["PDR:proj/" + TWO].get("unplaced") is None, "a fallback to Repo is not unplaced"
     lines = {(e["from"], e["to"]): e["evidence"][0]["line"] for e in frag["edges"]
              if e["type"] in ("governs", "supersedes")}

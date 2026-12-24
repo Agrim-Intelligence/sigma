@@ -649,6 +649,8 @@ def resolve(sdlc_dir, config, number, answers, decision, source=None, run=None, 
     Returns `{"number", "decision", "outcome", "detail"}` -- `outcome` is
     `unparked`/`kept-parked`/`would`/`failed`."""
     source = source or sources.GitHubSource(config, run=run)
+    if apply:                                  # #2484: record only; a dry run writes nothing
+        source.record_dir = sdlc_dir
     n = str(number)
     if not _github(source):
         return {"number": n, "decision": decision, "outcome": "failed",
@@ -732,9 +734,11 @@ def resolve(sdlc_dir, config, number, answers, decision, source=None, run=None, 
         # close is written; those come only from the landed path below.
         _comment(source, n, block)
         _append_block(source, n, data.get("body") or "", block)
+        logged = decision_record.note(sdlc_dir, _built(n, "unpark", answers, data, kind,
+                                                       "label write did not land"))["error"]
         return {"number": n, "decision": decision, "outcome": "failed",
                 "detail": "label write did not land: %s — the answers were recorded, so re-running "
-                          "this will not ask them again" % sources._fx(exc)}
+                          "this will not ask them again" % sources._fx(exc) + ("; " + logged if logged else "")}
     detail = triage._swap_detail(add, remove)
     if not source._set_board_status(n, source.col["ready"]) and source.board_active:
         detail += ("; the label landed but the board card did not move to %r — move it by hand if "
@@ -747,6 +751,15 @@ def resolve(sdlc_dir, config, number, answers, decision, source=None, run=None, 
 def _declared_kind(data):
     """The kind a trusted park or declaration comment declared (the newest wins), else `unknown`."""
     return qkind.resolve(data.get("comments") or [], goal=data.get("number")) or "unknown"
+
+
+def _built(number, gesture, answers, data, kind, reason):
+    """The plain decision record of one unpark gesture, before the extras only the records part adds."""
+    return decision_record.build(gesture, number, kind or _declared_kind(data),
+                                 (answers or {}).get(CLOSING_QUESTION["id"]) or gesture, reason,
+                                 decision_record.how_for(gesture),
+                                 area=decision_record.area_of(data.get("labels")),
+                                 hardstop_class=qkind.resolve_hardstop(data.get("comments") or [], goal=number))
 
 
 def _comment_decision(sdlc_dir, config, source, number, text, gesture, answers, data, kind=None, rule_id=None,
@@ -765,13 +778,8 @@ def _comment_decision(sdlc_dir, config, source, number, text, gesture, answers, 
     warn = ""
     try:
         if decision_record.enabled(config):
-            choice = (answers or {}).get(CLOSING_QUESTION["id"]) or gesture
             kind = kind or _declared_kind(data)
-            rec = decision_record.build(gesture, number, kind, choice,
-                                        _substantive_reason(answers), decision_record.how_for(gesture),
-                                        area=decision_record.area_of(data.get("labels")),
-                                        hardstop_class=qkind.resolve_hardstop(data.get("comments") or [],
-                                                                              goal=number))
+            rec = _built(number, gesture, answers, data, kind, _substantive_reason(answers))
             ans = route_answer(kind, answers)
             if rule_id:                                 # #1496: the person was shown this rule's recommendation
                 rec["rule_id"], rec["shown"] = str(rule_id), True
@@ -800,7 +808,12 @@ def _comment_decision(sdlc_dir, config, source, number, text, gesture, answers, 
             _comment(source, number, text)
         return "; decision record failed: %s" % exc
     _comment(source, number, text)
-    return ""
+    try:                                                # #2484: records closed, the local log only
+        logged = decision_record.note(sdlc_dir, _built(number, gesture, answers, data, kind,
+                                                       _substantive_reason(answers)))["error"]
+    except Exception as exc:                            # noqa: BLE001 - never break the gesture
+        logged = "decision not logged: %s" % exc
+    return "; " + logged if logged else ""
 
 
 def declare(sdlc_dir, config, number, kind, source=None, run=None):

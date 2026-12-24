@@ -7,8 +7,9 @@
        graph.py -h | --help
 
 Build a local graph of one git checkout: files, Python functions, imports, declared loader names, the
-paths each plan and research record names, and every ADR and PDR file with what it governs and
-supersedes. No model and no network call. DIR (default `.`) is any path in
+paths each plan and research record names, every ADR and PDR file with what it governs and supersedes,
+the goals the dependency map last read, and the files each goal's commits changed on the default branch. No
+model and no network call. DIR (default `.`) is any path in
 the checkout. Tracked files are read from the working tree; untracked files are counted, not read. The
 output is a sysgraph fragment (docs/system-graph.md); `--out` writes its canonical bytes.
 
@@ -507,7 +508,8 @@ class Graph:
 
     def __init__(self, repo, extracted_at, loaders, check):
         self.repo, self.extracted_at, self.loaders, self.check = repo, extracted_at, loaders, check
-        self.nodes, self.edges, self.unresolved = {}, {}, {}
+        self.nodes, self.edges, self.unresolved, self.fact_edges = {}, {}, {}, {}
+        self.documented = set()                     # goal numbers a plan or research file is named for
         self.records = {}               # goal or decision id -> the files that name it (a decision: its record)
         self.external, self.unnamed_docs, self.long_qualnames, self.steps = 0, 0, 0, 0
 
@@ -516,8 +518,15 @@ class Graph:
         if self.steps % CHECK_EVERY == 0:
             self.check()
 
-    def _file_id(self, path):
+    def file_id(self, path):
         return "File:%s/%s" % (self.repo, path)
+
+    def fact_edge(self, etype, source_id, target_id, evidence, keep=MAX_EVIDENCE):
+        """An edge whose evidence is a commit or an issue, not a file line. The first `keep` stay."""
+        self._tick()
+        found = self.fact_edges.setdefault((etype, source_id, target_id), [])
+        if len(found) < keep and evidence not in found:
+            found.append(evidence)
 
     def _edge(self, etype, source_id, target_id, source, file, line, blob, confidence="resolved"):
         self._tick()
@@ -525,14 +534,15 @@ class Graph:
         edge["evidence"].add((line, file, blob, source, confidence))
         return edge
 
-    def assemble(self, files, report=None, algorithm="sha1"):
-        """`files`: the parsed files as {path, kind, blob, facts}. `report`: the decision records, or None."""
+    def assemble(self, files, after=None, report=None, algorithm="sha1"):
+        """`files`: the parsed files as {path, kind, blob, facts}. `after(graph)` adds what is not in a file,
+        before the fragment is made. `report`: the decision records, or None."""
         self.check()
         self.paths = {f["path"] for f in files}
         self.functions = {}             # path -> [(start, end, id)]
         self.modules, self.local_names, self.stems = {}, set(), {}
         for f in files:
-            self.nodes[self._file_id(f["path"])] = {"id": self._file_id(f["path"]), "type": "File",
+            self.nodes[self.file_id(f["path"])] = {"id": self.file_id(f["path"]), "type": "File",
                                                     "name": f["path"]}
             if f["path"].endswith(".py"):
                 self._index_module(f["path"])
@@ -550,6 +560,8 @@ class Graph:
                 self._document(f)
         if report is not None:
             self._decisions(report.records, algorithm)
+        if after is not None:
+            after(self)
         self.check()
         return self.fragment()
 
@@ -603,19 +615,20 @@ class Graph:
             if kind == "repo":
                 targets.append(repo_id)
             elif kind == "feature":
-                target = "Feature:%s/%s" % (repo_id[len("Repo:"):], value)
-                self.nodes[target] = {"id": target, "type": "Feature", "name": value}
+                target = "Feature:%s#%s" % (repo_id[len("Repo:"):], value)     # graph_goals' id (#2491)
+                self.nodes.setdefault(target, {"id": target, "type": "Feature", "name": value})
                 targets.append(target)
             elif value in self.paths:              # a tracked symlink or submodule has no File node
-                targets.append(self._file_id(value))
+                targets.append(self.file_id(value))
         for target in targets or [repo_id]:
             if target == repo_id:       # only when governed: a Repo node with no edge would have no line to cite
                 self.nodes.setdefault(repo_id, {"id": repo_id, "type": "Repo", "name": repo_id[len("Repo:"):]})
             self._edge("governs", node_id, target, "doc", one["path"], one["lines"]["applies_to"], blob)
 
     def fragment(self):
-        edges = []
-        for (etype, source_id, target_id), found in sorted(self.edges.items()):
+        edges = [{"type": etype, "from": source_id, "to": target_id, "evidence": list(evidence)}
+                 for (etype, source_id, target_id), evidence in self.fact_edges.items()]
+        for (etype, source_id, target_id), found in self.edges.items():
             evidence = [{"source": source, "file": file, "line": line, "blob": blob,
                          "extracted_at": self.extracted_at, "confidence": confidence}
                         for line, file, blob, source, confidence in sorted(found["evidence"])[:MAX_EVIDENCE]]
@@ -623,6 +636,7 @@ class Graph:
             if found["capabilities"]:
                 edge["capabilities"] = sorted(found["capabilities"])[:MAX_CAPABILITIES]
             edges.append(edge)
+        edges.sort(key=lambda e: (e["type"], e["from"], e["to"]))
         return {"sysgraph_version": "1.1", "repo": self.repo,
                 "nodes": [self.nodes[key] for key in sorted(self.nodes)], "edges": edges}
 
@@ -640,7 +654,7 @@ class Graph:
             if d["kind"] == "class":
                 node["kind"] = "class"
             self.nodes[node_id] = node
-            parent = ids.get(d["parent"], self._file_id(path))
+            parent = ids.get(d["parent"], self.file_id(path))
             self._edge("contains", parent, node_id, "static", path, d["line"], f["blob"], "exact")
             ids[d["name"]] = node_id
             found.append((d["line"], d["end"], node_id))
@@ -713,7 +727,7 @@ class Graph:
         for imported in f["facts"]["imports"]:
             for outcome, target in self._targets(f["path"], imported):
                 if outcome == "file":
-                    self._edge("imports", self._file_id(f["path"]), self._file_id(target), "static",
+                    self._edge("imports", self.file_id(f["path"]), self.file_id(target), "static",
                                f["path"], imported["line"], f["blob"])
                 elif outcome == "external":
                     self.external += 1
@@ -761,7 +775,7 @@ class Graph:
             if kind:
                 _count(self.unresolved, kind)
             else:
-                self._edge("imports", self._file_id(f["path"]), self._file_id(target), "static", f["path"],
+                self._edge("imports", self.file_id(f["path"]), self.file_id(target), "static", f["path"],
                            call["line"], f["blob"])
 
     def _document(self, f):
@@ -770,6 +784,8 @@ class Graph:
             self.unnamed_docs += 1
             return
         goal_id = "Goal:%s#%s" % (self.repo, goal)
+        if goal.isdigit() and len(goal) <= 9:
+            self.documented.add(int(goal))
         self.nodes[goal_id] = {"id": goal_id, "type": "Goal", "name": goal}
         self.records.setdefault(goal_id, set()).add(f["path"])
         if f["kind"] == "plan":
@@ -791,7 +807,7 @@ class Graph:
         if target is None:
             _count(self.unresolved, "planned_path")
             return
-        self._edge("planned", goal_id, self._file_id(target), "doc", f["path"], line, f["blob"])
+        self._edge("planned", goal_id, self.file_id(target), "doc", f["path"], line, f["blob"])
 
     def _reused(self, goal_id, f, row):
         if row["decision"].strip().lower() not in ("reuse", "extend"):
@@ -802,7 +818,7 @@ class Graph:
         if path is None:
             _count(self.unresolved, "reuse_evidence")
             return
-        target = self._file_id(path)
+        target = self.file_id(path)
         if ranged:
             start = int(ranged.group(2))
             end = int(ranged.group(3) or start)
@@ -987,7 +1003,8 @@ def _write_out(out, data):
             os.unlink(partial)
 
 
-def assemble(start, sample=None, peak=_peak_bytes, runner=subprocess.run, serialise=True):
+def assemble(start, sample=None, peak=_peak_bytes, runner=subprocess.run, serialise=True,
+             now=time.time):
     """Build the graph of one view and print nothing: what `build` reports and what a query reads. `data` is
     the canonical bytes when `serialise` and the fragment is valid; `complete` is False when the memory
     budget stopped any stage, and `partial` also when a file was too large for it."""
@@ -1034,6 +1051,14 @@ def assemble(start, sample=None, peak=_peak_bytes, runner=subprocess.run, serial
         if peak() >= budget:
             raise _OverBudget()
 
+    goals = _load("graph_goals", SCRIPTS)
+
+    def git(args):
+        return _git(checkout.view, args, checkout.runner)
+
+    known = goals.read(checkout, now())
+    shallow = goals.shallow(git)
+    history = []
     loaders, rejected = _load("kg", SCRIPTS).loader_names(checkout.main / ".sdlc")
     graph = Graph(checkout.repo, extracted_at, frozenset(loaders), check)
     decided, why_not = _decision_report(checkout)
@@ -1042,7 +1067,11 @@ def assemble(start, sample=None, peak=_peak_bytes, runner=subprocess.run, serial
         sysgraph = _load("sysgraph", SCRIPTS)
         schema = sysgraph.load_schema(1)
         try:
-            fragment = graph.assemble(files, decided, algorithm)
+            def after(assembled):
+                goals.add(assembled, known)
+                history.extend(goals.changes(assembled, git, known, shallow))
+
+            fragment = graph.assemble(files, after, decided, algorithm)
             if not counts["skipped"].get("too_large"):
                 findings = sysgraph.validate(fragment, schema)
                 check()
@@ -1054,13 +1083,15 @@ def assemble(start, sample=None, peak=_peak_bytes, runner=subprocess.run, serial
     return types.SimpleNamespace(
         checkout=checkout, graph=graph, fragment=fragment, data=data, findings=findings, files=files,
         counts=counts, languages=languages, algorithm=algorithm, rejected=rejected, store_line=store_line,
-        total=total, budget=budget, complete=complete, parsed_all=parsed_all, decided=decided, why_not=why_not,
+        known=known, history=history, shallow=shallow, total=total, budget=budget, complete=complete,
+        parsed_all=parsed_all, decided=decided, why_not=why_not,
         partial=not complete or bool(counts["skipped"].get("too_large")))
 
 
-def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run):
+def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run, now=time.time):
     """The `build` command. `sample` and `peak` are the two memory readings, injectable for tests."""
-    made = assemble(start, sample, peak, runner)
+    made = assemble(start, sample, peak, runner, now=now)
+    goals, known, history, shallow = _load("graph_goals", SCRIPTS), made.known, made.history, made.shallow
     checkout, graph, fragment, counts = made.checkout, made.graph, made.fragment, made.counts
     languages, rejected, budget = made.languages, made.rejected, made.budget
     complete, parsed_all, total, findings, data = (made.complete, made.parsed_all, made.total, made.findings,
@@ -1076,6 +1107,7 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
              "external imports: %d" % graph.external, "untracked: %d" % checkout.untracked_count()]
     if rejected:
         extra.append("rejected loader names: %d" % rejected)
+    extra += [goals.goals_line(known), *history, *([goals.SHALLOW_LINE] if shallow else [])]
     extra += ["peak memory: %d MiB  budget: %d MiB" % (peak() >> 20, budget >> 20), made.store_line]
     print("\n".join(_summary(fragment, counts, extra) + _decision_lines(made.decided, made.why_not,
                                                                        False if fragment is None else fragment)))
@@ -1110,6 +1142,9 @@ def status(start, runner=subprocess.run):
     store_dir = checkout.main / stores.STORE_REL
     path = store_dir / stores.STORE_FILES[0]
     print("store: %s" % path)
+    goals = _load("graph_goals", SCRIPTS)
+    if goals.shallow(lambda args: _git(checkout.view, args, checkout.runner)):
+        print(goals.SHALLOW_LINE)
     why = stores.refusal(checkout)
     if why:
         print("state: %s (%s)" % ("not ignored" if why.endswith("ignored by git") else "refused", why))

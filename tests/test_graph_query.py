@@ -14,7 +14,7 @@ import sys
 
 import pytest
 
-from test_graph import G, commit, git, posix_only, repo, write
+from test_graph import G, GOOD_ENTRY, commit, git, posix_only, repo, stored, write
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "skills" / "sigma-kg" / "scripts"
@@ -625,7 +625,7 @@ def test_why_and_history_refuse_and_log_nothing(tmp_path):
     out = verb(root, "why", NONSENSE, code=5)
     assert "not answerable: `why` does not read the graph's decision records yet" in out and "check: git -C " in out
     out = verb(root, "history", NONSENSE, code=5)
-    assert "not answerable: the graph has no changed edges (#2491)" in out and "`who`" in out
+    assert "not answerable: `history` does not read `changed` edges yet" in out and "`who`" in out
     assert gaps(root) == [] and not (root / ".sdlc").exists()          # nothing is built either
 
 
@@ -900,3 +900,18 @@ def test_a_closed_pipe_leaves_no_traceback(tmp_path):
         child.stdout.close()
         err = child.stderr.read().decode()
         assert child.wait(timeout=120) == 0 and err == "", (child.returncode, err)
+
+
+@posix_only
+def test_titled_goals_are_found_by_number_and_goals_without_records_are_not_matched(tmp_path):
+    """#681 with #2491: a goal's name is now its title, and some goals have no plan or research record."""
+    root = repo(tmp_path, {"a.py": "x = 1\n", ".sdlc/plans/7.md": "## Files\n\n- `a.py`\n"}, ignore=IGNORE)
+    write(root, {".sdlc/state/dag-goals.json": stored(
+        {"7": GOOD_ENTRY, "8": dict(GOOD_ENTRY, title="Only the map knows me")})})
+    out = verb(root, "find", "7")
+    assert "node Goal goal #7  .sdlc/plans/7.md:" in out and "issue #7" in out, out
+    assert "edge planned goal #7 -> a.py" in out, out
+    assert "goal #7  .sdlc/plans/7.md:" in verb(root, "who", "a.py")
+    assert "`who` takes files and functions; #7 is a goal" in verb(root, "who", "7")
+    out = verb(root, "find", "8", "Feature:%s#x" % "none")
+    assert "node Goal" not in out and "unmatched terms: 8" in out, out

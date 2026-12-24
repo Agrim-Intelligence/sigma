@@ -1,6 +1,7 @@
 """#1948: an issue that looks like an epic but carries no upper-tier label is not armed.
 
 Pure shape predicate, the apply refusal, the migration skip, and the doctor row. In-memory fakes, no network."""
+import pytest
 import importlib.util
 import json
 import pathlib
@@ -12,6 +13,12 @@ spec.loader.exec_module(promote)
 PROPOSED, GOAL, PARKED = "sdlc:needs-confirmation", "sdlc:goal", "sdlc:parked"
 
 SLICES = "Intro text.\n\n## Slices\n\n- [ ] #11 first piece\n- [ ] #12 second piece\n"
+
+
+@pytest.fixture(autouse=True)
+def _own_cwd(tmp_path, monkeypatch):
+    """These tests pass a relative ".sdlc"; from the repository it is the real one (#2484)."""
+    monkeypatch.chdir(tmp_path)
 
 
 def test_title_forms_are_epic_shaped():

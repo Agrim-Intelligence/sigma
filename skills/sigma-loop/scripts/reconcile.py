@@ -1083,6 +1083,8 @@ def sweep_reconcile(sdlc_dir, config, apply=False, run=None):
                              % _incomplete_reason(cen))
         return result
     source = sources.GitHubSource(config, run=run)
+    if apply:
+        source.record_dir = sdlc_dir           # #2484: used only to record a park
     primary = _primary_labels(source, config)
     actions = compute_closed_state_actions(source, cen, primary)
     result["actions"] = apply_closed_state_actions(source, actions, apply=apply)
@@ -1185,6 +1187,8 @@ def apply_cmd(sdlc_dir, config, argv_tail, run=None):
         print("apply: %s" % exc, file=sys.stderr)
         return 2
     source = sources.GitHubSource(config, run=run)
+    if "--apply" in argv_tail:
+        source.record_dir = sdlc_dir           # #2484: used only to record a park
     results = apply_proposal(source, proposal, apply=("--apply" in argv_tail))
     mode = "APPLIED" if "--apply" in argv_tail else "DRY-RUN"
     print("apply (%s): %d proposal(s)" % (mode, len(results)))

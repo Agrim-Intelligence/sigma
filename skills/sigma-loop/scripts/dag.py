@@ -129,6 +129,8 @@ def rebuild(sdlc, outside_max=None):
         line += ", partial"
     if rep["last_error"]:
         line += f", last_error {rep['last_error']}"
+    if rep.get("goals_error"):
+        line += f", goals not saved ({rep['goals_error']})"
     return line, (0 if rep["status"] in ("saved", "busy") else 1)
 
 
