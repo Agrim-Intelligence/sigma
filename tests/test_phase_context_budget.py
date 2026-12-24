@@ -133,10 +133,13 @@ LOOP_REFS = tuple(LOOP + "references/%s.md" % n for n in ("picking", "running", 
 
 def test_the_session_roles_count_exactly_these_files():
     """AC-2 and AC-3. Exact tuples: a file added to or dropped from a role is a reviewed edit here."""
-    budget = _load()
-    assert budget.PHASES["land-session"]["files"] == (
-        "skills/sigma-goal/SKILL.md", "skills/sigma-goal/references/land.md", LOOP + "SKILL.md") + LOOP_REFS
-    assert budget.PHASES["goal-slot"]["files"] == (LOOP + "SKILL.md",) + LOOP_REFS + (LOOP + "references/stopping.md",)
+    result = subprocess.run([sys.executable, str(MODULE), "--json"], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    phases = json.loads(result.stdout)["phases"]
+    assert "land-session" in phases, sorted(phases)
+    assert phases["land-session"]["files"] == [
+        "skills/sigma-goal/SKILL.md", "skills/sigma-goal/references/land.md", LOOP + "SKILL.md", *LOOP_REFS]
+    assert phases["goal-slot"]["files"] == [LOOP + "SKILL.md", *LOOP_REFS, LOOP + "references/stopping.md"]
 
 
 #: A markdown link target or a backticked path ending in `.md`.
@@ -172,7 +175,8 @@ def _unaccounted_references(root, definition):
 def test_every_reference_a_session_role_mentions_is_counted_or_conditional_with_a_reason():
     budget = _load()
     for role in ("land-session", "goal-slot"):
-        definition = budget.PHASES[role]
+        definition = budget.PHASES.get(role)
+        assert definition is not None, "no %s role is measured" % role
         assert _unaccounted_references(ROOT, definition) == [], role
         for path, reason in definition["conditional"].items():
             assert (ROOT / path).is_file(), (role, path)
@@ -228,7 +232,7 @@ def test_table_and_json_carry_a_second_estimate_from_the_lowest_claude_ratio(tmp
         "other-lower": {"chars_per_token": 1.0, "samples": 40, "provisional": False},
     })
     data = json.loads(_run(tree, "--json"))
-    assert data["measured_ratio"] == {"model": "claude-low", "chars_per_token": 2.0,
+    assert data.get("measured_ratio") == {"model": "claude-low", "chars_per_token": 2.0,
                                       "samples": 3, "provisional": True}
     for row in data["phases"].values():
         assert abs(row["est_tokens_measured"] - 2 * row["est_tokens"]) <= 2
@@ -243,6 +247,6 @@ def test_table_and_json_carry_a_second_estimate_from_the_lowest_claude_ratio(tmp
 def test_the_second_estimate_says_unmeasured_and_never_falls_back_to_four(tmp_path, models):
     tree = _ratio_tree(tmp_path, models)
     data = json.loads(_run(tree, "--json"))
-    assert data["measured_ratio"] is None
+    assert "measured_ratio" in data and data["measured_ratio"] is None, sorted(data)
     assert {row["est_tokens_measured"] for row in data["phases"].values()} == {"unmeasured"}
     assert _run(tree, "--table").count("unmeasured") >= len(data["phases"])

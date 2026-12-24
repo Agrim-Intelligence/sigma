@@ -4,7 +4,6 @@ Every ratio asserted here is hand-computed from the fixture numbers. Each reject
 case, built from the same clean interval with exactly one thing added, so disabling one rule turns
 its own case red and nothing else.
 """
-import importlib.util
 import json
 import pathlib
 import subprocess
@@ -16,13 +15,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 MODULE = ROOT / "evals" / "chars_per_token.py"
 RATIOS = ROOT / "evals" / "token_ratios.json"
 MODEL = "claude-test-1"
-
-
-def _load():
-    spec = importlib.util.spec_from_file_location("chars_per_token", MODULE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _call(mid, total=None, output=None, model=MODEL, ts="2026-01-02T03:04:05Z", tool="t"):
@@ -52,7 +44,10 @@ def _clean(*between, chars=9000, a_total=1000, a_out=100, b_total=4100, **b):
 
 
 def _measure(root):
-    return _load().measure(root)
+    """Through the command line, so a missing or broken script is a failed assertion, not an error."""
+    result = subprocess.run([sys.executable, str(MODULE), "--records", str(root)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
 
 
 def test_a_clean_interval_is_counted_with_the_hand_computed_ratio(tmp_path):
@@ -186,6 +181,7 @@ def test_a_missing_records_folder_is_refused_not_reported_as_empty(tmp_path):
 
 def test_the_committed_ratios_state_the_sample_each_figure_came_from():
     """AC-1. A figure without its sample is the thing this file exists to prevent."""
+    assert RATIOS.is_file(), "no ratios are committed"
     models = json.loads(RATIOS.read_text(encoding="utf-8"))["models"]
     assert {"claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"} <= set(models)
     for name, entry in models.items():
