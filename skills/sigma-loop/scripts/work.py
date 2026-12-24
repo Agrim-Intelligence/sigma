@@ -10257,8 +10257,8 @@ def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
     """Three questions in the order that matters: may we merge, should we, and is anything actually
     enforcing the answer.
 
-    #2506: it first refuses a branch that accepts a decision record or changes an accepted one
-    (`_adr_record_refusal`, after fetching; cannot tell is refused too), whatever `auto_merge` says.
+    #2506: before any merge, arm or `auto_merge: off` return it refuses a branch that accepts a decision record or
+    changes an accepted one (`_adr_record_refusal`, after fetching; cannot tell is refused too).
 
     A line beginning `PARK:` means a human is needed and the caller records that reason. `PR #N
     merged (...)` is the one line after which the caller records `done` (#232: done means merged).
