@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+**Ask the local graph narrow, cited questions (#681).** `python3 <installed-sigma>/skills/sigma-kg/scripts/sysgraph.py query --seeds <term>` prints a bounded subgraph with a file, line, confidence and staleness for every node and edge, the number cut and the `git` command that checks it; `graph.py find`, `who`, `why` and `history` print the same as text (`why` and `history` refuse until the graph has decision records and `changed` edges). When no term matches, each adds one scrubbed line to the knowledge-gap log, only where git ignores it; a term that matches nothing is listed with a count of what the graph did not read. `graph.py` now follows loaders a file defines itself, so `graph.py build` output gains `imports` edges and may count `unfollowed_loader`; a name listed in `knowledge_graph.loaders` no longer applies in a file that defines its own function of that name. See `docs/knowledge-graph.md`.
+
 Technology decisions are records under `<architecture.system_root>/decisions/`, and a change that adds new infrastructure needs an accepted one.
 
 Before you upgrade: **goal decisions are now recorded by default, on your machine only.** Each choice writes one file to `.sdlc/state/decision-outbox/` of the main checkout; nothing is sent. Set `decision_log.enabled` to `false` to write nothing.
