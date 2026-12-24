@@ -18,6 +18,14 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/reuse_candidates.py",
+      "role": "library"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/reuse_resemble.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-loop/scripts/decisions.py",
       "role": "gesture"
     },

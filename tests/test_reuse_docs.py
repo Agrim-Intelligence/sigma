@@ -12,7 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ROOT / "docs" / "reuse-and-test-design.md"
 REUSE = ROOT / "skills" / "sigma-loop" / "scripts" / "reuse.py"
 PAGE_NAME = "reuse-and-test-design.md"
-VERBS = ("brief", "source", "check-research", "check-plan", "rerun", "inflight")
+VERBS = ("brief", "source", "check-research", "check-plan", "rerun", "inflight", "candidates", "resemble")
 
 
 def _page():
@@ -67,7 +67,7 @@ def test_every_reuse_command_the_page_names_answers_help():
     # clause: per-verb --help is unsupported, so the page says so, and the claim is true
     assert "per-verb" in page.lower() and "exits 2" in page
     assert _run("brief", "--help").returncode == 2
-    # clause: only the six real verbs follow `reuse.py`, and all six are named and in the usage text
+    # clause: only the eight real verbs follow `reuse.py`, and all eight are named and in the usage text
     named = set(re.findall(r"reuse\.py[ \t]+([A-Za-z][\w-]*)", page))
     assert named == set(VERBS), named ^ set(VERBS)
     for verb in VERBS:
@@ -109,3 +109,20 @@ def test_the_pages_say_the_graph_adds_to_plain_search():
     assert "`/sigma-doctor` reports `auto_refresh: true` with `scope: full`" in kg
     assert "## Graph or plain search" not in page
     assert "It cannot confirm the agent queried it." not in page
+
+
+def test_the_page_states_candidates_and_resemblance():
+    """#2492: one assert per phrase."""
+    page = _page()
+    section = _section(page, "Existing functions before new ones")
+    assert "a list, not a finding" in section
+    assert "**Candidates:** RU-<n>: <qualname> (<path>)" in section
+    assert "candidates unavailable" in section
+    assert "plain search" in section
+    assert "at least 10 points at top 10" in " ".join(section.split())
+    limits = " ".join(_section(page, "What these checks do not guarantee").split())
+    assert "runs only at `check-research --at-research` and is on no gate" in limits
+    assert "shallow clone" in limits and "file note" in limits
+    kg = (ROOT / "docs" / "knowledge-graph.md").read_text(encoding="utf-8")
+    assert "Nothing runs it for you" not in kg
+    assert "`reuse.py candidates`" in kg and "`check-research --at-research`" in kg
