@@ -37,6 +37,7 @@ coupling the plan did not declare is caught at the full landing run, not before.
 large suite. The evidence this produces carries `scope: "affected"`, which `state.done_refusal` refuses off a
 feature base, and `feature_land` re-runs the whole `verify.command` regardless of this setting.
 """
+import collections
 import datetime
 import fnmatch
 import importlib.util
@@ -51,7 +52,7 @@ import urllib.parse
 FEATURE_PREFIX = "feature/"
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 #: Paths whose change can alter how every test runs; an edit to one is never judged, it runs everything.
-_SHARED = re.compile(r"(^|/)(conftest\.py|pyproject\.toml|setup\.cfg|setup\.py|pytest\.ini|tox\.ini|noxfile\.py|"
+_SHARED = re.compile(r"(^|/)(conftest\.py|pyproject\.toml|setup\.cfg|setup\.py|pytest\.ini|\.pytest\.ini|\.?pytest\.toml|tox\.ini|noxfile\.py|"
                      r"requirements[^/]*\.txt|package\.json|package-lock\.json|Pipfile(\.lock)?|poetry\.lock)$")
 
 
@@ -68,6 +69,15 @@ _FLAG = re.compile(r"--?[A-Za-z][A-Za-z0-9_=.,:+/-]*")
 #: Options whose value is the NEXT word, with the only shape that value may take. A value that could be a path would
 #: change what pytest collects (`-n auto tests` runs `tests`), so each is closed to a plugin name or a worker count.
 _VALUE_FLAGS = {"-p": re.compile(r"(no:)?[A-Za-z_][A-Za-z0-9_.]*"), "-n": re.compile(r"auto|logical|[0-9]+")}
+
+
+#: Words after which pytest still reads the next word as a path: clustered booleans, `-r<chars>`, and an option with its
+#: value attached. Any other option may take the next word (`--cov` takes an optional one), so it would eat a test file.
+_SELF_CONTAINED = re.compile(r"-[qvxsl]+|-r[A-Za-z]+|-[npkmWco].+|--[^=]+=.*")
+
+
+def _takes_next(word):
+    return word.startswith("-") and word != "--" and _SELF_CONTAINED.fullmatch(word) is None
 
 
 def _derive(command):
@@ -97,7 +107,8 @@ def _derive(command):
                           "value (as in `-k foo`) that narrows what it runs, so it runs in full" % flag)
     if pending is not None:
         return None, "an option at the end of verify.command is missing its value"
-    return command.strip() + " {files}", None
+    end = " -- {files}" if flags and _takes_next(flags[-1]) else " {files}"
+    return command.strip() + end, None
 
 
 def derive(command):
@@ -157,11 +168,16 @@ _TAKES_VALUE = frozenset(("-n", "-p", "-k", "-m", "-c", "-o", "-W", "-r", "--tb"
 _EXCLUDERS = ("--ignore", "--ignore-glob", "--deselect")
 
 
+#: Directory names pytest's default `norecursedirs` skips (with any starting `.`); naming a file would run it anyway.
+_NOT_COLLECTED = frozenset(("build", "dist", "venv", "node_modules", "_darcs", "CVS", "{arch}"))
+
+
 def appendable(name):
     """Whether `name` may be appended to a command run under the environment approval: a plain test module under
     `tests/`, with nothing a shell or pytest reads as anything else."""
     return (_APPENDABLE.fullmatch(name) is not None
-            and not any(part in (".", "..") for part in name.split("/")))
+            and not any(part.startswith(".") or part in _NOT_COLLECTED or part.endswith(".egg")
+                        for part in name.split("/")))
 
 
 def _under_path(name, path):
@@ -184,24 +200,33 @@ def _excluded(files, command):
         rest = words[3:]
     else:
         return "the approved verify command is not a plain pytest call, so what it leaves out is unknown"
+    if any(key in word for word in rest for key in ("addopts", "testpaths", "norecursedirs")):
+        return "the approved verify command overrides what pytest collects"
     paths, excluded = [], []
-    queue = iter(rest)
-    for word in queue:
+    queue = collections.deque(rest)
+
+    def skip_value():                      # as argparse does, never take a following option for a value
+        if queue and not queue[0].startswith("-"):
+            queue.popleft()
+
+    while queue:
+        word = queue.popleft()
         if word == "--":
             paths.extend(queue)
+            break
         elif word.startswith("@"):
             return "the approved verify command reads arguments from a file"
         elif word.startswith("--"):
             flag, eq, value = word.partition("=")
             if flag in _EXCLUDERS:
-                excluded.append((flag, value if eq else next(queue, "")))
+                excluded.append((flag, value if eq else (queue.popleft() if queue else "")))
             elif any(full.startswith(flag) for full in _EXCLUDERS):
                 return "the approved verify command abbreviates an exclusion option"
             elif not eq and flag in _TAKES_VALUE:
-                next(queue, None)
+                skip_value()
         elif word.startswith("-"):
             if word in _TAKES_VALUE:
-                next(queue, None)
+                skip_value()
         else:
             paths.append(word)
     for name in files:
@@ -231,6 +256,9 @@ def environment_problem(template, files, approval, command):
     why = approval(template)
     if why:
         return why
+    before = template.split()[:-1]
+    if before and _takes_next(before[-1]):
+        return "the affected command's last option could take a test file as its value; end it in `-- {files}`"
     bad = [name for name in files if not appendable(name)]
     if bad:
         return "a selected file is not a plain test module under tests/ (%r)" % bad[0]
@@ -557,11 +585,11 @@ def changed_paths(root, base_ref, run):
     `run(argv, cwd)` -> (returncode, stdout)."""
     if not base_ref:
         return None
-    rc1, out1 = run(["git", "diff", "--name-only", base_ref], root)
-    rc2, out2 = run(["git", "ls-files", "--others", "--exclude-standard"], root)
+    rc1, out1 = run(["git", "diff", "--name-only", "--no-renames", "-z", base_ref], root)
+    rc2, out2 = run(["git", "ls-files", "--others", "--exclude-standard", "-z"], root)
     if rc1 != 0 or rc2 != 0:
         return None
-    return sorted({line.strip() for line in (out1 + "\n" + out2).splitlines() if line.strip()})
+    return sorted({name for name in (out1 + out2).split("\0") if name})
 
 
 def describe(selection, seconds):

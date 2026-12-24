@@ -335,3 +335,47 @@ def test_compare_refuses_what_verify_would_not_run(loop_env, monkeypatch, affect
     _approve(monkeypatch, affected=affected)
     with pytest.raises(ValueError, match="no longer applies"):
         lp.before_run_proving(sdlc, "42", str(repo), files)
+
+
+# ---- security review: each clause below was a reproduced or read way to run less, or more, than was approved
+
+def test_a_trailing_option_gets_an_end_of_options_marker():
+    assert at.derive("pytest -q --cov") == "pytest -q --cov -- {files}"
+    assert at.derive("pytest -q") == "pytest -q {files}"
+
+
+@pytest.mark.parametrize("template", ["pytest --cov {files}", "pytest --ignore {files}", "pytest -k {files}"])
+def test_an_option_that_could_eat_a_file_is_refused(template):
+    assert "take a test file" in at.environment_problem(template, ["tests/test_a.py"], lambda t: None, "pytest")
+
+
+@pytest.mark.parametrize("command", ["pytest --cov --ignore=tests/slow", "pytest --cov -- tests/unit",
+                                     "pytest -o addopts=--ignore=tests/slow"])
+def test_an_exclusion_behind_an_optional_value_is_seen(command):
+    assert at.environment_problem("pytest {files}", ["tests/slow/test_s.py"], lambda t: None, command)
+
+
+@pytest.mark.parametrize("name", ["tests/build/test_x.py", "tests/.x/test_x.py", "tests/a.egg/test_x.py"])
+def test_a_directory_pytest_skips_is_not_appendable(name):
+    assert not at.appendable(name)
+
+
+@pytest.mark.parametrize("name", ["pytest.toml", ".pytest.toml", ".pytest.ini"])
+def test_every_pytest_config_file_is_shared(name):
+    assert at._SHARED.search(name)
+
+
+def test_changed_paths_names_both_sides_of_a_rename_and_keeps_odd_names(tmp_path):
+    def run(argv, cwd):
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+        return proc.returncode, proc.stdout
+    def git(*a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tmp_path, check=True,
+                       capture_output=True)
+    git("init", "-q")
+    (tmp_path / "conftest.py").write_text("x = 1\n" * 20)
+    git("add", "-A")
+    git("commit", "-qm", "a")
+    git("mv", "conftest.py", "helper.py")
+    (tmp_path / "\u00e9.py").write_text("")
+    assert at.changed_paths(str(tmp_path), "HEAD", run) == ["conftest.py", "helper.py", "\u00e9.py"]

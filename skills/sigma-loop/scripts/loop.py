@@ -7756,7 +7756,7 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
 
 
 def _git_out(argv, cwd):
-    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="surrogateescape")
     return proc.returncode, proc.stdout
 
 
