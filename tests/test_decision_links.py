@@ -337,6 +337,35 @@ def test_check_does_not_report_none_over_a_config_it_did_not_read(tmp_path, conf
         assert code == 2 and "was not read" in err, (code, out, err)
 
 
+@posix_only
+def test_a_query_that_reaches_decision_nodes_cites_each_one(tmp_path):
+    """#681's `find` and `who` over a graph holding decision nodes: every node is printed with a file."""
+    root = repo(tmp_path, {adr(ONE): rec(applies="path:src/a.py"), adr(TWO): rec(applies="everything"),
+                           pdr(ONE): rec(applies="feature:voice")})
+    registry(root / ".sdlc", "voice")
+    write(root, {adr("2026-03-03-c"): rec(applies="path:src/a.py")})          # untracked
+    for term in ("src/a.py", "ADR:proj/" + ONE, "Repo:proj", "PDR:proj/" + ONE):
+        code, out, err = cli(root, "find", term, "--depth", "3")
+        assert code == 0 and "node " in out, (term, code, out, err)
+    code, out, err = cli(root, "find", "Feature:proj/voice")
+    assert code == 0 and "node Feature " in out, (code, out, err)
+    code, out, err = cli(root, "find", "src/a.py", "--depth", "2")
+    lines = [line for line in out.splitlines() if line.startswith("node ")]
+    assert any(line.startswith("node ADR ") and adr(ONE) + ":" in line and "staleness=committed" in line
+               for line in lines), out
+    drafted = [line for line in out.splitlines() if "2026-03-03-c.md:" in line]       # its node and its edge
+    assert len(drafted) == 2 and all("staleness=uncommitted" in line for line in drafted), out
+    code, out, err = cli(root, "who", "ADR:proj/" + ONE)
+    assert code == 0, (code, out, err)
+
+
+@posix_only
+def test_a_query_finds_no_repo_node_where_nothing_governs_the_repository(tmp_path):
+    """A `Repo` node with no edge would have no line to cite, so none is made."""
+    code, out, err = cli(repo(tmp_path, {adr(ONE): rec(applies="path:src/a.py")}), "find", "Repo:proj")
+    assert code in (0, 4) and "node Repo" not in out and "unmatched terms: Repo:proj" in out, (code, out, err)
+
+
 @pytest.mark.parametrize("break_it", ["bad-config", "same-folder", "folder-is-a-file", "leaves-checkout"])
 def test_check_cannot_tell_is_not_a_pass(tmp_path, break_it):
     files = {"bad-config": {".sdlc/config.json": "{"},

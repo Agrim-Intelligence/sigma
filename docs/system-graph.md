@@ -194,7 +194,17 @@ Exit 0: valid (prints `valid: N nodes, M edges, K dangling endpoints`). Exit 1: 
 at most 100 printed then `… and R more`, and a final `findings: N` with the true total. Exit 2: usage
 error, or a file that is missing, a directory, not UTF-8, not JSON, too deeply nested, or over the size
 limit, or a missing schema file. `--max-bytes N` overrides the size limit in either direction. `version`
-prints the supported majors. The command is read-only and stdlib only; it runs on the system python3.
+prints the supported majors. `validate` is read-only and stdlib only; it runs on the system python3.
+
+## Query the graph of a checkout
+
+```
+python3 skills/sigma-kg/scripts/sysgraph.py query --seeds <term>
+```
+
+`query` is not part of validation: it builds the local graph of the checkout it runs in and prints a bounded,
+cited subgraph around each term. It can write that build's cache and a knowledge gap. Gestures, flags, exit
+codes and limits are in [knowledge-graph.md](knowledge-graph.md#asking-it-a-narrow-question).
 
 ## What validation does not claim
 
