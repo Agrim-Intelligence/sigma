@@ -6,6 +6,9 @@
     python3 skills/sigma-loop/scripts/acceptance.py extend .sdlc <goal> --slice <ref> --reason <why> --criterion <text> [--criterion <text> ...]
 
 No background work. Capture is explicit; only drafted GitHub criteria cause a comment.
+`record` stores every criterion as `AC-<n>: ...` (#535). On a feature or bug goal each must be EARS
+(`WHEN ..., THE x SHALL y`) or tagged `MEASURED:`/`DOC:`/`PROCESS:`, else exit 2; other goals only warn.
+
 `record` is create-only. Existing records win over later issue edits. The one exception is
 `set-verify-command` (#2085): it rewrites the ONE `verify_command` metadata line of an existing record, only while
 no verify evidence exists, because that evidence binds the record's exact bytes. Protocol bounds
@@ -366,10 +369,11 @@ def prefix_check(sdlc_dir, goal, refs=None, text=None, root=None, tip_refs_=None
 
 
 def _norm_statement(item):
-    """Comparison form of one criterion: whitespace collapsed, trailing `(added: ...; reason: ...)` removed.
-    Checkbox state is already gone (`_section` drops it)."""
+    """Comparison form of one criterion: whitespace collapsed, trailing `(added: ...; reason: ...)` and leading
+    `AC-<n>:` removed (the record carries ids the issue usually does not). Checkbox state is already gone
+    (`_section` drops it)."""
     match = _ADDED_SUFFIX.fullmatch(item)
-    return ' '.join((match.group(1) if match else item).split())
+    return _load('ears_patterns').strip_id(' '.join((match.group(1) if match else item).split()))
 
 
 def issue_divergence(text, goal_stem, issue_body):
@@ -461,11 +465,105 @@ def trust_conflict(sdlc_dir, config, verify_command, remedy=None):
         return None
 
 
+_ENFORCE = ('bug', 'enhancement', 'feature')
+_WARN = ('documentation', 'docs', 'chore')
+_TITLE_TYPE = re.compile(r'^(feat|fix|docs|chore)(\([^)]*\))?!?:')
+#: A bullet that starts like an id. Anything this matches that is not `AC-<n>: <text>` is refused.
+_ID_LIKE = re.compile(r'(?i)^[*_\x60\[(]*AC[-_ ]?\d+[*_\x60\])]*\s*(:|\.|\)| -)')
+_GOOD_ID = re.compile(r'^AC-[1-9][0-9]*: \S')
+
+
+def _names(value):
+    """Lower-cased label names from a list, or from a `[a, b]` / `a, b` string."""
+    if isinstance(value, str):
+        value = value.strip().strip('[]').split(',')
+    return [str(x).strip().strip('\'"').lower() for x in value or [] if str(x).strip()]
+
+
+def goal_type(issue, local):
+    """``(mode, why)``, mode `enforce`, `warn` or `untyped`. First hit wins: a local goal's `type:`, then labels
+    (GitHub: the issue's own only; local: frontmatter `labels:` and the body's last `Labels:` line), then the
+    title prefix. No request is made: everything comes from ``issue``."""
+    if local:
+        kind = str(issue.get('type') or '').strip().strip('\'"').lower()
+        if kind in _ENFORCE + ('feat', 'fix'):
+            return 'enforce', 'type ' + kind
+        if kind in _WARN:
+            return 'warn', 'type ' + kind
+    labels = _names(issue.get('labels'))
+    if local:
+        lines = re.findall(r'(?m)^Labels:[ \t]*(.*)$', issue.get('body') or '')
+        labels += _names(lines[-1]) if lines else []
+    for mode, known in (('enforce', _ENFORCE), ('warn', _WARN)):
+        for name in known:
+            if name in labels:
+                return mode, 'label ' + name
+    match = _TITLE_TYPE.match(issue.get('title') or '')
+    if match:
+        kind = match.group(1)
+        return ('enforce' if kind in ('feat', 'fix') else 'warn'), 'title prefix %s:' % kind
+    how = 'add `type: bug` or `type: feature`' if local else 'add label `bug` or `enhancement`'
+    return 'untyped', 'untyped goal; %s to have this enforced' % how
+
+
+def _with_ids(items):
+    """``items`` with ids: kept when every one already has a good one, numbered `AC-1..` when none has.
+    Malformed, mixed and duplicate ids are refused."""
+    patterns = _load('ears_patterns')
+    malformed = [x for x in items if _ID_LIKE.match(x) and not _GOOD_ID.match(x)]
+    if malformed:
+        raise ValueError('malformed criterion id (write `AC-<n>: <text>`): %s' % '; '.join(malformed))
+    ids = [m.group(1) for m in (patterns.EXPLICIT_ID.match(x) for x in items) if m]
+    if ids and len(ids) != len(items):
+        raise ValueError('mixed criterion ids: give every line an `AC-<n>:` id or none')
+    duplicate = sorted({x for x in ids if ids.count(x) > 1})
+    if duplicate:
+        raise ValueError('duplicate criterion id: %s' % ', '.join(duplicate))
+    return items if ids else ['AC-%d: %s' % (n, x) for n, x in enumerate(items, 1)]
+
+
+def _lint(items):
+    """``[(item, rewrite lines)]`` for each id-carrying item whose statement is neither EARS nor tagged."""
+    patterns = _load('ears_patterns')
+    failing = []
+    for item in items:
+        statement = patterns.strip_id(item)
+        if patterns.EARS.match(statement) or patterns.TAGGED.match(statement):
+            continue
+        ref = patterns.EXPLICIT_ID.match(item).group(1)
+        failing.append((item, [
+            'rewrite: %s: WHEN <trigger>, THE <component> SHALL <observable result of "%s">' % (ref, statement),
+            'or, for a process, docs or measured check: %s: PROCESS: %s (or DOC: / MEASURED:)' % (ref, statement)]))
+    return failing
+
+
+def _lint_report(failing, head):
+    out = ['%s %s neither EARS nor tagged %s' % (len(failing), 'criterion is' if len(failing) == 1
+                                                   else 'criteria are', head)]
+    for item, rewrite in failing:
+        out.append('  ' + item)
+        out.extend('    ' + line for line in rewrite)
+    return '\n'.join(out)
+
+
+def _lint_remedy(sdlc_dir, goal, failing, drafted):
+    if drafted:
+        return 'Edit your --draft file, then run `record` again.'
+    # Criterion text is issue-author text: only the ids go into the command.
+    refs = ' '.join(_load('ears_patterns').EXPLICIT_ID.match(item).group(1) for item, _ in failing)
+    command = ' '.join(shlex.quote(x) for x in (
+        str(pathlib.Path(__file__).resolve().with_name('loop.py')), 'record', str(sdlc_dir), str(goal), 'parked',
+        'acceptance refused: %s are neither EARS nor tagged' % refs, '--qkind', 'needs_decision'))
+    return ('Edit the `## Done when` lines in the issue (or goal file), then run `record` again. '
+            'Do not change their meaning.\nUnattended: python3 ' + command)
+
+
 def _draft_hint(sdlc_dir, goal):
     """The exact next command when the issue's own list cannot be recorded (#2339). It names a draft FILE the operator
     writes: no criterion is made up here, and a recorded draft is stored `drafted: true` (and posted to the issue)."""
     me = shlex.quote(str(pathlib.Path(__file__).resolve()))
-    return ('write the 3–7 criteria you intend, under a `## Done when` heading, one `- [ ]` line each, in a file '
+    return ('write the 3–7 criteria you intend, under a `## Done when` heading, one `- [ ]` line each (EARS '
+            '`WHEN ..., THE x SHALL y`, or `MEASURED:`/`DOC:`/`PROCESS:` tagged; ids `AC-<n>:` are added), in a file '
             '(for example draft.md), then run `python3 %s record %s %s --draft draft.md`; the record is then marked '
             'drafted. Or edit the issue body to hold 3–7 `- [ ]` lines under `## Done when` and run '
             '`python3 %s record %s %s`' % (me, shlex.quote(str(sdlc_dir)), shlex.quote(str(goal)),
@@ -500,6 +598,15 @@ def record(sdlc_dir, goal, config=None, source=None, draft=None, verify_command=
         items = criteria(_text(draft))
         if items is None:
             raise ValueError('draft requires a Done when section')
+    items = _with_ids(items)
+    mode, why = goal_type(issue, str(goal).endswith('.md'))
+    failing = _lint(items)
+    if failing and mode == 'enforce':
+        raise ValueError(_lint_report(failing, '(enforced: %s); nothing recorded:' % why) + '\n'
+                         + _lint_remedy(sdlc_dir, goal, failing, drafted))
+    if failing:
+        print('acceptance.py: WARNING: ' + _lint_report(failing, '(not enforced: %s); recorded anyway:' % why),
+              file=sys.stderr)
     from_flag = verify_command is not None
     if verify_command is None and str(goal).endswith('.md'):
         verify_command = _load('frontmatter').get(_text(goal), 'verify_command')
@@ -520,6 +627,10 @@ def record(sdlc_dir, goal, config=None, source=None, draft=None, verify_command=
         raise ValueError('acceptance record exceeds 32 KiB')
     if verify_command is not None and (not isinstance(verify_command, str) or not verify_command.strip() or '\0' in verify_command):
         raise ValueError('acceptance verify_command must be a nonempty string or null')
+    try:
+        parse(text, file.stem)                               # the bounds, before any comment or write
+    except ValueError as exc:
+        raise ValueError('%s (the limit counts the `AC-n: ` prefix)' % exc)
     sha = hashlib.sha256(text.encode('utf-8')).hexdigest()
     if drafted and not str(goal).endswith('.md'):
         comment = '<!-- sigma:acceptance ' + sha + ' -->\n' + text

@@ -84,11 +84,13 @@ def rewrite(file, acc, items, added='', keep_hash=False, fix_hash=True):
     file.write_text(head + '\n---\n' + body)
 
 
-def refused(proc):
-    return proc.returncode == 2 and 'REFUSED' in proc.stderr
+def refused(proc, why=''):
+    """Exit 2 from the guard, for the reason ``why`` names."""
+    return proc.returncode == 2 and 'REFUSED' in proc.stderr and why in proc.stderr
 
 
-ORIG = ['First works.', 'Second refuses bad input.', 'Third recovers.']
+#: the block as `record` stores it (#535), so a rewrite below differs only in what its test names
+ORIG = ['AC-1: First works.', 'AC-2: Second refuses bad input.', 'AC-3: Third recovers.']
 
 
 def test_acceptance_append_only_intact_record_passes_and_prints_baseline(tmp_path):
@@ -101,35 +103,35 @@ def test_acceptance_append_only_intact_record_passes_and_prints_baseline(tmp_pat
 @pytest.mark.parametrize('legacy', [True, False])
 def test_acceptance_append_only_edited_criterion_refused(tmp_path, legacy):
     repo, _, file, acc = make(tmp_path, legacy=legacy)
-    rewrite(file, acc, ['First works.', 'Second refuses nothing.', 'Third recovers.'])
-    assert refused(check(repo))
+    rewrite(file, acc, ['AC-1: First works.', 'AC-2: Second refuses nothing.', 'AC-3: Third recovers.'])
+    assert refused(check(repo), 'not an ordered prefix')
 
 
 @pytest.mark.parametrize('legacy', [True, False])
 def test_acceptance_append_only_removed_criterion_refused(tmp_path, legacy):
     repo, _, file, acc = make(tmp_path, legacy=legacy)
     rewrite(file, acc, ORIG[:2] + ['Fourth.'])            # the third is gone, a new one stands in
-    assert refused(check(repo))
+    assert refused(check(repo), 'not an ordered prefix')
 
 
 @pytest.mark.parametrize('legacy', [True, False])
 def test_acceptance_append_only_reordered_criteria_refused(tmp_path, legacy):
     repo, _, file, acc = make(tmp_path, legacy=legacy)
     rewrite(file, acc, [ORIG[1], ORIG[0], ORIG[2]])
-    assert refused(check(repo))
+    assert refused(check(repo), 'not an ordered prefix')
 
 
 @pytest.mark.parametrize('legacy', [True, False])
 def test_acceptance_append_only_weakened_criterion_refused(tmp_path, legacy):
     repo, _, file, acc = make(tmp_path, legacy=legacy)
-    rewrite(file, acc, ['First works.', 'Second refuses input.', 'Third recovers.'])     # a word dropped
-    assert refused(check(repo))
+    rewrite(file, acc, ['AC-1: First works.', 'AC-2: Second refuses input.', 'AC-3: Third recovers.'])     # a word dropped
+    assert refused(check(repo), 'not an ordered prefix')
 
 
 def test_acceptance_append_only_hash_mismatch_with_block_refused(tmp_path):
     """Clause H alone: no commit exists, so B cannot run; the block changed and the stored hash did not."""
     repo, _, file, acc = make(tmp_path, commit=False)
-    rewrite(file, acc, ['First works.', 'Second refuses nothing.', 'Third recovers.'], fix_hash=False)
+    rewrite(file, acc, ['AC-1: First works.', 'AC-2: Second refuses nothing.', 'AC-3: Third recovers.'], fix_hash=False)
     proc = check(repo)
     assert refused(proc) and 'criteria_sha256' in proc.stderr and 'baseline: unavailable' in proc.stdout
 
@@ -155,7 +157,7 @@ def test_acceptance_append_only_baseline_not_ordered_prefix_refused(tmp_path):
     rewrite(file, acc, ORIG, added='')                                         # intact
     assert check(repo).returncode == 0
     rewrite(file, acc, [ORIG[0], ORIG[2], ORIG[1]])                           # all members present, order broken
-    assert refused(check(repo))
+    assert refused(check(repo), 'not an ordered prefix')
 
 
 def test_acceptance_append_only_appended_criterion_accepted(tmp_path):
@@ -182,17 +184,17 @@ def test_acceptance_append_only_metadata_only_verify_command_change_accepted(tmp
 
 def test_acceptance_append_only_set_verify_command_cannot_alter_criteria(tmp_path):
     repo, _, file, acc = make(tmp_path)
-    rewrite(file, acc, ['First works.', 'Second refuses nothing.', 'Third recovers.'])
+    rewrite(file, acc, ['AC-1: First works.', 'AC-2: Second refuses nothing.', 'AC-3: Third recovers.'])
     before = file.read_text()
     proc = cli(repo, 'set-verify-command', '.sdlc', '42', '--verify-command', 'python3 -m pytest -q')
-    assert refused(proc)
+    assert refused(proc, 'not an ordered prefix')
     assert file.read_text() == before                    # nothing written on a refusal
 
 
 def test_acceptance_append_only_record_on_existing_tampered_record_refused(tmp_path):
     repo, _, file, acc = make(tmp_path)
-    rewrite(file, acc, ['First works.', 'Second refuses nothing.', 'Third recovers.'])
-    assert refused(cli(repo, 'record', '.sdlc', '42'))
+    rewrite(file, acc, ['AC-1: First works.', 'AC-2: Second refuses nothing.', 'AC-3: Third recovers.'])
+    assert refused(cli(repo, 'record', '.sdlc', '42'), 'not an ordered prefix')
 
 
 def test_acceptance_append_only_legacy_record_unchanged_passes(tmp_path):
@@ -221,7 +223,7 @@ def test_acceptance_append_only_legacy_in_block_extension_passes_residual(tmp_pa
     other.mkdir()
     repo2, _, file2, acc2 = make(other, legacy=False)
     rewrite(file2, acc2, ORIG + ['Slipped in without a reason.'], fix_hash=False)
-    assert refused(check(repo2))                                           # clause H
+    assert refused(check(repo2), 'criteria_sha256')                                           # clause H
 
 
 def test_acceptance_append_only_deleted_record_with_baseline_refused(tmp_path):
@@ -250,8 +252,8 @@ def test_acceptance_append_only_git_unreadable_refuses_only_on_clear_mismatch(tm
     git_dir.rename(repo / '.git-gone')                                    # git cannot answer
     proc = check(repo)
     assert proc.returncode == 0 and 'baseline: unavailable' in proc.stdout
-    rewrite(file, acc, ['First works.', 'Second refuses nothing.', 'Third recovers.'], fix_hash=False)
-    assert refused(check(repo))                                           # H still refuses
+    rewrite(file, acc, ['AC-1: First works.', 'AC-2: Second refuses nothing.', 'AC-3: Third recovers.'], fix_hash=False)
+    assert refused(check(repo), 'criteria_sha256')                                           # H still refuses
 
 
 def test_acceptance_append_only_extend_marker_constructor():

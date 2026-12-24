@@ -473,8 +473,8 @@ def served_block(result, label):
 
 #: #2222: a slice that serves fewer than three requirements still needs the three-to-seven criteria that
 #: `acceptance.criteria` demands, so its `## Done when` is padded with these two fixed, honest statements.
-_DONE_WHEN_PAD = ("A test written first fails without the change and passes with it.",
-                  "No existing test regresses.")
+_DONE_WHEN_PAD = ("PROCESS: A test written first fails without the change and passes with it.",
+                  "PROCESS: No existing test regresses.")
 
 
 def done_when_block(result, label):

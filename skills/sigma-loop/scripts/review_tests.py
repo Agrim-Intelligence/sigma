@@ -32,7 +32,6 @@ _MAP_LINE = re.compile(r"(?im)^[ \t>*_`+-]*TEST-MAP[ \t*_`]+(AC-\d+)[ \t*_`]*:[ 
 _OK_LINE = re.compile(r"(?im)^[ \t>*_`+-]*SURVIVOR-OK[ \t*_`]+(\S+?)[ \t*_`]*:(?:[ \t]+|$)(.*?)[ \t*_`]*$")
 #: `NONE` whatever follows it: an explanation may name a real test that does not prove the criterion.
 _NONE = re.compile(r"(?i)^NONE\b")
-_EXPLICIT_ID = re.compile(r"^(AC-\d+):\s*(.*)$")
 _UNTESTABLE = re.compile(r"(?i)^UNTESTABLE\b[\s:]*(.*)$")
 _LABELS = ("Red-green proof", "Flake check", "Diff-revert")
 
@@ -42,6 +41,9 @@ def _load(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+_EXPLICIT_ID = _load("ears_patterns").EXPLICIT_ID
 
 
 def criteria(sdlc_dir, goal):

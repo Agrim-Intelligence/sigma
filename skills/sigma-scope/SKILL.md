@@ -77,6 +77,8 @@ The skill is seven steps:
    - Every issue carries acceptance criteria (#2222): give it `"criteria": [3-7 checkable statements]`, which
      `compile_plan` renders as a `## Done when` section through `skills/sigma-loop/scripts/issue_body.py`, or put
      that section in `body` yourself. An issue with neither is refused before anything is created.
+     Write each statement as EARS (`WHEN ..., THE x SHALL y`) or tagged `MEASURED:`/`DOC:`/`PROCESS:`;
+     `acceptance.py record` refuses others on bug and feature goals.
    - Write the plan as JSON in the exact shape `compile_plan.compile_plan()` documents
      (`{"epic": {...} | None, "issues": [{"key", "title", "body", "criteria", "priority", "blocked_by"}, ...]}`)
      to `.sdlc/plans/scope/<slug>.plan.json` — durable and inspectable, the same general idea as

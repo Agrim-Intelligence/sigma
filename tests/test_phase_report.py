@@ -1941,8 +1941,11 @@ def test_phase_report_loads_no_network_capable_sibling_module():
     # `invocation` joined it with #612, OPT-IN and fenced: `relay_block` loads it, and it returns
     # before spawning anything unless `invocation.adapter` is set (or an operator pin exists). Its
     # only spawns are the pinned adapter and `git config` lookups; it opens no socket.
+    # `decisions` and `reuse` joined it with #2482: a phase start prints the applicable decision records and `end
+    # research` judges the dossier's answers. `decisions` is network-capable through ONE call, `work._default_branch`
+    # (`gh api`), made only in a git repository with a remote; `reuse` supplies the dossier text.
     assert loaded == {"state", "work", "ledger", "frontmatter", "timing_store", "sources",
-                      "actionlog", "phase_gate", "invocation"}, loaded
+                      "actionlog", "phase_gate", "invocation", "decisions", "reuse"}, loaded
     sources_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                        for call in ast.walk(fn)
                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)

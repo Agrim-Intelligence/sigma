@@ -122,6 +122,15 @@ writes an optional `criteria_sha256` frontmatter line, the sha256 of the origina
 predates the section stops at the next `##` heading and reads the original 3–7 statements unchanged; see
 `golden/acceptance/42-extended.md` (the original `42.md` is byte-identical). No ledger field, `vocabulary.json` entry or
 golden `entries.jsonl` line changed.
+
+Additive in #535, record format and VERSION 1.5.0 unchanged: `record` stores each original criterion as
+`AC-<n>: <text>`. Unnumbered lines are numbered `AC-1` onward; lines that all carry ids keep them (gaps allowed).
+Mixed, duplicate or malformed ids are refused. On a feature or bug goal the text after the id must open with the
+EARS form (`[WHEN|WHILE|IF|WHERE ..., ]THE <x> SHALL [NOT] <y>`) or `MEASURED:`, `DOC:` or `PROCESS:`, else exit 2.
+The type is read once, at first record, first hit wins: a local goal's `type:`; labels `bug`, `enhancement`,
+`feature` (enforce) or `documentation`, `docs`, `chore` (warn); a `feat`/`fix` (enforce) or `docs`/`chore` (warn)
+title prefix. An untyped goal warns. The 1024-character limit includes the id. Existing records are never renumbered
+or linted and stay valid (`golden/acceptance/42.md` is one without ids); `extend` lines get no id and no check.
 Retry the same capture after an outage or crash. Draft-comment retries first check the complete
 comment for an identical marker and body; concurrent captures or an ambiguous acknowledgement
 inside the source's bounded retry can still produce duplicate comments. The record remains unique.

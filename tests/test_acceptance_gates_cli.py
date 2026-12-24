@@ -12,8 +12,9 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'skills/sigma-loop/scripts'
 BODY = '## Done when\n- [ ] First works.\n- [ ] Second refuses bad input.\n- [ ] Third recovers.\n'
-ORIG = ['First works.', 'Second refuses bad input.', 'Third recovers.']
-EDITED = ['First works.', 'Second refuses nothing.', 'Third recovers.']
+#: the block as `record` stores it (#535); issue bodies (BODY) stay without ids
+ORIG = ['AC-1: First works.', 'AC-2: Second refuses bad input.', 'AC-3: Third recovers.']
+EDITED = ['AC-1: First works.', 'AC-2: Second refuses nothing.', 'AC-3: Third recovers.']
 # a careful tamperer edits the issue too, so the divergence witness stays silent and only the append-only guard speaks
 BODY_EDITED = BODY.replace('Second refuses bad input.', 'Second refuses nothing.')
 
@@ -138,7 +139,7 @@ def test_acceptance_commit_refuses_tampered_record_unconditionally(fx):
     tamper(fx.root_file, EDITED)
     tamper(fx.wt_file, EDITED)
     out = fx.commit()                          # verify.enforce is off ({} config)
-    assert refused(out) and '(nothing committed)' in out
+    assert refused(out) and 'ordered prefix' in out and '(nothing committed)' in out
     assert staged(fx) == ''
 
 
@@ -147,7 +148,7 @@ def test_acceptance_pr_refuses_tampered_record_unconditionally(fx):
     fx.source.body = BODY_EDITED
     tamper(fx.wt_file, EDITED)
     out = fx.pr()
-    assert refused(out) and '(nothing pushed)' in out
+    assert refused(out) and 'ordered prefix' in out and '(nothing pushed)' in out
 
 
 def test_acceptance_merge_refuses_tampered_record_unconditionally(fx):
@@ -156,7 +157,7 @@ def test_acceptance_merge_refuses_tampered_record_unconditionally(fx):
     tamper(fx.wt_file, EDITED)
     calls = []
     out = work.merge(fx.sdlc, {}, '42', run=lambda cwd, argv: calls.append(argv) or '')
-    assert out.startswith('PARK: ACCEPTANCE REFUSED') and not calls
+    assert out.startswith('PARK: ACCEPTANCE REFUSED') and 'ordered prefix' in out and not calls
 
 
 def test_acceptance_merge_reads_the_branch_blob_when_the_root_copy_is_already_removed(fx):
@@ -173,13 +174,15 @@ def test_acceptance_merge_reads_the_branch_blob_when_the_root_copy_is_already_re
 def test_acceptance_pr_refuses_reasonless_added_criterion(fx):
     first_commit(fx)
     tamper(fx.wt_file, ORIG, added='- [ ] Naked line.\n')
-    assert refused(fx.pr())
+    out = fx.pr()
+    assert refused(out) and 'slice and reason' in out
 
 
 def test_acceptance_merge_refuses_reasonless_added_criterion(fx):
     first_commit(fx)
     tamper(fx.wt_file, ORIG, added='- [ ] Naked line.\n')
-    assert work.merge(fx.sdlc, {}, '42', run=lambda cwd, argv: '').startswith('PARK: ACCEPTANCE REFUSED')
+    out = work.merge(fx.sdlc, {}, '42', run=lambda cwd, argv: '')
+    assert out.startswith('PARK: ACCEPTANCE REFUSED') and 'slice and reason' in out
 
 
 def test_acceptance_commit_and_pr_accept_appended_record(fx):
@@ -204,14 +207,14 @@ def test_acceptance_commit_refuses_worktree_only_edit(fx):
     fx.source.body = BODY_EDITED
     tamper(fx.wt_file, EDITED)                      # root untouched; the create-only copy would never overwrite it
     out = fx.commit()
-    assert refused(out) and staged(fx) == ''
+    assert refused(out) and 'differ by more than appended criteria' in out and staged(fx) == ''
 
 
 def test_acceptance_commit_refuses_root_only_edit(fx):
     first_commit(fx)
     tamper(fx.root_file, EDITED)                    # the worktree copy is stale (still the original)
     out = fx.commit()
-    assert refused(out) and staged(fx) == ''
+    assert refused(out) and 'differ by more than appended criteria' in out and staged(fx) == ''
 
 
 def test_acceptance_commit_accepts_differing_copies_when_worktree_is_legitimate_extension(fx):
@@ -237,7 +240,8 @@ def test_acceptance_commit_checks_bytes_about_to_be_staged_not_only_root(fx):
     fx.source.body = BODY_EDITED
     tamper(fx.wt_file, EDITED)
     assert acc.prefix_refusal(fx.sdlc, '42') is None            # the root copy alone is clean
-    assert refused(fx.pr())
+    out = fx.pr()
+    assert refused(out) and 'ordered prefix' in out
 
 
 # ---- rollout: legacy records ---------------------------------------------------------------------------------
