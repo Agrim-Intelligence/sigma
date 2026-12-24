@@ -3,7 +3,8 @@
 A system graph fragment is one JSON file that says what a repository's services, endpoints, topics,
 owners, decisions, goals and files are, and how they connect. Every edge carries evidence: where the claim came from, and how sure
 the extractor was. This page is the contract; `skills/sigma-kg/scripts/sysgraph.py` enforces it. It does
-not build, merge or query a graph (later goals do), and it makes no network or model call.
+not build, merge or query a graph, and it makes no network or model call. `graph.py build` produces a fragment from
+one checkout ([the local graph](knowledge-graph.md#the-local-graph-graphpy)); merging and querying are later goals.
 
 The vocabulary lives in `skills/sigma-kg/schema/sysgraph.v1.json`. That file is Sigma's own
 vocabulary-and-rules document, read by hand-written code. It is not JSON Schema (not Draft-07); no

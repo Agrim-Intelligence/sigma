@@ -30,6 +30,9 @@ REGISTERED_CALLERS = (
     # reuse.py (#2280): reads only the LOCATION_VARS constant of `bounded_run` (the env-var names a read-only git call
     # must not inherit); it spawns no unattended work and arms no claim
     "skills/sigma-loop/scripts/reuse.py",
+    # graph.py (#2488): reads only `unattended_env` and `LOCATION_VARS` of `bounded_run`, for the environment of its
+    # own read-only git calls; it runs no group, spawns no unattended work and arms no claim
+    "skills/sigma-kg/scripts/graph.py",
     "skills/sigma-loop/scripts/feature_upkeep_pass.py",
     # the landing engine front half (#937): gated on the upkeep gate (refuses while closed) and rehearsal-only
     "skills/sigma-loop/scripts/feature_land.py",
@@ -53,7 +56,7 @@ GATED_CALLERS = (
     "skills/sigma-loop/scripts/feature_upkeep_prove.py:235",
     "skills/sigma-loop/scripts/feature_upkeep_prove.py:242",
     "skills/sigma-loop/scripts/goal_python.py:273",
-    "skills/sigma-loop/scripts/loop.py:7676",            # #2160 known-flake solo re-runs; gate in the comment above
+    "skills/sigma-loop/scripts/loop.py:7823",            # #2160 known-flake solo re-runs; gate in the comment above
     "skills/sigma-loop/scripts/red_green.py:49",
     "skills/sigma-loop/scripts/resource_verify.py:310",
 )

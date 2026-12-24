@@ -34,6 +34,10 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/no_progress.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-loop/scripts/artifact_paths.py",
       "role": "library"
     },
