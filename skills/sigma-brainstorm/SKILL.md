@@ -52,5 +52,7 @@ Write the goal body with a `## Done when` section (or the `## Acceptance criteri
 reads either and stores one canonical `## Done when`); `skills/sigma-loop/scripts/issue_body.py` renders and checks
 that section. For an absent `## Done when`, write a draft containing 3–7 checkable statements and add
 `--draft <file>`; capture posts drafted GitHub criteria back as a comment. An optional
-`--verify-command '<command>'` records the focused check. Refusal means repair the
+`--verify-command '<command>'` records the focused check.
+Write each statement as EARS (`WHEN ..., THE x SHALL y`) or tagged `MEASURED:`/`DOC:`/`PROCESS:`; on a bug or
+feature goal `record` refuses any other (docs/chore only warn) and stores each with an `AC-<n>:` id. Refusal means repair the
 source/draft and retry before code. Preserve the record and commit a copy in the goal worktree.

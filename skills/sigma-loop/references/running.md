@@ -112,13 +112,11 @@ number** in github mode (`gh api repos/{owner}/{repo}/issues/"$goal"` to read it
 
 **P1 GOAL records acceptance before Research or code.** Run
 `python3 "${CLAUDE_SKILL_DIR}/scripts/acceptance.py" record .sdlc "$goal"`.
-It captures 3–7 checkable statements from `## Done when`. If the section is absent,
-draft a file with that section and repeat with `--draft <file>`; the command posts drafted
-GitHub criteria as an issue comment before writing the record. Optionally supply
-`--verify-command '<command>'` (local frontmatter is inherited). Never put secrets in it.
-A refusal stops P1 until the source/draft is repaired. Keep the resulting
-`.sdlc/acceptance/<goal-stem>.md` unchanged; `work.py commit` copies it in; `pr` refuses a
-branch lacking it. This step applies to every phase executor.
+It takes 3–7 `## Done when` lines, each EARS or `MEASURED:`/`DOC:`/`PROCESS:`; if absent, draft them and add
+`--draft <file>` (posted to the issue). `--verify-command` is optional; no secrets. A refusal stops P1. Never reword
+a criterion's meaning (your own draft may be fixed): unattended, run the printed park command; attended, edit
+`## Done when` with the person. Keep `.sdlc/acceptance/<goal-stem>.md` unchanged; `work.py commit` copies it in;
+`pr` refuses a branch lacking it. This step applies to every phase executor.
 
 **The maker must not be the checker (`config.review.independent`, default on).**
 Every review gate — plan-review, the pre-PR code review, the post-PR review at step 6 — is asked to

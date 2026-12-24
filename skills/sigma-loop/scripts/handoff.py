@@ -477,12 +477,12 @@ def _duplicate_context_comment(goal, area, why):
 
 #: #2222: the fixed criteria a hand-off or tracked follow-up carries, rendered through `issue_body.render` so the
 #: filed issue parses with `acceptance.criteria`. Fixed text, so backlog_check strips it from duplicate scoring.
-_BLOCKING_CRITERIA = ("The need described above is delivered.",
-                      "The delivery is verified against the owning area's own checks.",
-                      "The blocked goal can proceed.")
-_TRACKED_CRITERIA = ("The work described above is done.",
-                     "It is verified against the owning area's own checks.",
-                     "No regression is introduced in the area's tests.")
+_BLOCKING_CRITERIA = ("PROCESS: The need described above is delivered.",
+                      "PROCESS: The delivery is verified against the owning area's own checks.",
+                      "PROCESS: The blocked goal can proceed.")
+_TRACKED_CRITERIA = ("PROCESS: The work described above is done.",
+                     "PROCESS: It is verified against the owning area's own checks.",
+                     "PROCESS: No regression is introduced in the area's tests.")
 
 
 def issue_body(goal, area, why, blocked_by_url=""):
