@@ -60,3 +60,5 @@
 {"actor": "loop", "gate": "risk_security", "goal": "2490", "kind": "gate", "thread": "main", "ts": "2026-12-24T11:55:35.369Z", "verdict": "absent", "why": "risk-detect trigger fired (sensitive); no risk-skill verdict recorded"}
 {"actor": "loop", "exit": "0", "goal": "2490", "kind": "verify_run", "ms": "4390426", "ok": "True", "thread": "main", "ts": "2026-12-24T13:09:29.911Z"}
 {"actor": "loop", "exit": "0", "goal": "2490", "kind": "verify_run", "ms": "4071880", "ok": "True", "thread": "main", "ts": "2026-12-24T14:19:02.644Z"}
+{"actor": "loop", "gate": "risk_migration", "goal": "2490", "kind": "gate", "thread": "main", "ts": "2026-12-24T14:30:14.399Z", "verdict": "absent", "why": "risk-detect trigger fired (migration); no risk-skill verdict recorded"}
+{"actor": "loop", "exit": "0", "goal": "2490", "kind": "verify_run", "ms": "3914093", "ok": "True", "thread": "main", "ts": "2026-12-24T15:36:18.676Z"}
