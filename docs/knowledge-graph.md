@@ -99,20 +99,25 @@ System graph fragments (typed nodes and edges with evidence on every edge) are s
 ## The local graph (`graph.py`)
 
 A graph of one git checkout, built from its own files with no model and no network. It is a
-[system graph fragment](system-graph.md): files, Python functions and classes, imports, the modules your
-loader functions name, the paths each plan's `## Files` section names (`planned`) and the code each research
-record's reuse table marks `reuse` or `extend` (`reused`). Every edge cites a file, a line, that file's
-git blob id and HEAD's commit time. Nothing runs it for you, and it does not need `knowledge_graph.enabled`.
+[system graph fragment](system-graph.md): files, Python functions and classes, imports, the modules loader
+functions name, the paths each plan's `## Files` section names (`planned`) and the code each research
+record's reuse table marks `reuse` or `extend` (`reused`), and every ADR and PDR file with what it governs and
+supersedes ([below](#decision-records-in-the-graph)). Those edges cite a file, a line, that file's
+git blob id and HEAD's commit time. It also holds [goals and what they changed](#goals-and-what-they-changed),
+whose edges cite a commit id or an issue URL. Nothing runs it for you, and it does not need
+`knowledge_graph.enabled`.
 
 ```
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build . --out graph.json
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py status
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py check
 ```
 
 `DIR` (default `.`) is any path in the checkout. `build` prints the counts and a sha256 of the fragment;
 `--out` writes the fragment itself, replacing the file in one step (a symlink is refused). Tracked files are read from the working tree, so an uncommitted edit is
-in the graph; untracked files are counted and not read. Two builds of the same tree give the same bytes.
+in the graph; untracked files are counted and not read. Two builds of the same tree, git refs and goal files
+(below) give the same bytes.
 
 | Exit | Meaning |
 | --- | --- |
@@ -122,6 +127,114 @@ in the graph; untracked files are counted and not read. Two builds of the same t
 | 3 | partial, `covered N of M` files: over the memory budget (while parsing, assembling, validating or serialising), or a file too large for it; nothing is written to `--out` |
 | 4 | `--out` could not be written (missing folder, not a regular file, full disk); what was there is left as it was |
 
+### Goals and what they changed
+
+**Goal facts.** When the [dependency map](dag.md) refreshes (`discovery.dag.mode` set, GitHub
+source), it also writes `.sdlc/state/dag-goals.json`: each listed or outside issue's title (secrets redacted,
+at most 200 characters), epic (the one `Part of epic #N.` line), feature and URL. No body or comment is
+stored, and no GitHub call is added. `build` reads that file and the stored map, with no network call, and
+prints `goals: N, read <age> ago` (N is the number of goals in the file) or `goals: none known`. It makes a
+Goal node per goal, `part_of` edges to its epic and feature, `blocked_by` edges from the map, and sets `state`
+only while the map says the issue is open or closed. An edge whose issue has no URL or revision is skipped and
+counted `goal_no_anchor`.
+
+Limits: titles exist only with the map on and a GitHub source; a goal never listed while open has no title; a
+goal gone from the open lists has no `state`; a machine that takes the map from the ledger snapshot gets no
+titles; only a full refresh updates them, so the printed age is the file's own. The file keeps at most 5,000
+goals, the longest unread dropped first. A file or map written for another repository than the configured
+one is ignored. A failed refresh leaves it as it was; a failed write of it prints
+`dag: goal facts not saved` and keeps the map. A missing, damaged or over 16 MiB file reads as `none known`.
+
+**`changed` edges** (Goal to File) come from first-parent history up to the merge base with `origin/HEAD`,
+else `origin/main`, else `origin/master`. With none of those, HEAD is walked and the output says unmerged
+commits may count; with one that shares no history with HEAD, nothing is read. A commit is linked by, in
+order: a `Merge pull request #P from <owner>/sdlc/N` subject (goal N); a trailing run of two or more `(#N)`
+(all but the last, which is the pull request, at most 8); a single trailing `(#N)` only when N is already a
+known goal (goal facts, open or closed issue in the map, plan or research file, `.sdlc/acceptance/N.md` or
+`.sdlc/evidence/goals/N/`). Everything else is counted `unattributed`, never guessed. Only files still in the
+view get an edge, with the newest 8 commits as evidence. Subjects written by other repositories' rules may
+all be unattributed. Because only first parents are walked, a goal that landed on a feature branch which was
+then merged to the default branch with a merge commit is left unattributed (the merge commit's subject names
+no goal); squash-merged landings are not affected.
+
+A shallow clone's boundary commits are skipped (each would look like it added the whole tree), and `build`
+and `status` print `change history is partial (shallow clone)`.
+
+At most the newest 20,000 commits are read (`history: newest 20000 commits only`). `git log`'s output is held
+in memory whole, before the budget can look at it, so its bytes (commits times changed paths) are not bounded:
+a history of very large commits can pass the budget, and the build then ends with exit 3.
+
+### Asking it a narrow question
+
+```
+python3 <installed-sigma>/skills/sigma-kg/scripts/sysgraph.py query --seeds <term>
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py find <term>
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py who <file or function>
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py why <term>
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py history <term>
+```
+
+Questions answer from files, functions and plan or research records. They do not yet follow `changed`,
+`part_of` or `blocked_by` edges, and a goal known only from the map or from commits is not matched.
+
+Every question builds the graph of the checkout first (so it costs what `build` costs, and writes the same
+cache), then answers a bounded part of it. Nothing runs these for you.
+
+- `query` prints one JSON document, one node or edge per line: `as_of` (HEAD's commit time), `seeds`,
+  `unmatched_seeds`, `nodes`, `edges`, `cut`, `not_indexed`, `unread_note`, `gap`, `check`, `check_cut`, and `gap_list`
+  when a gap was due.
+- `find` prints the same as text. `who` prints one line per file or goal record that imports, plans or reuses
+  the file (or one of its functions): its first evidence line, then `+N more`. Files that import come first.
+- `why` and `history` cannot be answered yet (`why` does not read the graph's decision records, and `history`
+  does not read `changed` edges). They say so, print the `git` command that can answer, build nothing and log no gap.
+
+A path may be written as the answers print it (`pkg/b.py`, `pkg/b.py::run`), with `./`, or in full inside the
+checkout. A term is matched on its own, and the first rule with a hit wins for it: exact id or path; then file name,
+name without its extension, function or method name, goal number (`681` or `#681`); then the same ignoring
+case. Every match is kept. There is no substring or similarity match.
+
+| Flag | Range | Default |
+| --- | --- | --- |
+| `--depth` (`query`, `find`) | 0 to 6 | `query` 2, `find` 1; `who` is always 1 and refuses the flag |
+| `--budget` (`query`, `find`: nodes; `who`: sources) | 1 to 500 | `query` 40, `find` 50, `who` 50 |
+| `--dir` | any path in the checkout | `.` |
+
+At most 20 terms. With several, the node budget takes one node from each in turn. `cut` says how much within
+the depth was left out; `who` says how many sources were not shown, and how many lines when a source was due
+more than once. `who` takes files and functions: on a goal or a plan or research record it says so. Every node and edge names a file and line (a goal: its record, and the issue number
+when the goal id is one), a confidence, and `staleness`: `committed` (the cited file's bytes are HEAD's),
+`uncommitted`, or `unread`. Evidence from a plan or research record says `recorded, not re-verified`.
+`check` is a `git grep` (for `history`, a `git log`; for a goal, a `git ls-files` of its records) you can run to
+check the answer, built from what matched: a file's name (its stem for `.py`, its folder for `__init__.py`), a
+function's name, or else the term. A goal record, and a file nothing imports or names, also gets a
+`git ls-files` that shows it exists. `check` holds at most `--budget` commands; the rest are counted
+(`check_cut`, `checks cut: N`). `why` and `history` match only tracked file names. In text output, control,
+format and separator characters from names are written as `\uXXXX`; a check command leaves them out of the word
+it searches for, or uses `*` in a path.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | answered, an empty answer too |
+| 1 | the assembled graph fails `sysgraph.py validate`; nothing is answered and no gap is logged |
+| 2 | usage (a value out of range, more than 20 terms, a term that is only control characters), or refused: not a git checkout, or what `build` refuses |
+| 3 | partial build; nothing is answered and no gap is logged |
+| 4 | a knowledge gap was due and not recorded; the answer is still printed, with `not recorded: <reason>` |
+| 5 | `why` and `history` |
+
+**Gaps.** When no term of a `query`, `find` or `who` matches, each term adds one line to the main checkout's
+`.sdlc/knowledge/gaps.md` (`kg.py gap log`; when any term matches, nothing is logged), and the answer prints the
+`kg.py gap list` command that shows it. A term the graph never read is still unknown to it, so it is logged too;
+when anything was left out, the answer says so beside it (`unread_note`, `note:`), counting the files not parsed
+or not read, the paths skipped, the untracked files and the languages without a parser. Terms are stripped of
+terminal sequences and control characters, redacted and cut to 200 characters first. The line is written only
+when git ignores that file (`sigma-init` sets that up), it is not a symlink and it stays inside the main
+checkout. With `knowledge_graph.enabled`, open gaps are what `/sigma-loop`'s gap closing works from.
+
+**Limits.** Absence in an answer is not proof: run the printed check. Calls are not recorded, so `who` on a
+function says so and lists the importers of its file, which do not necessarily call it. At most 8 evidence
+lines are kept for one edge; the rest are counted (`+N more`, `evidence_cut`). With `core.autocrlf` on, an
+unchanged file can read `uncommitted`.
+
 ### Loader names
 
 Scripts that load a sibling by name have no `import` line to follow. List the loader functions:
@@ -130,9 +243,64 @@ Scripts that load a sibling by name have no `import` line to follow. List the lo
 { "knowledge_graph": { "loaders": ["_load", "_load_loop_script", "_sibling", "_load_sibling"] } }
 ```
 
-Those four are Sigma's own. `_load("reuse")` (or `"reuse.py"`) resolves to `reuse.py` beside the caller, else
+A loader defined in the calling file needs no list: a function there whose one parameter becomes the last part
+of the path given to `spec_from_file_location` (`directory / (name + ".py")`, or the last argument of `join`
+or `joinpath`, directly or through local variables) is followed by that parameter's position or keyword. If
+another parameter also reaches the path (`_sibling(skill, name)`), only a file name that is unique resolves.
+Not followed, counted as `unfollowed_loader`: a whole path passed in (`_load(path, name)`), a choice between a
+passed path and a name, and two parameters in the last part. Also not followed, and not counted: a wrapper that
+only calls a loader, and `handle.attribute` calls. A file that defines its own function of a listed name uses
+that definition, so a listed name applies only in files that do not define it.
+
+The list is for loaders imported from elsewhere; a listed name's first argument is the module. Those four are
+Sigma's own. `_load("reuse")` (or `"reuse.py"`) resolves to `reuse.py` beside the caller, else
 to the only file of that name. A call that cannot be resolved is counted, not guessed: `ambiguous_loader`,
-`missing_loader`, `non_literal_loader`, `invalid_loader` (a path in the literal).
+`missing_loader`, `non_literal_loader`, `unfollowed_loader`, `invalid_loader` (a path in the literal).
+
+### Decision records in the graph
+
+Every non-dot file but `README.md` in the two record folders ([format](architecture-doc.md#decision-records)) is
+one `ADR` or `PDR` node, tracked or not, readable or not. `build` prints `decision files: N  nodes: M`, `M` counted in
+the graph it built; `status` builds no graph and prints `decision files: N`.
+Its `governs` edges come from `applies_to`: `everything`, `contract:<name>` and a bare component name go to the
+`Repo` node (the last two are counted under `unresolved`), `path:<glob>` to each matching tracked file that has a
+`File` node, `feature:<name>` to that unit in the main checkout's `.sdlc/features/` (to `Repo`, not judged, where
+that folder does not exist). A record with no other target governs `Repo`. A `supersedes` edge joins a decided
+record to a `superseded` record of the same kind. A record failing clause 1, 2 or 3 below is marked `unplaced`,
+and `status` lists every one. A file whose name needed escaping (control or undecodable bytes) has a node and no edge.
+
+`graph.py check [DIR]` judges the record files of DIR's working tree. It needs only git, not `knowledge_graph.enabled`.
+
+| Clause | Fails when |
+| --- | --- |
+| 1 | a file in a record folder is not read as a record: misnamed, not a regular file, unreadable, or over 1 MiB |
+| 2 | the record declares nothing: no `applies_to`, an empty or block-scalar one, or no frontmatter |
+| 3 | an item resolves to nothing: a `path:` matching no tracked file, a `feature:` not in the registry, an item that can never match, or a prefix with no value. Not asked of `superseded` or `deprecated` records |
+| 4 | a `superseded` record that no `accepted`, `superseded` or `deprecated` record `supersedes`; a `supersedes` naming a missing id, itself or the other kind; or a decided record superseding one that is not `superseded` |
+
+Exit 0 pass (with no record files it prints `no decision records exist`), 1 one line per fault
+(`clause N: <ADR|PDR> <path>: <why>`), 2 usage or cannot tell (bad config, a folder that cannot be listed or
+leaves the checkout, git failing). `work.py pr` refuses only what the branch broke
+([what refuses](architecture-doc.md#decision-records)).
+
+Limits. A bare component name and `contract:` are never judged. A `feature:` unit that exists only on a goal
+branch, or that the main checkout has not pulled, reads as missing. A hand-opened pull request is not checked.
+Edges grow as records times matched files.
+
+A broad glob on many records is the costly case, and edges are not capped. Measured on 2026-12-24 (Linux container,
+4 cores, 15 GiB, Python 3.13.18), 20,000 files and 40 records each with `path:src/**`: `build` made 800,000 `governs`
+edges with a 1.46 GiB peak (two runs, 13.6 s and 13.8 s); `check` on the same tree took 0.1 s and 35 MiB, since it
+builds no edges. Ten times the files or records means about ten times the edges and was not run. `build` stops at its
+memory budget (half of what is available) with `partial` and exit 3; narrow the globs, or use `everything`, which
+is one edge per record.
+
+Cost is records times `applies_to` items times tracked files, and nothing is cached. Measured on 2026-12-24
+(Linux container, 4 cores, 15 GiB, Python 3.13.18), 100 records of three items each (two `path:` globs that match,
+one that does not), two runs: at 3,600 tracked files `check` took 0.6 s and a warm `build` 0.8 s (0.17 s with no
+records; 3,771 edges, 38 MiB peak); at 36,000 files `check` took 5.1 to 5.2 s and a warm `build` 5.9 to 6.2 s
+(0.7 s with no records; 36,820 edges, 127 MiB). `work.py pr` runs the same check when the repository holds a
+record. 1,000 records or 360,000 files were not run; linear extrapolation puts ten times both at about 100 times
+the 36,000-file figure.
 
 ### The store
 
@@ -158,7 +326,7 @@ reports `locked` while a build holds the store exclusively, or holds it without 
   other code in a fixed table (`LANGUAGES` in `graph.py`): shell, PowerShell, JavaScript, TypeScript, Go, Rust,
   Java, Kotlin, Scala, Ruby, PHP, C, C++, C#, Swift, Objective-C, Lua, Perl, R, SQL and `.pyi`. A file with any
   other extension, or none, is not counted there, even if it is code (`.vue`, `.dart` or a script with no
-  extension). No `calls` or `tested_by` edges, decisions, issue titles or `changed` edges yet.
+  extension). No `calls` or `tested_by` edges or goal decisions yet.
 - Imports are resolved from the source text: beside the file, then the checkout root, then the standard
   library, then the only path that ends that way; a package wins over a module of the same name. When `X` in
   `from X import name` is found, `name` is looked for only inside `X`. `sys.path` changes are not followed.
@@ -205,6 +373,15 @@ Generated, very dense files took far more: 725 bytes per source byte for a 2 MB 
 of one-name lines. Such a file can push one parse past the budget before the next check sees it. The factor is not
 1000, which would cover those, because it would then skip this repository's largest file (773 KB) as too large,
 and so make the build partial, whenever less than about 740 MiB of the budget remained.
+
+Goals and history, measured on 2026-12-24 on the same kind of container (kernel 6.18, 4 cores, 15 GiB,
+Python 3.13.18). On a shallow clone of this repository (68 commits, 49 walked) a build took 12.5 s cold and
+2.2 to 2.3 s warm, against 12.0 s and 2.1 to 2.2 s for the previous `graph.py` on the same clone; `git log`
+alone took 0.013 to 0.014 s for 132 KB (one run cold, three warm for each build). Generated repositories with
+15 changed paths per commit (about this repository's average): at 680 commits (10x) `git log` took 0.044 s for
+562 KB; at 20,000 commits it took 1.3 to 1.4 s for 16.6 MB (139 MiB in git), and a whole build of that 500-file
+repository took 8 to 9.5 s at 388 to 396 MiB, and 300,000 `changed` edges. 100x this repository's tree was
+not run.
 
 With no network (`unshare -rn python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build`) a cold build of the 1x clone
 exited 0 with the same sha256.

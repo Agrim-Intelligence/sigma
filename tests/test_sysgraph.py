@@ -371,7 +371,8 @@ def test_imports_only_stdlib_allowlist():
             seen |= {a.name.split(".")[0] for a in n.names}
         elif isinstance(n, ast.ImportFrom):
             seen.add((n.module or "").split(".")[0])
-    assert seen <= {"json", "os", "re", "sys", "pathlib"}, seen
+    # importlib: `query` loads its sibling graph_query.py when it is asked for, never for `validate` (#681).
+    assert seen <= {"json", "os", "re", "sys", "pathlib", "importlib"}, seen
 
 
 def test_no_network_attempted(monkeypatch, capsys):
@@ -768,6 +769,19 @@ def test_attribute_rules(tmp_path, name, nid, attribute, value):
     one_finding(check(tmp_path, d), 'nodes[%d]: "%s":' % (i, attribute))
 
 
+def test_incomplete_node_may_omit_required_attributes(tmp_path):
+    """#2490: the graph builder marks a decision it could not fill in as `incomplete`; only absence is excused."""
+    d = valid11()
+    i, n = node(d, PDR_NEW)
+    del n["must_not"]
+    one_finding(check(tmp_path, d), 'nodes[%d]: "must_not": required' % i)
+    n["incomplete"] = True
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout + r.stderr
+    n["status"] = "bogus"
+    one_finding(check(tmp_path, d), 'nodes[%d]: "status": must be one of' % i)
+
+
 def test_attribute_boundaries_accepted(tmp_path):
     d = valid11()
     adr = node(d, ADR_NEW)[1]
@@ -1000,13 +1014,13 @@ def test_optional_file_is_still_checked(tmp_path, source):
     one_finding(check(tmp_path, d), "edges[0].evidence[0]", '"file": must be repository-relative')
 
 
-@pytest.mark.parametrize("commit", [5, None, "a" * 39, "a" * 41, "a" * 40 + "\n", "Z" * 40],
-                         ids=["int", "null", "short", "long", "newline", "not-hex"])
+@pytest.mark.parametrize("commit", [5, None, "a" * 39, "a" * 41, "a" * 40 + "\n", "Z" * 40, "a" * 63, "a" * 65],
+                         ids=["int", "null", "short", "long", "newline", "not-hex", "short64", "long64"])
 def test_commit_clauses(tmp_path, commit):
     d = valid()
     d["edges"][0]["evidence"][0]["commit"] = commit
     r = check(tmp_path, d)
-    one_finding(r, "edges[0].evidence[0]", '"commit": must be 40 lowercase hex')
+    one_finding(r, "edges[0].evidence[0]", '"commit": must be 40 or 64 lowercase hex')
     assert "Traceback" not in r.stderr
 
 

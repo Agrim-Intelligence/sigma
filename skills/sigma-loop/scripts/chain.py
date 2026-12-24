@@ -1300,6 +1300,11 @@ def _check_answer(q, raw):
     return hit, None
 
 
+def _log_decision(sdlc_dir, gesture, goal, choice, reason="", kind="unknown"):
+    """#2484: the local decision log, after the chain record took the choice. Never raises."""
+    _load("decision_record").log(sdlc_dir, gesture, goal, choice, reason, kind=kind)
+
+
 def answer(sdlc_dir, goal, answers=None, defaults=False, config=None, run=None):
     """Record answers in the chain record. -> {"results": [...], "errors": [...], "open": [ids], "state"}.
     The whole set is judged before any write; a failed member write records nothing for that question."""
@@ -1352,6 +1357,7 @@ def answer(sdlc_dir, goal, answers=None, defaults=False, config=None, run=None):
                 res["outcome"], res["lines"] = "refused", ["already resolved on GitHub as %r; use /sigma-unpark" % have[qid]]
                 continue
             source = source or sources.GitHubSource(config, run=run or sources._run_gh)
+            source.record_dir = sdlc_dir      # #2484: used only to record a park
             slot = unpark.route_slot(q["kind"]) or unpark.CLOSING_QUESTION
             r = unpark.resolve(sdlc_dir, config, int(target), {slot["id"]: choice}, gesture, source=source,
                                apply=True, extra={"scope": scope, "qid": qid})
@@ -1367,6 +1373,11 @@ def answer(sdlc_dir, goal, answers=None, defaults=False, config=None, run=None):
     base_open = [i for i in still if i not in grown]
     rec["state"] = "approved" if not base_open and rec.get("complete") else "awaiting-answers"
     state.atomic_write_text(path, json.dumps(rec, indent=2, sort_keys=True) + "\n")
+    for res in out["results"]:
+        if res["outcome"] == "recorded":            # `resolved` was logged by `unpark`
+            target = res["id"].split(":", 1)[1]
+            _log_decision(sdlc_dir, "chain-answer", target if target.isdigit() else goal, res["choice"],
+                          "answer to %s" % res["id"], byid[res["id"]]["kind"])
     out["open"], out["state"] = still, rec["state"]
     return out
 
@@ -1419,9 +1430,12 @@ def approve(sdlc_dir, goal, config=None, now=None):
             goal, "%d question(s) open (%s)" % (len(openq), ", ".join(q["id"] for q in openq)) if openq
             else "the plan is INCOMPLETE; plan it again"))
     if rec.get("state") != "approved" or not rec.get("approved_at"):
+        newly = not rec.get("approved_at")          # `answer` already sets the state, not the stamp
         rec["state"] = "approved"
         rec.setdefault("approved_at", _iso(time.time() if now is None else now))
         state.atomic_write_text(path, json.dumps(rec, indent=2, sort_keys=True) + "\n")
+        if newly:
+            _log_decision(sdlc_dir, "chain-approve", goal, "approve chain #%d" % goal)
     return {"goal": goal, "state": "approved"}
 
 
@@ -1450,6 +1464,8 @@ def arm(sdlc_dir, goal, dry_run=False, config=None, run=None, now=None):
     base = run or sources._run_gh
     rd = ld._ReadOnly(base) if dry_run else base
     source = sources.GitHubSource(config, run=rd)
+    if not dry_run:
+        source.record_dir = sdlc_dir                    # #2484: used only to record a park
     cfg, label, repo = ld.arm_settings(config), chain_label(goal), None
     repo = source.repo or None
     try:
@@ -1524,8 +1540,11 @@ def arm(sdlc_dir, goal, dry_run=False, config=None, run=None, now=None):
                 break
     actions = pre + actions
     if not dry_run and not any(a["result"] == "failed" for a in actions):
+        newly = not rec.get("armed_at")
         rec["armed_at"] = rec.get("armed_at") or _iso(time.time() if now is None else now)
         _save(sdlc_dir, goal, rec)          # #1588: `run` starts only from a chain that finished arming
+        if newly:
+            _log_decision(sdlc_dir, "chain-arm", goal, "arm chain #%d" % goal)
     return {"label": label, "apply": not dry_run, "actions": actions,
             "refused": sorted(refused, key=lambda x: x["issue"]), "notes": notes}
 
@@ -2159,6 +2178,7 @@ def stop(sdlc_dir, goal):
     rec["run"] = dict(rec.get("run") or {}, state="stopped")
     _save(sdlc_dir, goal, rec)
     chain_parallel.release(sdlc_dir, goal)         # #1590: harmless when this chain holds no lock
+    _log_decision(sdlc_dir, "chain-stop", goal, "stop chain #%d" % goal)
     return {"goal": goal, "state": "stopped"}
 
 
@@ -2189,6 +2209,8 @@ def resume(sdlc_dir, goal, cap=None):
             blk.pop("delta")
     rec["run"] = blk
     _save(sdlc_dir, goal, rec)
+    _log_decision(sdlc_dir, "chain-resume", goal, "resume chain #%d" % goal,
+                  "" if cap is None else "goal cap %d" % cap)
     return {"goal": goal, "state": "approved-running", "cap": blk.get("cap")}
 
 

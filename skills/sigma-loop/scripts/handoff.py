@@ -664,7 +664,9 @@ def _triage_finish(sdlc_dir, config, source, plan, issue, key_goal, report):
             text += "\n" + qkind.render_hardstop(hardstop)
         try:
             with sources.hsg.filing_park(target):              # #1136: Sigma's own park keeps its text
-                source.park(str(target), text)
+                landed = source.park(str(target), text)
+            if landed not in (False, "diverted"):              # #2484
+                _load("decision_record").log(sdlc_dir, "park", target, "park", reason, kind=kind)
             ledger.safe_append(sdlc_dir, "park", str(target), config=config, stream=ledger.EVENTS,
                                reason_class="needs_decision", why=reason)
             try:                                               # #1178: open the applier's ask (gate closed: nothing)
@@ -1517,6 +1519,7 @@ def _record_ack(sdlc_dir, config, issue, goal, state, why, area=None):
     try:
         dr = _load("decision_record")
         if not dr.enabled(config):
+            dr.log(sdlc_dir, "ack", issue or goal, state, why, area=area or dr.REPO_AREA)
             return
         rec = dr.build("ack", issue or goal, "unknown", state, why, dr.how_for("ack"),
                        area=area or dr.REPO_AREA)

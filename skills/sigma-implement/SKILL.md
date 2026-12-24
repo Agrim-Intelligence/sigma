@@ -60,14 +60,14 @@ Skip TDD only for throwaway prototypes, generated code, or config; name which. W
 ## Sources
 Kent Beck's *Test-Driven Development: By Example* defines TDD; Martin Fowler's *Refactoring: Improving the Design of Existing Code* names refactor smells.
 
-## Test behavior, not plumbing (anti-patterns to avoid)
+## Test behavior, not plumbing
 - **Don't test the mock** — assert real behavior/output, not that a stub was called.
 - **No test-only methods in production code** — tests exercise the real interface.
 - **Don't mock what you don't understand** — a wrong mock passes a wrong test.
 - **Don't leave integration as an afterthought** — cover the real seams, not just isolated units.
 
-## Leave it readable (the reviewer is not the first reader — the next author is)
-Cheapest at write time, expensive at review, and the one thing a passing test cannot check:
+## Leave it readable
+No passing test checks these:
 - **Names** say what the thing does and what it mutates. A name that needs the comment to be
   understood is the wrong name.
 - **Comments say WHY, not WHAT.** The code already says what. Record the reason, the constraint, the
@@ -87,6 +87,7 @@ Cheapest at write time, expensive at review, and the one thing a passing test ca
 1. **Load** the plan and **review it critically**, raising any concern *before* starting (it must already carry an approving `sigma-plan-review` verdict, else stop and run it).
 2. For **each step**: announce it (`## Announce each step` below), do exactly what it says, **verify** it (run the check — see `sigma-verify`), then move on. Track progress.
 3. **Park, don't force** anything irreversible or blocked (the loop's park rule).
+4. **Record** unplanned choices: `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/decisions.py" record <goal> --choice "<text>"`.
 
 ## Announce each step
 When this phase runs for a known goal, print each plan step's banner as you start it:

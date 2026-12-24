@@ -17,7 +17,7 @@ external validator reads it. The script reads every list below from that file, a
   "nodes": [ { "id": "Service:billing", "type": "Service", "name": "billing" } ],
   "edges": [ { "type": "calls", "from": "Service:billing", "to": "Endpoint:users:POST /v1/auth/token",
                "evidence": [ { "source": "static", "file": "src/billing/client.py", "line": 42,
-                               "commit": "<40 lowercase hex>", "extracted_at": "2026-10-17T09:30:00Z",
+                               "commit": "<40 or 64 lowercase hex>", "extracted_at": "2026-10-17T09:30:00Z",
                                "confidence": "resolved" } ] } ] }
 ```
 
@@ -41,6 +41,9 @@ except the `QualityAttribute` slug below.
 - `GoalDecision:<repo>/<store id>`
 - `Goal:<repo>#<issue or local goal id>`
 - `File:<repo>/<path>`
+- `Repo:<repo>`
+- `Feature:<repo>#<unit name>`
+- `<ADR|PDR>:<repo>/file/<file name>` for a file in a record folder that is not named as a record
 - `Requirement:<repo>#<issue>/FR-<n>`
 - `QualityScenario:<repo>#<issue>/<slug>`
 - `QualityAttribute:<slug>`
@@ -49,6 +52,10 @@ The `<slug>` of a `QualityAttribute` id must be one of `performance_efficiency`,
 `interaction_capability`, `reliability`, `security`, `maintainability`, `flexibility`, `safety`,
 `observability`, `data_retention_privacy` and `cost`. It is checked on `QualityAttribute` nodes, and on a
 `refines` target that is not among the fragment's nodes. The ends of other edge types are not judged by this rule.
+
+`graph.py` marks a decision node with `unplaced` (badly linked), `unread` (the file was not read), `incomplete`
+(a required attribute is missing; the validator then does not demand it, and still checks every attribute present)
+and `no_successor` (the record says `superseded` and nothing supersedes it, so `status` is left out).
 
 ## Node attributes
 
@@ -134,7 +141,7 @@ naming the edge. Fields:
 - `source`: one of `contract`, `static`, `trace`, `human`, `doc`, `model`.
 - `file`: repository-relative path (no leading `/`, no drive letter, no `..` segment, at most 1,024 characters).
 - `line`: integer of at least 1.
-- `commit`: 40 lowercase hex characters.
+- `commit`: 40 or 64 lowercase hex characters (SHA-1 or SHA-256 repositories).
 - `blob`: the git blob id of the cited `file`, 40 or 64 lowercase hex characters. It requires `file`, and a
   malformed one is a finding even beside a good `commit`.
 - `url`: `http` or `https`, at most 2,048 characters, no userinfo and no query string or fragment.
@@ -187,7 +194,17 @@ Exit 0: valid (prints `valid: N nodes, M edges, K dangling endpoints`). Exit 1: 
 at most 100 printed then `… and R more`, and a final `findings: N` with the true total. Exit 2: usage
 error, or a file that is missing, a directory, not UTF-8, not JSON, too deeply nested, or over the size
 limit, or a missing schema file. `--max-bytes N` overrides the size limit in either direction. `version`
-prints the supported majors. The command is read-only and stdlib only; it runs on the system python3.
+prints the supported majors. `validate` is read-only and stdlib only; it runs on the system python3.
+
+## Query the graph of a checkout
+
+```
+python3 skills/sigma-kg/scripts/sysgraph.py query --seeds <term>
+```
+
+`query` is not part of validation: it builds the local graph of the checkout it runs in and prints a bounded,
+cited subgraph around each term. It can write that build's cache and a knowledge gap. Gestures, flags, exit
+codes and limits are in [knowledge-graph.md](knowledge-graph.md#asking-it-a-narrow-question).
 
 ## What validation does not claim
 

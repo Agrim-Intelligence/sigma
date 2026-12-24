@@ -12,6 +12,11 @@ records" is only ever said about a ref that was read.
     python3 skills/sigma-loop/scripts/decisions.py check-design <artifact> --component <name> [--component <name>]
     python3 skills/sigma-loop/scripts/decisions.py brief <goal> | check <goal> [--stage research|plan] | lint
         [--sdlc D] [--repo-root R]
+    python3 skills/sigma-loop/scripts/decisions.py record <goal> --choice <text> [--reason <text>] [--sdlc D]
+        [--repo-root R]
+
+`record` (#2484) logs a choice an agent made that no code can see, in the local decision log of the main checkout
+(`decision_record.note`; nothing is sent). Exit 0: recorded, or the log is off; 1: it could not be written; 2: usage.
 
 `brief` prints the records that apply to a goal in full, a title line for every other accepted one, and the answer
 format; `check` judges the goal's `## Governing decisions` answers; `lint` lints the PDR folder in the working tree.
@@ -38,6 +43,7 @@ import os
 import pathlib
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 from typing import List, NamedTuple
@@ -71,7 +77,8 @@ _RECORD_NAME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})-[a-z0-9]+(?:-[a-z0-
 _BLOCK_SCALAR = re.compile(r"[|>][0-9+-]*(?:\s+#.*)?")
 USAGE = ("usage: decisions.py binding [--base <ref>] [--sdlc D] [--repo-root R] | "
          "check-design <artifact> --component <name> [--component <name> ...] | "
-         "brief <goal> | check <goal> [--stage research|plan] | lint [--sdlc D] [--repo-root R]")
+         "brief <goal> | check <goal> [--stage research|plan] | lint [--sdlc D] [--repo-root R] | "
+         "record <goal> --choice <text> [--reason <text>] [--sdlc D] [--repo-root R]")
 
 PDR_DEFAULT = "docs/product/decisions"
 _PARK_TIMEOUT_S = 180
@@ -149,9 +156,9 @@ def _text_field(values, key):
     return "" if _BLOCK_SCALAR.fullmatch(value) else value
 
 
-def _block_list(lines):
-    """The `- item` lines under `applies_to:`, which the flat reader reads as an empty value."""
-    keys = [i for i, line in enumerate(lines) if line.partition(":")[0].strip() == "applies_to"]
+def _block_list(lines, key):
+    """The `- item` lines under `<key>:`, which the flat reader reads as an empty value."""
+    keys = [i for i, line in enumerate(lines) if line.partition(":")[0].strip() == key]
     items = []
     for line in lines[keys[-1] + 1:]:
         stripped = line.strip()
@@ -163,12 +170,13 @@ def _block_list(lines):
     return items
 
 
-def _applies_to(text, values):
-    if "applies_to" not in values:
+def _list_field(text, values, key):
+    """`applies_to` and `supersedes`: one item, a comma list, `[a, b]` or a block list; [] when absent or unreadable."""
+    if key not in values:
         return []
-    value = _scalar(_raw(text, "applies_to"))
+    value = _scalar(_raw(text, key))
     if not value:
-        items = _block_list(_head(text))
+        items = _block_list(_head(text), key)
     elif _BLOCK_SCALAR.fullmatch(value):
         items = []
     else:
@@ -179,9 +187,9 @@ def _applies_to(text, values):
 
 
 def record(name, text):
-    """One record as `{id, status, statement, must_not, applies_to, revisit_when}`; the id is the file stem. A status
-    outside STATUSES is None and never binds; so is every field of a file with no frontmatter (a byte-order mark
-    included)."""
+    """One record as `{id, status, statement, must_not, applies_to, revisit_when, supersedes}`; the id is the file
+    stem. A status outside STATUSES is None and never binds; so is every field of a file with no frontmatter (a
+    byte-order mark included)."""
     values = frontmatter.parse(text)
     status = _scalar(_raw(text, "status")).casefold()
     stem = posixpath.basename(name)
@@ -189,8 +197,9 @@ def record(name, text):
             "status": status if status in STATUSES else None,
             "statement": _text_field(values, "statement"),
             "must_not": _text_field(values, "must_not"),
-            "applies_to": _applies_to(text, values),
-            "revisit_when": _text_field(values, "revisit_when")}
+            "applies_to": _list_field(text, values, "applies_to"),
+            "revisit_when": _text_field(values, "revisit_when"),
+            "supersedes": _list_field(text, values, "supersedes")}
 
 
 def records_folder(sdlc_dir, repo_root):
@@ -327,7 +336,8 @@ def _refuse_unread_config(repo_root, sdlc_dir):
             continue                        # no work tree there (a bare layout): no files to list
         if _has_config(top):
             return
-        listed = _git(top, ["ls-files", "-z", "-c", "-o", "--exclude-standard", "--", ":(glob)**/.sdlc/config.json"])
+        listed = _git(top, ["-c", "core.fsmonitor=false", "ls-files", "-z", "-c", "-o", "--exclude-standard", "--",
+                            ":(glob)**/.sdlc/config.json"])     # -o would run a planted fsmonitor program
         for path in listed.decode("utf-8", "replace").split("\0"):
             project = path.split("/")[:-2]
             if ".sdlc" in project or "worktrees" in project or not os.path.isfile(os.path.join(top, path)):
@@ -609,11 +619,15 @@ def _zero_dirs(glob):
     return globs
 
 
-def _path_matches(path, glob):
+def _path_patterns(glob):
     """`glob` as written; `**/` as no directory; a path under it (a directory named without `/`); `[id]` in a real
     file name."""
-    return any(fnmatch.fnmatchcase(path, pattern) for one in _zero_dirs(glob)
-               for made in (one, one.replace("[", "[[]")) for pattern in (made, made + "/*"))
+    return list(dict.fromkeys(pattern for one in _zero_dirs(glob) for made in (one, one.replace("[", "[[]"))
+                              for pattern in (made, made + "/*")))
+
+
+def _path_matches(path, glob):
+    return any(fnmatch.fnmatchcase(path, pattern) for pattern in _path_patterns(glob))
 
 
 def _item_applies(item, unit, words, paths):
@@ -885,6 +899,269 @@ def change_refusals(changes):
     return refused
 
 
+# ------------------------------------------------------------------------ the link check (#2490)
+#
+# Every ADR and PDR file in a working tree, what each `applies_to` and `supersedes` item resolves to, and the four
+# clauses of docs/knowledge-graph.md: 1 a file that is not read as a record, 2 a record that declares nothing, 3 a
+# declared item that resolves to nothing, 4 a supersession that does not add up. `graph.py` and `work.py pr` consume
+# this; neither matches a path or an id itself. It changes nothing about what binds.
+
+#: A record in one of these has been decided: it counts as a successor and its `supersedes` is an edge.
+DECIDED = ("accepted", "superseded", "deprecated")
+#: Clause 3 is not asked of a record that no longer governs.
+RETIRED = ("superseded", "deprecated")
+
+
+class Fault(NamedTuple):
+    clause: int
+    reason: str
+    paths: tuple        # the record(s) it names, repository-relative
+    item: str
+    message: str        # the whole output line, escaped
+
+
+class LinkReport(NamedTuple):
+    records: List[dict]     # one per file in a record folder
+    faults: List[Fault]
+    note: str
+
+
+def escaped(text):
+    """`text` safe on one output line and in a node id: control, unprintable and undecodable characters escaped."""
+    out = []
+    for char in text:
+        code = ord(char)
+        if char == "\\":
+            out.append("\\\\")
+        elif 0xDC80 <= code <= 0xDCFF:                     # an undecodable byte, as surrogateescape carries it
+            out.append("\\x%02x" % (code - 0xDC00))
+        elif char.isprintable():
+            out.append(char)
+        else:
+            out.append(("\\x%02x" if code < 0x80 else "\\u%04x" if code <= 0xFFFF else "\\U%08x") % code)
+    return "".join(out)
+
+
+def _fault(clause, reason, records, why, item=""):
+    first = records[0]
+    return Fault(clause, reason, tuple(one["path"] for one in records), item,
+                 "clause %d: %s %s: %s" % (clause, first["kind"], escaped(first["path"]), why))
+
+
+def _key_line(text, key):
+    """The 1-based line that declares `key` (the last one wins, as the reader takes it), else 1."""
+    found = [n for n, line in enumerate(_head(text), 1) if line.partition(":")[0].strip() == key]
+    return found[-1] if found else 1
+
+
+def _read_bytes(path):
+    """At most READ_CAP + 1 bytes of the regular file at `path`, never following a link or waiting on a FIFO."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError("not a regular file")
+        return handle.read(architecture_doc.READ_CAP + 1)
+
+
+def _parsed(name, data):
+    """The parsed fields of one record's bytes. A byte-order mark is kept, as the binding reader keeps it."""
+    text = data.decode("utf-8", "replace")
+    return dict(record(name, text), data=data,
+                lines={key: _key_line(text, key) for key in ("applies_to", "supersedes")})
+
+
+def _parse_file(full, name):
+    """(parsed fields, None), or (None, why) for a file that cannot be read."""
+    try:
+        data = _read_bytes(full)
+    except OSError as exc:
+        return None, "unreadable (%s)" % (exc.strerror or exc)
+    if len(data) > architecture_doc.READ_CAP:
+        return None, "over the %d-byte read cap" % architecture_doc.READ_CAP
+    return _parsed(name, data), None
+
+
+def _blank(kind, path, name):
+    return {"kind": kind, "path": path, "name": name, "id": name[:-3] if is_record_name(name) else None,
+            "unread": True, "unplaced": False, "data": None, "status": None, "statement": None, "must_not": None,
+            "revisit_when": None, "applies_to": [], "supersedes": [], "targets": [], "unresolved": [],
+            "lines": {"applies_to": 1, "supersedes": 1}}
+
+
+def _tracked(repo_root):
+    out = _git(repo_root, ["-c", "core.fsmonitor=false", "ls-files", "-s", "-z"])
+    found = {}
+    for entry in out.split(b"\0"):
+        if entry:
+            meta, _, path = entry.partition(b"\t")
+            found.setdefault(os.fsdecode(path), meta.split()[1].decode("ascii"))
+    return found
+
+
+def _units(sdlc_dir):
+    """{folded unit name: registry spelling}, or None where there is no registry folder to judge `feature:` against."""
+    registry = _load("feature_registry")
+    folder = registry.registry_dir(sdlc_dir)
+    if not os.path.isdir(folder):
+        return None
+    return {registry.unit_key(name): name for name in registry.read(folder)}
+
+
+def _resolve(item, tracked, units):
+    """(targets, unresolved kind or None, why it is a fault or None) for one `applies_to` item. A target is
+    ("repo", ""), ("feature", name) or ("path", tracked path)."""
+    repo = [("repo", "")]
+    prefix, colon, value = item.partition(":")
+    value = value.strip()
+    if colon and not value:
+        return [], None, "has no value"
+    if _unmatchable(item):
+        return [], None, "can never match"
+    if not colon:
+        return repo, None if item.casefold() == "everything" else "decision_component", None
+    if prefix == "contract":
+        return repo, "decision_contract", None
+    if prefix == "path":
+        patterns = _path_patterns(_path_glob(value))        # once per item, not once per tracked file
+        found = [("path", path) for path in tracked if any(fnmatch.fnmatchcase(path, p) for p in patterns)]
+        return found, None, None if found else "matches no tracked file"
+    if units is None:                                       # `feature:`, with no registry to judge it by
+        return repo, None, None
+    name = units.get(_load("feature_registry").unit_key(value))
+    if name is None:
+        return [], None, "names no unit in the feature registry"
+    return [("feature", name)], None, None
+
+
+def _declarations(records):
+    """(declarer, item, target): every `supersedes` item of a read record. The target is the record of that id and the
+    declarer's OWN kind, else None."""
+    by_id = {(one["kind"], one["id"]): one for one in records if not one["unread"]}
+    for one in records:
+        for item in one["supersedes"]:
+            yield one, item, by_id.get((one["kind"], item))
+
+
+def supersede_links(records):
+    """[(declarer, target)]: the supersessions that are in force, one `supersedes` edge each."""
+    return [(one, target) for one, _, target in _declarations(records)
+            if target is not None and target is not one and one["status"] in DECIDED
+            and target["status"] == "superseded"]
+
+
+def supersession_faults(records):
+    """Clause 4, over parsed records only, so `work.py pr` can run it on the merge base too."""
+    faults, succeeded = [], set()
+    ids = {(one["kind"], one["id"]) for one in records if not one["unread"]}
+    for one, item, target in _declarations(records):
+        said = "supersedes %s" % escaped(item)
+        if target is one:
+            faults.append(_fault(4, "self", [one], "%s: a record cannot supersede itself" % said, item))
+        elif target is None:
+            other = "PDR" if one["kind"] == "ADR" else "ADR"
+            if (other, item) in ids:
+                faults.append(_fault(4, "other-kind", [one], "%s, which is of the other kind (%s)" % (said, other),
+                                     item))
+            else:
+                faults.append(_fault(4, "missing", [one], "%s: there is no %s record %s"
+                                     % (said, one["kind"], escaped(item)), item))
+        elif one["status"] in DECIDED:
+            succeeded.add((target["kind"], target["id"]))
+            if target["status"] != "superseded":
+                faults.append(_fault(4, "not-superseded", [one, target], "%s (%s), which is not superseded"
+                                     % (said, escaped(target["path"])), item))
+    for one in records:
+        if one["status"] == "superseded" and (one["kind"], one["id"]) not in succeeded:
+            faults.append(_fault(4, "no-successor", [one], "status is superseded but no accepted, superseded or "
+                                 "deprecated record declares supersedes: %s" % escaped(one["id"])))
+    return faults
+
+
+def link_report(repo_root, sdlc_dir, tracked=None):
+    """The records of the working tree at `repo_root`, their resolved targets and the faults. `sdlc_dir` is the OWNING
+    checkout's `.sdlc` (config and feature registry). `tracked` is {path: blob id}; by default git's index is read.
+    Cost: records x applies_to items x tracked files. Raises CannotTell, architecture_doc.Refusal or OSError."""
+    folders, note = record_folders(sdlc_dir, repo_root)
+    tracked = _tracked(repo_root) if tracked is None else tracked
+    records, faults, units, seen = [], [], _units(sdlc_dir), {}
+    for kind, folder in folders:
+        entries = architecture_doc.record_entries(str(repo_root), os.path.join(str(repo_root), folder))
+        parsed = {name: _parse_file(full, name) for name, full, problem in entries if problem is None}
+        for name, _full, problem in entries:
+            path = posixpath.join(folder, name)
+            one = _blank(kind, path, name)
+            one["index_oid"] = tracked.get(path)
+            records.append(one)
+            # every listed file must come back parsed: one the parser does not return is clause 1, not forgotten
+            fields, why = (None, problem) if problem else parsed.get(name) or (None, None)
+            if fields is None:
+                one["unplaced"] = True
+                faults.append(_fault(1, "unread", [one], "not read as a record: %s" % (why or "it was not parsed")))
+                continue
+            one.update(fields, id=one["id"], unread=False)
+            if not one["applies_to"]:
+                one["unplaced"] = True
+                faults.append(_fault(2, "declares-nothing", [one], "it declares nothing under applies_to"))
+            for item in one["applies_to"]:
+                if item not in seen:
+                    seen[item] = _resolve(item, tracked, units)
+                targets, unresolved, why = seen[item]
+                one["targets"] += targets
+                if unresolved:
+                    one["unresolved"].append(unresolved)
+                if why and one["status"] not in RETIRED:
+                    one["unplaced"] = True
+                    faults.append(_fault(3, "item", [one], "applies_to item %s %s" % (escaped(item), why), item))
+    faults += supersession_faults([one for one in records if not one["unread"]])
+    if not records:
+        _refuse_unread_config(repo_root, sdlc_dir)                              # #2505: never "none" unread
+    return LinkReport(records, faults, note)
+
+
+def follow(path, link_of):
+    """(the real path behind the repository-relative `path`, [the links passed on the way]). `link_of(p)` is the target
+    of the link at `p`, else None. The real path is None when it leaves the repository, is absolute or loops."""
+    done, todo, links = [], path.split("/"), []
+    while todo:
+        part = todo.pop(0)
+        if part == "..":
+            if not done:
+                return None, links
+            done.pop()
+        elif part not in ("", "."):
+            here = "/".join(done + [part])
+            target = link_of(here)
+            if target is None:
+                done.append(part)
+                continue
+            links.append(here)
+            if len(links) > 40 or posixpath.isabs(target):
+                return None, links
+            todo = target.split("/") + todo
+    return "/".join(done), links
+
+
+def _link_at(repo_root, ref, path):
+    """The target of the symlink committed as `path` at `ref`, or None when `path` is not one there."""
+    entry = _git(repo_root, ["ls-tree", "-z", "--full-tree", ref, "--", path]).split(b"\0")[0]
+    if not entry.startswith(b"120000 "):
+        return None
+    return _cat(repo_root, [entry.split()[2].decode("ascii")])[0].decode("utf-8", "replace")
+
+
+def records_at(repo_root, ref, folders):
+    """The parsed records committed at `ref`, for `supersession_faults` on a merge base. A folder is read behind the
+    symlinks `ref` holds (git lists nothing through one); each record's path keeps the configured folder name."""
+    found = []
+    for kind, folder in folders:
+        real = follow(folder, lambda part: _link_at(repo_root, ref, part))[0]
+        for name, text in _read_folder(repo_root, ref, real) if real else []:
+            path = posixpath.join(folder, name)
+            found.append(dict(_blank(kind, path, name), unread=False, **{
+                key: value for key, value in record(name, text).items() if key != "id"}))
+    return found
+
+
 def rings(repo_root, sdlc_dir):
     """{case-folded Container or Technology name: True when every inventory row naming it is ring `adopt`}. No document,
     no table, no Ring column or a blank cell is not `adopt`; a repository-URL system_root has no local document."""
@@ -965,6 +1242,34 @@ def _parse_args(args):
     return verb, opts, artifact, components
 
 
+def _record_verb(args):
+    """`record <goal> --choice <text> [--reason <text>]` -> exit code."""
+    opts = {"--choice": "", "--reason": "", "--sdlc": "", "--repo-root": ""}
+    goal, rest = (args[0], args[1:]) if args and not args[0].startswith("-") else ("", args)
+    if not goal or len(rest) % 2 or any(flag not in opts for flag in rest[::2]):
+        print(USAGE, file=sys.stderr)
+        return 2
+    opts.update(zip(rest[::2], rest[1::2]))
+    if not opts["--choice"].strip():
+        print(USAGE, file=sys.stderr)
+        return 2
+    sdlc_dir = opts["--sdlc"]
+    if not sdlc_dir:                # `note` finds the main checkout itself; `owning_sdlc` would fall back silently
+        try:
+            root = opts["--repo-root"] or _git(os.getcwd(), ["rev-parse", "--show-toplevel"]).decode(
+                "utf-8", "replace").rstrip("\n")
+        except CannotTell as exc:
+            print("decision not logged: %s" % exc, file=sys.stderr)
+            return 1
+        sdlc_dir = os.path.join(root, ".sdlc")
+    out = _load("decision_record").log(sdlc_dir, "agent", goal, opts["--choice"], opts["--reason"])
+    if out["error"]:
+        return 1
+    print("recorded decision %s" % out["id"] if out["id"]
+          else "not recorded: the decision log is off (decision_log.enabled) or there is no .sdlc here")
+    return 0
+
+
 def _goal_documents(sdlc_dir, goal, stage):
     dossier = _load("reuse").dossier_text(sdlc_dir, goal)
     plan = _load("review_context")._phase_doc(sdlc_dir, goal, "plans")
@@ -1002,6 +1307,8 @@ def main(argv):
     if any(arg in ("-h", "--help") for arg in argv[1:]):
         print(USAGE)
         return 0
+    if argv[1:2] == ["record"]:
+        return _record_verb(argv[2:])
     parsed = _parse_args(argv[1:])
     if parsed is None:
         print(USAGE, file=sys.stderr)

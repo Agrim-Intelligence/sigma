@@ -234,6 +234,10 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/dag_goals.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-loop/scripts/dag_history.py",
       "role": "library"
     },

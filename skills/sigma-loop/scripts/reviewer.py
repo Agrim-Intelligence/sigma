@@ -948,6 +948,8 @@ def accept_inline(sdlc_dir, goal, phase, reason):
                          % got.get("reason"))
     _write_receipt(sdlc_dir, goal, phase, outcome="waived_inline", failure=got.get("failure"),
                    reason=reason, route=_route_tag(route), **binding)
+    _load("decision_record").log(sdlc_dir, "accept-inline", pathlib.Path(str(goal)).stem,
+                                 "review inline: %s" % phase, reason)
     return _read_receipt(sdlc_dir, goal, phase)[1]
 
 

@@ -449,8 +449,9 @@ def test_every_delete_shaped_call_site_in_the_kit_is_one_of_the_known_reviewed_o
         ("skills/sigma-loop/scripts/feature_rebase.py", "_pushed", "colon_refspec"),
         # read-only: a `git fetch` refspec that downloads a remote ref into a local one, deletes nothing
         ("skills/sigma-loop/scripts/feature_land.py", "_fetch", "colon_refspec"),
-        # read-only too (#2482): `pr` fetches the default branch into its tracking ref to read the decision records
-        ("skills/sigma-loop/scripts/work.py", "_decision_answer_refusal", "colon_refspec"),
+        # read-only too (#2482, #2506): `pr` and `merge` fetch a branch into its remote-tracking ref to read the
+        # decision records; the destination is never a local or remote branch
+        ("skills/sigma-loop/scripts/work.py", "_fetch_tracking", "colon_refspec"),
         ("skills/sigma-loop/scripts/release_manifest.py", "publish_to_ledger_branch", "colon_refspec"),
         ("skills/sigma-loop/scripts/feature_backup.py", "_atomic_leased_push", "colon_refspec"),
         ("skills/sigma-loop/scripts/feature_backup.py", "_delete_chunk", "push_delete"),

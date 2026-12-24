@@ -60,6 +60,47 @@ git_maintenance_support.disable_maintenance(os.environ)   # #1765: no background
 _dep_recorder.install_from_env(pathlib.Path(__file__).resolve().parent.parent)
 
 
+def _real_outboxes():
+    """This checkout's decision outbox and, from a linked worktree, the main checkout's (#2484)."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    roots = [root]
+    try:
+        common = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True,
+                                text=True, check=True).stdout.strip()
+        roots.append((root / common).resolve().parent)
+    except (OSError, subprocess.CalledProcessError):
+        pass   # not a git checkout (an exported tree): only its own folder exists
+    return tuple(sorted({os.path.join(os.path.realpath(r), ".sdlc", "state", "decision-outbox") + os.sep
+                         for r in roots}))
+
+
+_REAL_OUTBOXES = _real_outboxes()
+_OUTBOX_WRITES = []
+
+
+def _refuse_real_outbox(event, args):
+    """An audit hook, so it sees every freshly loaded copy of the writer. Raising stops the write itself."""
+    if event != "open" or not isinstance(args[0], str) or "decision-outbox" not in args[0]:
+        return
+    if args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT) and os.path.realpath(args[0]).startswith(_REAL_OUTBOXES):
+        _OUTBOX_WRITES.append(args[0])
+        raise PermissionError("a test may not write the real checkout's decision outbox: " + args[0])
+
+
+sys.addaudithook(_refuse_real_outbox)
+
+
+@pytest.fixture(autouse=True)
+def _no_write_to_the_real_decision_outbox():
+    """The writer never raises, so the refusal is reported here. A test passes a tmp `.sdlc`, never a relative
+    one. NOT seen: a write by a subprocess the test starts."""
+    del _OUTBOX_WRITES[:]
+    yield
+    found = list(_OUTBOX_WRITES)
+    del _OUTBOX_WRITES[:]
+    assert not found, "this test wrote to the real decision outbox (use a tmp .sdlc): %s" % found
+
+
 def _first_token(cmd):
     """The thing that would actually get exec'd, from either calling convention `subprocess.run`
     accepts: a plain string (used with `shell=True`, e.g. `"gh pr list"`) or an argv sequence

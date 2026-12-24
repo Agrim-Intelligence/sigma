@@ -968,13 +968,18 @@ def _record_findings(decisions, path: str, folder: str, need_must_not: bool = Fa
         for key in ("must_not", "revisit_when"):
             if found[key] == "":
                 problems.append("%s is empty or a block scalar (write it on one line, or leave the key out)" % key)
+        if "supersedes" in decisions.frontmatter.parse(text):
+            if not found["supersedes"]:
+                problems.append("supersedes is empty or a block scalar (name a record id, or leave the key out)")
+            problems += ["supersedes item %r is not a record id (YYYY-MM-DD-<slug>)" % item
+                         for item in found["supersedes"] if not decisions.is_record_name(item + ".md")]
     return [(path, 1, "adr-frontmatter", problem) for problem in problems]
 
 
-def _check_record_folder(base: str, folder: str, need_must_not: bool = False) -> list:
-    """Every non-dot entry of a record folder under `base` but README.md: a regular file with a record name and
-    frontmatter (and, for a PDR folder, `must_not`). A folder or record that cannot be read safely is a Refusal
-    (exit 2). Linear in the number of records."""
+def record_entries(base: str, folder: str) -> list:
+    """The one listing rule of a record folder under `base` (lint, and the decision check of #2490): [(name, path,
+    problem)] for every non-dot entry but README.md, `problem` being None or why the entry is not read as a record.
+    A folder that is missing has no entries; one that cannot be listed safely is a Refusal."""
     if not os.path.lexists(folder):
         return []
     if not os.path.realpath(folder).startswith(os.path.realpath(base) + os.sep):
@@ -986,16 +991,30 @@ def _check_record_folder(base: str, folder: str, need_must_not: bool = False) ->
     except OSError as exc:
         raise Refusal("%s: unreadable (%s)" % (folder, exc.strerror or exc))
     decisions = _decisions_module()
-    findings = []
+    entries = []
     for name in names:
         if name.startswith(".") or name == "README.md":
             continue
         path = os.path.join(folder, name)
+        problem = None
         if not decisions.is_record_name(name):
-            findings.append((path, 0, "adr-name", "a decision record is named YYYY-MM-DD-<slug>.md: a real date and "
-                             "a lowercase slug"))
+            problem = "a decision record is named YYYY-MM-DD-<slug>.md: a real date and a lowercase slug"
         elif not stat.S_ISREG(os.lstat(path).st_mode):
-            findings.append((path, 0, "adr-name", "a decision record is a regular file"))
+            problem = "a decision record is a regular file"
+        entries.append((name, path, problem))
+    return entries
+
+
+def _check_record_folder(base: str, folder: str, need_must_not: bool = False) -> list:
+    """Every entry `record_entries` lists: a regular file with a record name and frontmatter (and, for a PDR folder,
+    `must_not`). A folder or record that cannot be read safely is a Refusal (exit 2). Linear in the number of
+    records."""
+    entries = record_entries(base, folder)
+    decisions = _decisions_module() if entries else None
+    findings = []
+    for _name, path, problem in entries:
+        if problem:
+            findings.append((path, 0, "adr-name", problem))
         else:
             findings += _record_findings(decisions, path, folder, need_must_not)
     return findings

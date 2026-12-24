@@ -2,6 +2,7 @@
 """Validate a system graph fragment against Sigma's sysgraph vocabulary (#663).
 
 usage: sysgraph.py validate <file> [--max-bytes N]
+       sysgraph.py query --seeds TERM... [--depth N] [--budget N] [--dir DIR]
        sysgraph.py version
        sysgraph.py -h | --help
 
@@ -11,6 +12,9 @@ oversized file, or a missing schema file. It is read-only, makes no network or m
 structural: it does not check that a cited file or line exists. The vocabulary lives in
 `skills/sigma-kg/schema/sysgraph.v1.json` (Sigma's own format, not JSON Schema); this module reads
 every list from there. Stdlib only.
+
+`query` is separate (`graph_query.py`, docs/knowledge-graph.md): it builds the local graph of a checkout,
+so it may write that build's cache and a knowledge gap, and prints a bounded, cited subgraph as JSON.
 """
 import json
 import os
@@ -25,12 +29,13 @@ SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schema"
 MAX_PRINTED = 100
 
 USAGE = ("usage: sysgraph.py validate <file> [--max-bytes N]\n"
+         "       sysgraph.py query --seeds TERM... [--depth N] [--budget N] [--dir DIR]\n"
          "       sysgraph.py version\n"
          "       sysgraph.py -h | --help\n")
 
 _VERSION_RE = re.compile(r"^[0-9]{1,3}\.[0-9]{1,3}$")
 _TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: Unanchored on purpose: used with fullmatch only, because `$` accepts a trailing newline.
 _BLOB_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -207,8 +212,8 @@ def _check_entry(entry, schema, where, out):
             bad("line", "must be an integer of at least 1 (got %s)" % _echo(entry["line"]))
     if "commit" in entry:
         c = entry["commit"]
-        if not (isinstance(c, str) and len(c) == 40 and _COMMIT_RE.match(c)):
-            bad("commit", "must be 40 lowercase hex characters (got %s)" % json.dumps(_echo(c)))
+        if not (isinstance(c, str) and _COMMIT_RE.fullmatch(c)):
+            bad("commit", "must be 40 or 64 lowercase hex characters (got %s)" % json.dumps(_echo(c)))
     if "blob" in entry:
         b = entry["blob"]
         if not (isinstance(b, str) and _BLOB_RE.fullmatch(b)):
@@ -268,7 +273,8 @@ def _attribute_problem(value, rule, limits):
 def _check_attributes(node, ntype, schema, where, out):
     for name, rule in schema["attributes"].get(ntype, {}).items():
         if name not in node:
-            if rule["required"]:
+            # `incomplete`: the producer (graph.py, a decision record it could not fill) says the value is missing.
+            if rule["required"] and node.get("incomplete") is not True:
                 out.add('%s: "%s": required for %s nodes' % (where, name, ntype))
             continue
         problem = _attribute_problem(node[name], rule, schema["limits"])
@@ -489,6 +495,15 @@ def _cmd_validate(args):
     return 1
 
 
+def _cmd_query(args):
+    import importlib.util
+    path = Path(__file__).resolve().parent / "graph_query.py"
+    spec = importlib.util.spec_from_file_location("graph_query", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main("query", args)
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if "-h" in argv or "--help" in argv:
@@ -502,6 +517,8 @@ def main(argv=None):
     if not argv:
         sys.stderr.write(USAGE)
         return 2
+    if argv[0] == "query":
+        return _cmd_query(argv[1:])
     if argv[0] == "validate":
         return _cmd_validate(argv[1:])
     if argv[0] == "version" and len(argv) == 1:
