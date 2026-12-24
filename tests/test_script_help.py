@@ -77,7 +77,7 @@ LIBRARY_ONLY = {
     "dag_chain", "chain_status", "dag_stuck", "dag_pick", "dag_order", "dag_repair", "chain_parallel", "chain_waits",
     "chain_forecast", "chain_checkpoint", "chain_closed", "chain_reads", "chain_read_cache", "chain_asks", "chain_enact",
     "dag_html", "dag_report", "dag_titles",
-    "graph_store", "graph_goals", "dag_goals",
+    "graph_store", "graph_goals", "graph_query", "dag_goals",
     "feature_park",
     "qkind",
     "landing_preflight",

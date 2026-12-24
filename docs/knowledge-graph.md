@@ -162,6 +162,77 @@ At most the newest 20,000 commits are read (`history: newest 20000 commits only`
 in memory whole, before the budget can look at it, so its bytes (commits times changed paths) are not bounded:
 a history of very large commits can pass the budget, and the build then ends with exit 3.
 
+### Asking it a narrow question
+
+```
+python3 <installed-sigma>/skills/sigma-kg/scripts/sysgraph.py query --seeds <term>
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py find <term>
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py who <file or function>
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py why <term>
+python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py history <term>
+```
+
+Questions answer from files, functions and plan or research records. They do not yet follow `changed`,
+`part_of` or `blocked_by` edges, and a goal known only from the map or from commits is not matched.
+
+Every question builds the graph of the checkout first (so it costs what `build` costs, and writes the same
+cache), then answers a bounded part of it. Nothing runs these for you.
+
+- `query` prints one JSON document, one node or edge per line: `as_of` (HEAD's commit time), `seeds`,
+  `unmatched_seeds`, `nodes`, `edges`, `cut`, `not_indexed`, `unread_note`, `gap`, `check`, `check_cut`, and `gap_list`
+  when a gap was due.
+- `find` prints the same as text. `who` prints one line per file or goal record that imports, plans or reuses
+  the file (or one of its functions): its first evidence line, then `+N more`. Files that import come first.
+- `why` and `history` cannot be answered yet (the graph has no decision records, #2490, and `history` does
+  not read `changed` edges). They say so, print the `git` command that can answer, build nothing and log no gap.
+
+A path may be written as the answers print it (`pkg/b.py`, `pkg/b.py::run`), with `./`, or in full inside the
+checkout. A term is matched on its own, and the first rule with a hit wins for it: exact id or path; then file name,
+name without its extension, function or method name, goal number (`681` or `#681`); then the same ignoring
+case. Every match is kept. There is no substring or similarity match.
+
+| Flag | Range | Default |
+| --- | --- | --- |
+| `--depth` (`query`, `find`) | 0 to 6 | `query` 2, `find` 1; `who` is always 1 and refuses the flag |
+| `--budget` (`query`, `find`: nodes; `who`: sources) | 1 to 500 | `query` 40, `find` 50, `who` 50 |
+| `--dir` | any path in the checkout | `.` |
+
+At most 20 terms. With several, the node budget takes one node from each in turn. `cut` says how much within
+the depth was left out; `who` says how many sources were not shown, and how many lines when a source was due
+more than once. `who` takes files and functions: on a goal or a plan or research record it says so. Every node and edge names a file and line (a goal: its record, and the issue number
+when the goal id is one), a confidence, and `staleness`: `committed` (the cited file's bytes are HEAD's),
+`uncommitted`, or `unread`. Evidence from a plan or research record says `recorded, not re-verified`.
+`check` is a `git grep` (for `history`, a `git log`; for a goal, a `git ls-files` of its records) you can run to
+check the answer, built from what matched: a file's name (its stem for `.py`, its folder for `__init__.py`), a
+function's name, or else the term. A goal record, and a file nothing imports or names, also gets a
+`git ls-files` that shows it exists. `check` holds at most `--budget` commands; the rest are counted
+(`check_cut`, `checks cut: N`). `why` and `history` match only tracked file names. In text output, control,
+format and separator characters from names are written as `\uXXXX`; a check command leaves them out of the word
+it searches for, or uses `*` in a path.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | answered, an empty answer too |
+| 1 | the assembled graph fails `sysgraph.py validate`; nothing is answered and no gap is logged |
+| 2 | usage (a value out of range, more than 20 terms, a term that is only control characters), or refused: not a git checkout, or what `build` refuses |
+| 3 | partial build; nothing is answered and no gap is logged |
+| 4 | a knowledge gap was due and not recorded; the answer is still printed, with `not recorded: <reason>` |
+| 5 | `why` and `history` |
+
+**Gaps.** When no term of a `query`, `find` or `who` matches, each term adds one line to the main checkout's
+`.sdlc/knowledge/gaps.md` (`kg.py gap log`; when any term matches, nothing is logged), and the answer prints the
+`kg.py gap list` command that shows it. A term the graph never read is still unknown to it, so it is logged too;
+when anything was left out, the answer says so beside it (`unread_note`, `note:`), counting the files not parsed
+or not read, the paths skipped, the untracked files and the languages without a parser. Terms are stripped of
+terminal sequences and control characters, redacted and cut to 200 characters first. The line is written only
+when git ignores that file (`sigma-init` sets that up), it is not a symlink and it stays inside the main
+checkout. With `knowledge_graph.enabled`, open gaps are what `/sigma-loop`'s gap closing works from.
+
+**Limits.** Absence in an answer is not proof: run the printed check. Calls are not recorded, so `who` on a
+function says so and lists the importers of its file, which do not necessarily call it. At most 8 evidence
+lines are kept for one edge; the rest are counted (`+N more`, `evidence_cut`). With `core.autocrlf` on, an
+unchanged file can read `uncommitted`.
+
 ### Loader names
 
 Scripts that load a sibling by name have no `import` line to follow. List the loader functions:
@@ -170,9 +241,19 @@ Scripts that load a sibling by name have no `import` line to follow. List the lo
 { "knowledge_graph": { "loaders": ["_load", "_load_loop_script", "_sibling", "_load_sibling"] } }
 ```
 
-Those four are Sigma's own. `_load("reuse")` (or `"reuse.py"`) resolves to `reuse.py` beside the caller, else
+A loader defined in the calling file needs no list: a function there whose one parameter becomes the last part
+of the path given to `spec_from_file_location` (`directory / (name + ".py")`, or the last argument of `join`
+or `joinpath`, directly or through local variables) is followed by that parameter's position or keyword. If
+another parameter also reaches the path (`_sibling(skill, name)`), only a file name that is unique resolves.
+Not followed, counted as `unfollowed_loader`: a whole path passed in (`_load(path, name)`), a choice between a
+passed path and a name, and two parameters in the last part. Also not followed, and not counted: a wrapper that
+only calls a loader, and `handle.attribute` calls. A file that defines its own function of a listed name uses
+that definition, so a listed name applies only in files that do not define it.
+
+The list is for loaders imported from elsewhere; a listed name's first argument is the module. Those four are
+Sigma's own. `_load("reuse")` (or `"reuse.py"`) resolves to `reuse.py` beside the caller, else
 to the only file of that name. A call that cannot be resolved is counted, not guessed: `ambiguous_loader`,
-`missing_loader`, `non_literal_loader`, `invalid_loader` (a path in the literal).
+`missing_loader`, `non_literal_loader`, `unfollowed_loader`, `invalid_loader` (a path in the literal).
 
 ### The store
 

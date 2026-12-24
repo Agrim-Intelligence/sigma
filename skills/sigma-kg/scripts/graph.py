@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """usage: graph.py build [DIR] [--out FILE]
        graph.py status [DIR]
+       graph.py find|who TERM... [--dir DIR] [--depth N] [--budget N]
+       graph.py why|history TERM... [--dir DIR]
        graph.py -h | --help
 
 Build a local graph of one git checkout: files, Python functions, imports, declared loader names, the
@@ -8,6 +10,12 @@ paths each plan and research record names, the goals the dependency map last rea
 commits changed on the default branch. No model and no network call. DIR (default `.`) is any path in
 the checkout. Tracked files are read from the working tree; untracked files are counted, not read. The
 output is a sysgraph fragment (docs/system-graph.md); `--out` writes its canonical bytes.
+
+`find` prints the cited nodes and edges around each TERM; `who` the files and goal records that import,
+plan or reuse a file (`--depth` is refused: it is always 1); `why` and `history` say what the graph cannot
+answer and print the command that can. `--depth` 0..6 (find: 1), `--budget` 1..500 (50), at most 20 TERMs.
+For these four: exit 0 answered; 1 invalid graph; 2 usage or refused; 3 partial build; 4 a knowledge gap
+was due and not recorded; 5 `why` and `history`.
 
 Parsed facts are cached by content hash in `<main checkout>/.sdlc/state/graph/facts.sqlite`, only when git
 ignores it; otherwise the build runs in memory and says why. `status` reads that store and writes nothing.
@@ -36,6 +44,7 @@ import stat
 import subprocess
 import sys
 import time
+import types
 import warnings
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
@@ -256,15 +265,124 @@ def blob_id(data, algorithm):
 
 # ------------------------------------------------------------------------------------------------ facts
 
+#: Calls that only convert a path, so what matters is their one argument.
+_PATH_WRAPPERS = frozenset({"str", "fspath", "Path", "PurePath", "PurePosixPath"})
+_PATH_METHODS = frozenset({"resolve", "absolute", "expanduser"})
+
+
+def _callee(node):
+    func = node.func
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _leaves(expr, assigned, final=False, seen=frozenset()):
+    """[(expression, is it below a path join)] that can become the last component of the path `expr`,
+    following local assignments, conditionals and the wrappers that only convert a path."""
+    if isinstance(expr, ast.Name) and expr.id in assigned and expr.id not in seen:
+        return [leaf for value in assigned[expr.id]
+                for leaf in _leaves(value, assigned, final, seen | {expr.id})]
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
+        return _leaves(expr.right, assigned, True, seen)
+    if isinstance(expr, ast.Call):
+        if _callee(expr) in ("join", "joinpath") and expr.args:
+            return _leaves(expr.args[-1], assigned, True, seen)
+        if _callee(expr) in _PATH_METHODS and isinstance(expr.func, ast.Attribute) and not expr.args:
+            return _leaves(expr.func.value, assigned, final, seen)
+        if _callee(expr) in _PATH_WRAPPERS and len(expr.args) == 1:
+            return _leaves(expr.args[0], assigned, final, seen)
+    if isinstance(expr, ast.IfExp):
+        return _leaves(expr.body, assigned, final, seen) + _leaves(expr.orelse, assigned, final, seen)
+    if isinstance(expr, ast.BoolOp):
+        return [leaf for value in expr.values for leaf in _leaves(value, assigned, final, seen)]
+    return [(expr, final)]
+
+
+def _reaching(expr, assigned, params):
+    """The parameters `expr` is built from, directly or through local assignments."""
+    found, seen, stack = set(), set(), [expr]
+    while stack:
+        for node in ast.walk(stack.pop()):
+            if not isinstance(node, ast.Name):
+                continue
+            if node.id in params:
+                found.add(node.id)
+            if node.id in assigned and node.id not in seen:
+                seen.add(node.id)
+                stack.extend(assigned[node.id])
+    return found
+
+
+def _loader_shape(function):
+    """What a function that loads a module from a path does with its parameters, or None. It is followed when
+    exactly one parameter reaches the last component of the path given to `spec_from_file_location`; if a
+    second one reaches the path at all, the name resolves only to a file name that is unique. A whole path
+    passed in, or a choice of parameters for the last component, is `unfollowed`."""
+    spec = function.args
+    positional = [a.arg for a in spec.posonlyargs + spec.args]
+    params = set(positional + [a.arg for a in spec.kwonlyargs])
+    assigned, calls = {}, []
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assigned.setdefault(target.id, []).append(node.value)
+        elif isinstance(node, ast.Call) and _callee(node) == "spec_from_file_location":
+            calls.append(node)
+    followed, others, whole = set(), set(), False
+    for call in calls:
+        path = call.args[1] if len(call.args) > 1 else next(
+            (k.value for k in call.keywords if k.arg == "location"), None)
+        if path is None:
+            continue
+        for leaf, final in _leaves(path, assigned):
+            if not final and isinstance(leaf, ast.Name) and leaf.id in params:
+                whole = True
+            else:
+                followed |= _reaching(leaf, assigned, params)
+        others |= _reaching(path, assigned, params)
+    if not followed and not whole:
+        return None
+    if whole or len(followed) != 1:
+        return {"name": function.name, "param": None, "pos": None, "unique": False, "unfollowed": True}
+    param = followed.pop()
+    return {"name": function.name, "param": param,
+            "pos": positional.index(param) if param in positional else None,
+            "unique": bool(others - {param}), "unfollowed": False}
+
+
+def _literal(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _call_fact(node):
+    """One call of a plain name. `arg` is the first positional literal; `args` and `kw` are added only
+    when a call has more than that."""
+    positional, starred = [], False
+    for value in node.args:
+        starred = starred or isinstance(value, ast.Starred)
+        positional.append(None if starred else _literal(value))
+    fact = {"name": node.func.id, "arg": positional[0] if positional else None, "line": node.lineno}
+    if len(positional) > 1:
+        fact["args"] = positional
+    keywords = {k.arg: _literal(k.value) for k in node.keywords if k.arg is not None}
+    if keywords:
+        fact["kw"] = keywords
+    return fact
+
+
 def _python_facts(data):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         tree = ast.parse(data)
-    defs, imports, calls = [], [], []
+    defs, imports, calls, loaders = [], [], [], []
     stack = [(tree, "")]
     while stack:
         node, prefix = stack.pop()
         inner = prefix
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            shape = _loader_shape(node)
+            if shape:
+                loaders.append(dict(shape, line=node.lineno))
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             inner = prefix + node.name + "."
             doc = (ast.get_docstring(node) or "").split("\n")[0][:MAX_DOC_LINE]
@@ -284,14 +402,13 @@ def _python_facts(data):
                             "level": node.level, "line": node.lineno})
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id not in _BUILTINS
               and (node.args or node.keywords)):
-            first = node.args[0] if node.args else None
-            literal = first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
-            calls.append({"name": node.func.id, "arg": literal, "line": node.lineno})
+            calls.append(_call_fact(node))
         stack.extend((child, inner) for child in ast.iter_child_nodes(node))
     defs.sort(key=lambda d: (d["line"], d["col"]))
     imports.sort(key=lambda i: (i["line"], i["module"]))
     calls.sort(key=lambda c: (c["line"], c["name"], c["arg"] or ""))
-    return {"defs": defs, "imports": imports, "calls": calls}
+    loaders.sort(key=lambda shape: (shape["line"], shape["name"]))
+    return {"defs": defs, "imports": imports, "calls": calls, "loaders": loaders}
 
 
 def _facts_of(kind, data):
@@ -310,7 +427,7 @@ def _facts_of(kind, data):
                       "evidence": row["evidence"], "line": line} for row, line in rows]}
 
 
-_SHAPES = {"py": ("defs", "imports", "calls"), "plan": ("spans",), "research": ("rows",)}
+_SHAPES = {"py": ("defs", "imports", "calls", "loaders"), "plan": ("spans",), "research": ("rows",)}
 
 
 def _well_formed(kind, facts):
@@ -342,6 +459,7 @@ class Graph:
         self.repo, self.extracted_at, self.loaders, self.check = repo, extracted_at, loaders, check
         self.nodes, self.edges, self.unresolved, self.fact_edges = {}, {}, {}, {}
         self.documented = set()                     # goal numbers a plan or research file is named for
+        self.records = {}               # goal id -> the plan and research files that name it
         self.external, self.unnamed_docs, self.long_qualnames, self.steps = 0, 0, 0, 0
 
     def _tick(self):
@@ -503,15 +621,16 @@ class Graph:
                 else:
                     _count(self.unresolved, outcome)
 
-    def _loader_target(self, path, literal):
-        """(unresolved kind, None) or (None, target path) for `loader("literal")`."""
+    def _loader_target(self, path, literal, unique=False):
+        """(unresolved kind, None) or (None, target path) for `loader("literal")`. With `unique` the file
+        beside the caller is not preferred: the loader also takes a folder."""
         if literal is None:
             return "non_literal_loader", None
         name = literal[:-3] if literal.endswith(".py") else literal
         if not name or "/" in name or "\\" in name or ".." in name:
             return "invalid_loader", None
         sibling = posixpath.join(posixpath.dirname(path), name + ".py")
-        if sibling in self.paths:
+        if not unique and sibling in self.paths:
             return None, sibling
         matches = self.stems.get(name, [])
         if len(matches) == 1:
@@ -519,10 +638,27 @@ class Graph:
         return ("ambiguous_loader" if matches else "missing_loader"), None
 
     def _loader_calls(self, f):
+        """A function the file defines itself decides what its own calls mean: a detected loader is followed
+        by its parameter, anything else is not a loader. A declared name keeps the first-argument rule."""
+        defs = f["facts"]["defs"]
+        classes = {d["name"] for d in defs if d["kind"] == "class"}
+        methods = {d["line"] for d in defs if d["parent"] in classes}      # not callable by a plain name
+        own = {d["name"].rsplit(".", 1)[-1] for d in defs if d["kind"] == "function" and d["line"] not in methods}
+        shapes = {}
+        for shape in (s for s in f["facts"]["loaders"] if s["line"] not in methods):
+            name = shape["name"]
+            same = name not in shapes or all(shapes[name][k] == shape[k] for k in ("param", "pos", "unique"))
+            shapes[name] = shape if same else dict(shape, unfollowed=True)
         for call in f["facts"]["calls"]:
-            if call["name"] not in self.loaders:
-                continue
-            kind, target = self._loader_target(f["path"], call["arg"])
+            shape = shapes.get(call["name"])
+            if shape is None:
+                if call["name"] in own or call["name"] not in self.loaders:
+                    continue
+                kind, target = self._loader_target(f["path"], call["arg"])
+            elif shape["unfollowed"]:
+                kind, target = "unfollowed_loader", None
+            else:
+                kind, target = self._loader_target(f["path"], _argument(call, shape), shape["unique"])
             if kind:
                 _count(self.unresolved, kind)
             else:
@@ -538,6 +674,7 @@ class Graph:
         if goal.isdigit() and len(goal) <= 9:
             self.documented.add(int(goal))
         self.nodes[goal_id] = {"id": goal_id, "type": "Goal", "name": goal}
+        self.records.setdefault(goal_id, set()).add(f["path"])
         if f["kind"] == "plan":
             for span, line in f["facts"]["spans"]:
                 self._planned(goal_id, f, span, line)
@@ -579,6 +716,14 @@ class Graph:
         edge = self._edge("reused", goal_id, target, "doc", f["path"], row["line"], f["blob"])
         if row["capability"]:
             edge["capabilities"].add(row["capability"][:MAX_TEXT])
+
+
+def _argument(call, shape):
+    """The literal a call gives the loader's parameter, or None."""
+    positional = call.get("args", [call["arg"]])
+    if shape["pos"] is not None and shape["pos"] < len(positional) and positional[shape["pos"]] is not None:
+        return positional[shape["pos"]]
+    return call.get("kw", {}).get(shape["param"])
 
 
 def goal_of(stem):
@@ -745,8 +890,11 @@ def _write_out(out, data):
             os.unlink(partial)
 
 
-def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run, now=time.time):
-    """The `build` command. `sample` and `peak` are the two memory readings, injectable for tests."""
+def assemble(start, sample=None, peak=_peak_bytes, runner=subprocess.run, serialise=True,
+             now=time.time):
+    """Build the graph of one view and print nothing: what `build` reports and what a query reads. `data` is
+    the canonical bytes when `serialise` and the fragment is valid; `complete` is False when the memory
+    budget stopped any stage, and `partial` also when a file was too large for it."""
     _require_fcntl()
     import sqlite3
     if getattr(sys, "stdlib_module_names", None) is None:
@@ -813,12 +961,27 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run,
             if not counts["skipped"].get("too_large"):
                 findings = sysgraph.validate(fragment, schema)
                 check()
-                if not findings:
+                if not findings and serialise:
                     data = canonical(fragment, check)
                     check()                 # the peak is a high-water mark: this sees all of the above
         except _OverBudget:
             complete = False
-    partial = not complete or bool(counts["skipped"].get("too_large"))
+    return types.SimpleNamespace(
+        checkout=checkout, graph=graph, fragment=fragment, data=data, findings=findings, files=files,
+        counts=counts, languages=languages, algorithm=algorithm, rejected=rejected, store_line=store_line,
+        known=known, history=history, shallow=shallow, total=total, budget=budget, complete=complete, parsed_all=parsed_all,
+        partial=not complete or bool(counts["skipped"].get("too_large")))
+
+
+def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run, now=time.time):
+    """The `build` command. `sample` and `peak` are the two memory readings, injectable for tests."""
+    made = assemble(start, sample, peak, runner, now=now)
+    goals, known, history, shallow = _load("graph_goals", SCRIPTS), made.known, made.history, made.shallow
+    checkout, graph, fragment, counts = made.checkout, made.graph, made.fragment, made.counts
+    languages, rejected, budget = made.languages, made.rejected, made.budget
+    complete, parsed_all, total, findings, data = (made.complete, made.parsed_all, made.total, made.findings,
+                                                   made.data)
+    partial = made.partial
     if graph.long_qualnames:
         _count(counts["skipped"], "long_qualname", graph.long_qualnames)
     if graph.unnamed_docs:
@@ -830,7 +993,7 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run,
     if rejected:
         extra.append("rejected loader names: %d" % rejected)
     extra += [goals.goals_line(known), *history, *([goals.SHALLOW_LINE] if shallow else [])]
-    extra += ["peak memory: %d MiB  budget: %d MiB" % (peak() >> 20, budget >> 20), store_line]
+    extra += ["peak memory: %d MiB  budget: %d MiB" % (peak() >> 20, budget >> 20), made.store_line]
     print("\n".join(_summary(fragment, counts, extra)))
     if partial:
         if not parsed_all:
@@ -910,6 +1073,8 @@ def main(argv=None):
             stream.reconfigure(errors="backslashreplace")
     command, rest = (argv[0], argv[1:]) if argv else (None, [])
     out = None
+    if command in ("find", "who", "why", "history"):
+        return _load("graph_query", SCRIPTS).main(command, rest, sys.modules[__name__])
     if command == "build" and "--out" in rest:
         at = rest.index("--out")
         if at + 1 >= len(rest):
