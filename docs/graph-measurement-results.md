@@ -7,7 +7,8 @@ nothing in its favour.
 
 ## The run
 
-This was the first and only run. The rule was committed and pushed before it. A squash merge hides that order
+This was the first and only scored run. The rule was committed and pushed before it. (The rule document's
+cost figures come from an earlier full pass, on 211 goals, that printed no arm figures.) A squash merge hides that order
 on main, so the hashes are given here.
 
 | Item | Value |
@@ -152,3 +153,8 @@ retired-prefix row is folded into its current skill name, weighted by n (`sigma-
 ## Stage 2
 
 Stage 2 (a paid model run) was not run and is not approved. No model call was made.
+
+## Did the links add anything
+
+The graph arm differs from N2 only by the graph links. Their recall@10 is identical on all 51 primary goals
+(0 wins, 0 losses), so on this endpoint the links changed no goal's figure.
