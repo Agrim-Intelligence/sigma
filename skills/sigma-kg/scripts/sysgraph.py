@@ -40,6 +40,9 @@ _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _BLOB_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
+#: A `measure` holds an ASCII digit anywhere or starts with `test:<name>`, as `goal_design.py` `_measure_ok` does.
+_DIGIT_RE = re.compile(r"[0-9]")
+_TEST_MEASURE_RE = re.compile(r"^test:\s*\S")
 _SCHEME_RE = re.compile(r"^https?://")
 
 
@@ -260,6 +263,10 @@ def _attribute_problem(value, rule, limits):
         return None if value in rule["values"] else "must be one of %s" % ", ".join(rule["values"])
     if kind == "date":
         return None if isinstance(value, str) and _DATE_RE.fullmatch(value) else "must be YYYY-MM-DD"
+    if kind == "measure":
+        if is_text(value) and (_DIGIT_RE.search(value) or _TEST_MEASURE_RE.match(value)):
+            return None
+        return "must be a string of 1 to %d characters holding a digit or a test:<name> pointer" % limits["text"]
     return "has no rule this reader knows"
 
 
@@ -272,6 +279,14 @@ def _check_attributes(node, ntype, schema, where, out):
         problem = _attribute_problem(node[name], rule, schema["limits"])
         if problem:
             out.add('%s: "%s": %s (got %s)' % (where, name, problem, json.dumps(_echo(node[name]))))
+
+
+def _check_quality_slug(nid, schema, where, field, out):
+    """A `QualityAttribute` id must name one of the schema's quality attributes. `nid` is a well-formed id."""
+    slugs = schema["quality_attributes"]
+    if nid.partition(":")[2] not in slugs:
+        out.add('%s: "%s": QualityAttribute slug must be one of %s (got %s)'
+                % (where, field, ", ".join(slugs), json.dumps(_echo(nid))))
 
 
 def _endpoint_problem(etype, src, dst, rule):
@@ -347,6 +362,8 @@ def _validate(fragment, schema):
             out.add('%s: "name": must be a non-empty string' % where)
         if isinstance(ntype, str) and ntype in schema["node_types"]:
             _check_attributes(node, ntype, schema, where, out)
+        if problem is None and ntype == "QualityAttribute" and nid.partition(":")[0] == ntype:
+            _check_quality_slug(nid, schema, where, "id", out)
         if problem is None:
             if ntype in schema["superseding"] and nid.partition(":")[0] == ntype:
                 decisions.setdefault(nid, (i, node))
@@ -378,6 +395,9 @@ def _validate(fragment, schema):
             mismatch = _endpoint_problem(etype, src, dst, rule)
             if mismatch:
                 out.add("%s: %s" % (where, mismatch))
+        # A `refines` target outside the fragment has no node to carry the slug rule; one inside was judged above.
+        if etype == "refines" and "to" in good and dst.partition(":")[0] == "QualityAttribute" and dst not in ids:
+            _check_quality_slug(dst, schema, where, "to", out)
         if etype == "supersedes" and "to" in good:
             incoming.add(dst)
             if len(good) == 2 and not mismatch:
