@@ -55,43 +55,6 @@ advisory that changes no exit code. Read the advisory before trusting a pass nea
 `test_the_verdict_survives_every_estimator` still pins that chars/4, chars/3.8, `words*1.33` and
 `words*1.2` name the same breaching skills; it does not cover the measured ratio.
 
-WHY PRESERVATION IS A TOOL, NOT A BASELINE".
-  4. A GESTURE THAT ONLY RUNS FROM THE KIT'S OWN CHECKOUT (#2733). `python3 skills/sigma-loop/
-     scripts/x.py` is relative to this repository's root; in a buyer's repository the plugin lives
-     in the plugin cache, `skills/` is not a directory, and the documented command dies with
-     `can't open file`. Every SKILL.md and `references/**/*.md` must spell its gestures
-     `python3 "${CLAUDE_SKILL_DIR}/../<skill>/scripts/<x>.py"`. No allowlist, on purpose.
-
-WHAT IT CANNOT CATCH, STATED PLAINLY. Preserving text does not preserve ATTENTION. After SKILL.md is
-split, the failure mode that actually matters is the agent no longer CHOOSING to open a reference
-file. Nothing here measures that; only a behavioural (Tier-2, LLM-judge) eval can, and that is
-parked. A skill can pass every check in this file and still have got worse.
-
-THE TOKEN ESTIMATOR, AND WHY THIS ONE.
-`estimate_tokens()` is `ceil(len(text) / 4)`. There is no tokenizer dependency here on purpose: the
-kit is stdlib-only and a BPE table is not worth carrying for a threshold this far from its boundary.
-The divisor was CALIBRATED, not guessed — measured against `tiktoken`'s `cl100k_base` over all 39
-shipped SKILL.md files (2026-09-03: 62,951 words, 400,524 chars, 102,080 real tokens):
-
-    corpus chars/token   3.924        per-skill range 3.607 - 4.243
-    chars/4  error       mean -1.4%   range -9.8% .. +6.1%
-    words*1.33 error     mean -18.6%  range -28.2% .. -10.9%   <- NOT USED
-
-That second row matters: `words x 1.33`, the estimator #1611 and #1616 both quote, UNDER-COUNTS this
-corpus by roughly a fifth, because markdown full of backticked paths and identifiers tokenizes much
-denser than plain English. `sigma-loop` is 17,221 real cl100k tokens; `words x 1.33` calls it 13,563.
-Every figure this module reports is therefore LARGER than the issue's, and the direction of that
-error is the safe one.
-
-`cl100k_base` is OpenAI's tokenizer, not Claude's — it is a proxy for a proxy, and the 5,000 cap is
-Claude's. That is acceptable here ONLY because the verdict does not depend on it: the largest passing
-skill is 3,837 estimated tokens and the smallest breaching one is 10,909, a factor of 2.84 apart, so
-nothing sits anywhere near the threshold. `chars/4`, `chars/3.8`, `words*1.33`, `words*1.2` and real
-`cl100k` all name the SAME three breaching skills. `test_the_verdict_survives_every_estimator` pins
-that, and turns red if a skill ever lands close enough to the cap for the proxy to become
-load-bearing — which is the point at which this heuristic stops being good enough and should be
-re-derived rather than argued with.
-
 WHY PRESERVATION IS A TOOL, NOT A BASELINE.
 "No instruction text lost across a restructure" needs a before-state. A committed snapshot of the
 current prose would be the obvious shape and is the wrong one: this corpus normalizes to 4,120 units
