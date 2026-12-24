@@ -355,6 +355,11 @@ ENFORCEMENT_GATES = (
                   "would-be hold and `off` does nothing; a goal with no `## Footprint` list is never held; a host "
                   "that skips `phase_report.py start` gets the pick hold only; an unreadable input never stops a "
                   "pick or a phase"},
+    {"control": "Goal check question holds the pick", "function": "_goal_check_pick_hold",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("contention.mode",), "settings": (),
+     "mechanism": "leaves a queued goal unclaimed while a goal check question naming it is unanswered",
+     "condition": "only `contention.mode: off` switches it off; a goal already in progress is not held; the `claim` "
+                  "verb and a hand start skip picks"},
     {"control": "Per-run budget: wall-clock and token ceilings", "function": "_budget_resource_reason",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("budget.max_minutes",),
      "settings": ("budget.max_tokens", "budget.max_codex_raw_tokens"),
@@ -2606,6 +2611,14 @@ def _contention_pick_hold(sdlc_dir, source, goal, config, cache, session_goals):
         return None
 
 
+def _goal_check_pick_hold(sdlc_dir, source, goal, config, names):
+    """#2485: why this goal waits on an unanswered goal check question, else None. Writes nothing."""
+    try:
+        return _load("goal_check").pick_hold(sdlc_dir, config, goal, _goal_in_progress(source, goal, names))
+    except Exception as exc:                        # noqa: BLE001 - cannot tell: hold this pick only
+        return "held: the goal check could not be read: %s" % exc
+
+
 def _contention_on_claim(sdlc_dir, source, goal, config, resume):
     """#544: a new claim forgets the previous claim's footprint state."""
     try:
@@ -3182,6 +3195,7 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
         gate["dag_pick"] = batch["map"]["dag_pick"]            # #1621: the batch's one map load
     held = []       # ...and the goals it declined to claim, for the summary on the DONE path
     contended = []  # #544: the goals passed over for overlapping work in flight
+    questioned = []  # #2485: ...and for an unanswered goal check question
     contention = batch["map"].setdefault("contention", {}) if batch is not None else {}
     while True:
         rec.mark("pending_fetch")
@@ -3224,7 +3238,11 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
             if contended:
                 print("loop.py: nothing pickable — %d goal(s) overlap work in flight (%s); nothing was "
                       "written to them" % (len(contended), ", ".join(contended)), file=sys.stderr)
-            if not degraded and not held and not contended:
+            if questioned:
+                print("loop.py: nothing pickable — %d goal(s) wait on an unanswered goal check question (%s). A "
+                      "person answers each; nothing was written to them" % (len(questioned), ", ".join(questioned)),
+                      file=sys.stderr)
+            if not degraded and not held and not contended and not questioned:
                 _note_unlabelled_backlog(source)          # #230: stderr; stdout stays bare DONE
             # #1661: and WHICH kind of empty, when this run was confined to one unit. Before
             # `_emit_run_stop_once` only because `pending_outside_feature` puts the degraded-read
@@ -3398,6 +3416,18 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
                 getattr(source, "drop_claim_read", lambda g: None)(goal)
                 _cancel_goal_slot(sdlc_dir, session_pid, goal)
                 _release_claim_lock(lock_fd)
+                skip.add(goal)
+                continue
+            waits = _goal_check_pick_hold(sdlc_dir, source, goal, config, fresh)   # #2485: before any write
+            if waits:
+                getattr(source, "drop_claim_read", lambda g: None)(goal)
+                _cancel_goal_slot(sdlc_dir, session_pid, goal)
+                _release_claim_lock(lock_fd)
+                if land is not None:
+                    return _land_not_taken(source, waits)
+                print("loop.py: not claiming %s — %s. Left untouched (no claim); taking the next candidate"
+                      % (goal, waits), file=sys.stderr)
+                questioned.append("%s: %s" % (goal, waits))
                 skip.add(goal)
                 continue
             decision = feature_labels.attach_at_pick(sdlc_dir, source, goal, config)

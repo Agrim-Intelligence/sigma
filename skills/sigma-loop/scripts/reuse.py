@@ -1823,6 +1823,9 @@ def _brief_main(args):
     if len(args) not in (2, 3) or (len(args) == 3 and args[2] != "plan"):
         return _usage_error()
     print(brief(args[0], args[1], args[2] if len(args) == 3 else "research"), end="")
+    if len(args) == 2:                                  # #2485: outside `brief` and its bound
+        for line in _load("goal_check").research_lines(args[0], args[1]):
+            print(line)
     return 0
 
 

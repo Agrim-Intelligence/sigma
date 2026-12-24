@@ -193,6 +193,10 @@ and `decisions_dir` come from local, agent-editable config. On subagent and inli
 writes the `--review-output` file. A record that applies only through a diff path never needs a
 reviewer answer. Merge and later pushes are not re-checked.
 
+**Goal decisions.** The choices a person or an agent took about a goal (not ADR or PDR files) are
+compared by the [goal check](parallelism.md#goal-check): undoing a person's one parks the goal, undoing
+an agent's one is allowed with a reason that plan review judges.
+
 **Only the default branch binds.** A record counts only as the copy on the remote default branch with
 status `accepted`, as of the last fetch. A goal branch, a feature branch and an uncommitted edit change
 nothing. To list what binds, run it from the root of the repository:

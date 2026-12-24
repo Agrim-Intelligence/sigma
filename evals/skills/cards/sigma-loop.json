@@ -658,6 +658,10 @@
       "role": "gesture"
     },
     {
+      "path": "skills/sigma-loop/scripts/goal_check.py",
+      "role": "gesture"
+    },
+    {
       "path": "skills/sigma-loop/scripts/resource_guard.py",
       "role": "gesture"
     },

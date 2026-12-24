@@ -1944,8 +1944,10 @@ def test_phase_report_loads_no_network_capable_sibling_module():
     # `decisions` and `reuse` joined it with #2482: a phase start prints the applicable decision records and `end
     # research` judges the dossier's answers. `decisions` is network-capable through ONE call, `work._default_branch`
     # (`gh api`), made only in a git repository with a remote; `reuse` supplies the dossier text.
+    # `goal_check` joined it with #2485: `end research` compares the goal with others. It reads GitHub only for a
+    # goal whose dossier has a `## Footprint` or `decisions:` line, never on the banner path.
     assert loaded == {"state", "work", "ledger", "frontmatter", "timing_store", "sources",
-                      "actionlog", "phase_gate", "invocation", "decisions", "reuse"}, loaded
+                      "actionlog", "phase_gate", "invocation", "decisions", "reuse", "goal_check"}, loaded
     sources_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                        for call in ast.walk(fn)
                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -2123,7 +2125,7 @@ def test_cli_start_and_end_print_the_title_from_the_local_mirror(tmp_path):
                            "research", "--agent-id", "abc"],
                           capture_output=True, text=True, env=env)
     assert end.returncode == 0
-    assert end.stderr == "", end.stderr
+    assert end.stderr == "goal check: not run (no ## Footprint)\n", end.stderr     # #2485: said, never silent
     assert end.stdout.startswith(
         "**#1983 Resolve reviewer independence per host** P2 RESEARCH → P3 PLAN — ")
     assert "tokens 52 in, 35,433 out" in end.stdout

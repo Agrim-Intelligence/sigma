@@ -816,6 +816,17 @@ def _known_flakes_facts(sdlc_dir, goal):
         return ""
 
 
+def _goal_check_section(sdlc_dir, goal, phase):
+    """#2485: what the plan reviewer compares, "" for another phase or with nothing to compare."""
+    if phase != "plan-review":
+        return ""
+    try:
+        text = _load("goal_check").brief_text(sdlc_dir, goal, reviewer=True)
+    except Exception as exc:                          # noqa: BLE001 - said, never silently skipped
+        return "goal check: not run (%s)" % exc
+    return text if "## Goal check" in text else ""
+
+
 _DECISION_PHASES = ("plan-review", "code-review", "pr-review")
 _FINDINGS_FIRST = "State findings first, then end with "
 _DECISIONS_FIRST = ("State `## Governing decisions` first, answering every id, then findings, then end with ")
@@ -904,6 +915,9 @@ def brief(sdlc_dir, goal, phase, artifact="", repo_root=".", source=None):
             parts.append(identity)
     if decision_section:
         parts.append(decision_section)
+    goal_check = _goal_check_section(sdlc_dir, number or goal, phase)     # #2485
+    if goal_check:
+        parts.append(goal_check)
     if project:
         parts.append("## What the project is for (judge the change against this)\n%s" % project)
     if goal_text:
