@@ -1,7 +1,9 @@
 # One feature branch for a batch
 
 Offer it once, on the go-ahead screen (step 5), only when the waves have dependencies, no goal has a unit and the
-project's affected-test selection (`verify.affected`) is usable; never under `--yes` or at `unattended`.
+project's affected-test selection (`verify.affected`) is usable, and the repo can land the branch: `upkeep.enabled`
+is true and `git config --local --type=bool sigma.allowRepositoryShellCommands` prints `true` (never set it
+yourself). Never under `--yes` or at `unattended`.
 
 On yes, after step 6 begins:
 

@@ -18,7 +18,7 @@ on anything that is not an explicit `gh api ... --method GET`: no `gh issue ...`
 flag. `answer` and `approve` write the local record only: no GitHub write exists before `arm`. `arm` is the verb that
 reaches GitHub: it first enacts the answers that are not a label (`chain_enact`: release a parked member through
 the unpark gesture, take a member over, write or dismiss a prose wait), then creates the label `chain:<root>`,
-adds it to the members and arms them (see ARM). The local write is the record `<sdlc_dir>/state/chains/c<N>.json` (issue numbers, verdict words, labels, the assignees' logins and, for a parked member, one cut-short line saying why it is parked; never a title, a body, a comment or a question), written only for a plan that was produced, never for a refusal.
+adds it to the members and arms them (see ARM). The local write is the record `<sdlc_dir>/state/chains/c<N>.json` (issue numbers, verdict words, labels, the assignees' logins and, for a parked member, one cut-short line saying why it is parked, and whether the git-local shell grant is set; never a title, a body, a comment or a question), written only for a plan that was produced, never for a refusal.
 
 CLOSURE. From the stored dependency map in one local read (`dag_chain`; the members' comments are read after,
 see WAITS), bounded by `chain.max_members`
@@ -870,6 +870,10 @@ def plan(sdlc_dir, goal, config=None, run=None, now=None, as_login=None):
     rc.save(sdlc_dir, disk[1])               # never raises
     _sweep_answers(sdlc_dir, config, ro, out)       # #2139: here, not in `_resolve`, which every run cycle calls
     out.update(schema=SCHEMA, goal=goal, calls=ro.summary(), planned_at=int(now), state="planned")
+    # #2535: landing's full verify runs under this grant. Measured here because `sheet` spawns no process, and
+    # only with `upkeep.enabled`, so a plan in any other repository spawns none either.
+    out["shell_grant"] = _load("feature_upkeep").evaluate(config, "project")["open"] \
+        and _load("shell_policy").repository_shell_commands_allowed(pathlib.Path(sdlc_dir).resolve().parent)
     path = _record_path(sdlc_dir, goal)
     try:
         out["answers"] = dict(_read_record(path).get("answers") or {})     # a re-plan keeps what was answered
@@ -962,7 +966,9 @@ def _feature_branch_id(goal):
 
 def _feature_branch_questions(rec, config):
     """#2535: offer one feature branch for the set, so its goals verify affected tests only and the full verify
-    runs when the unit lands. Asked only while every condition holds: a usable `verify.affected` command; a wait
+    runs when the unit lands. Asked only while every condition holds: a usable `verify.affected` command; what landing
+    needs, `upkeep.enabled` and the git-local shell grant (`rec["shell_grant"]`, measured by `plan`, so a change to either counts from the next
+    `plan`); a wait
     between two members; a LIVE plan (the map holds labels only, so a body's declaration cannot be seen); no
     member with a unit or an ambiguous declaration; a chain not yet approved. An answered one stays listed."""
     goal, rows = rec["goal"], rec["members"]
@@ -973,6 +979,8 @@ def _feature_branch_questions(rec, config):
         usable = _load("affected_tests").settings(config)
         numbers = {r["number"] for r in rows}
         if not usable or "command" not in usable or rec.get("source") != "live" \
+                or not rec.get("shell_grant") \
+                or not _load("feature_upkeep").evaluate(config, "project")["open"] \
                 or not any(numbers & set(r.get("waits_on") or []) for r in rows) \
                 or any(r.get("unit") or r.get("unit_ambiguous") for r in rows):
             return []

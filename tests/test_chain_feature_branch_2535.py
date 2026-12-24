@@ -1,8 +1,10 @@
 """#2535: the chain sheet offers one feature branch for a set, so goals verify affected tests only and the
 full verify runs once when the unit lands. Controls (each condition alone, then restored): the usable command;
-a wait edge between members; no member unit; no ambiguous unit; the live plan source; not yet approved."""
+a wait edge between members; no member unit; no ambiguous unit; the live plan source; not yet approved; and
+what landing needs, `upkeep.enabled` and the git-local shell grant."""
 import json
 import pathlib
+import subprocess
 import sys
 
 import pytest
@@ -16,24 +18,36 @@ QID = "feature_branch:c1"
 USABLE = {"command": "make test", "affected": {"command": "python3 -m pytest {files}"}}
 
 
+def _grant(root):
+    """The git-local opt-in, in a throwaway repository around the fixture's `.sdlc`; before `plan`, which reads it."""
+    root = str(root)
+    subprocess.run(["git", "init", "-q", root], check=True)
+    subprocess.run(["git", "-C", root, "config", "--local", "sigma.allowRepositoryShellCommands", "true"], check=True)
+
+
 def _config(base, verify):
     path = pathlib.Path(base) / "config.json"
     cfg = json.loads(path.read_text())
     cfg["verify"] = verify
+    cfg["upkeep"] = {"enabled": True}
     path.write_text(json.dumps(cfg))
     return cfg
 
 
 def _rec(tmp_path, issues=None, **edit):
-    base, _fk = tsheet._scene(tmp_path, issues=issues)
+    _grant(tmp_path)
+    base, fk = tsheet._scene(tmp_path, issues=issues)
+    _config(base, USABLE)
+    tsheet._chain().plan(base, 1, run=fk, now=tsheet.NOW)       # `plan` reads the grant only with upkeep on
     rec = tsheet._rec(base)
+    assert rec["shell_grant"] is True
     rec.update(edit)
     return rec
 
 
-def _asked(rec, verify=USABLE):
+def _asked(rec, verify=USABLE, upkeep={"enabled": True}):
     ch = tsheet._chain()
-    return [q for q in ch.questions_of(rec, {"verify": verify}) if q["id"] == QID]
+    return [q for q in ch.questions_of(rec, {"verify": verify, "upkeep": upkeep}) if q["id"] == QID]
 
 
 def test_asked_when_the_set_has_a_wait_and_selection_is_usable(tmp_path):
@@ -47,6 +61,25 @@ def test_asked_when_the_set_has_a_wait_and_selection_is_usable(tmp_path):
                                     dict(USABLE, affected={"command": "pytest"})])
 def test_not_asked_without_a_usable_affected_command(tmp_path, verify):
     assert _asked(_rec(tmp_path), verify) == []
+
+
+@pytest.mark.parametrize("upkeep", [None, {}, {"enabled": False}])
+def test_not_asked_when_the_repo_cannot_land_without_upkeep(tmp_path, upkeep):
+    assert _asked(_rec(tmp_path), upkeep=upkeep) == []
+
+
+def test_not_asked_when_the_repo_cannot_land_without_the_shell_grant(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)          # a repository, no grant
+    base, fk = tsheet._scene(tmp_path)
+    cfg = _config(base, USABLE)
+    ch = tsheet._chain()
+    ch.plan(base, 1, run=fk, now=tsheet.NOW)                  # upkeep on, so this plan does read the grant
+    assert QID not in [q["id"] for q in ch.open_questions(tsheet._rec(base), cfg)[1]]
+    assert "feature branch" not in ch.sheet(base, 1, config=cfg)
+    _grant(tmp_path)
+    ch.plan(base, 1, run=fk, now=tsheet.NOW)
+    assert QID in [q["id"] for q in ch.open_questions(tsheet._rec(base), cfg)[1]]
+    assert "feature branch" in ch.sheet(base, 1, config=cfg)
 
 
 def test_not_asked_when_no_member_waits_on_a_member(tmp_path):
@@ -80,7 +113,7 @@ def test_not_asked_of_a_plan_read_from_the_map(tmp_path):
 def test_an_approved_record_is_not_reopened(tmp_path):
     base, _fk = tarm._scene(tmp_path)
     ch = tsheet._chain()
-    rec = tsheet._rec(base)
+    rec = dict(tsheet._rec(base), shell_grant=True)
     cfg = _config(base, USABLE)
     assert rec["state"] == "approved"
     assert _asked(rec) == []
@@ -113,7 +146,7 @@ def _approved_with(tmp_path, answer, units=None):
 def test_writes_say_what_one_branch_means(tmp_path):
     base, _fk = tarm._scene(tmp_path)
     ch = tsheet._chain()
-    rec = tsheet._rec(base)
+    rec = dict(tsheet._rec(base), shell_grant=True)
     cfg = _config(base, USABLE)
     rec.update(state="planned")
     text = "\n".join(ch._writes(rec, ch.questions_of(rec, cfg), cfg))
