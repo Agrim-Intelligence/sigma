@@ -362,7 +362,10 @@ def test_a_query_that_reaches_decision_nodes_cites_each_one(tmp_path):
 @posix_only
 def test_a_query_finds_no_repo_node_where_nothing_governs_the_repository(tmp_path):
     """A `Repo` node with no edge would have no line to cite, so none is made."""
-    code, out, err = cli(repo(tmp_path, {adr(ONE): rec(applies="path:src/a.py")}), "find", "Repo:proj")
+    root = repo(tmp_path, {adr(ONE): rec(applies="path:src/a.py")})
+    code, out, err = cli(root, "find", "src/a.py")
+    assert code == 0 and "node ADR " in out, (code, out, err)          # the record is in the graph all the same
+    code, out, err = cli(root, "find", "Repo:proj")
     assert code in (0, 4) and "node Repo" not in out and "unmatched terms: Repo:proj" in out, (code, out, err)
 
 

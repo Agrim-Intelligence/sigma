@@ -57,3 +57,5 @@
 {"actor": "loop", "exit": "1", "goal": "2490", "kind": "verify_run", "ms": "4187558", "ok": "False", "thread": "main", "ts": "2026-12-24T09:13:09.201Z"}
 {"actor": "loop", "exit": "1", "goal": "2490", "kind": "verify_run", "ms": "4195840", "ok": "False", "thread": "main", "ts": "2026-12-24T10:27:03.860Z"}
 {"actor": "loop", "exit": "0", "goal": "2490", "kind": "verify_run", "ms": "4520529", "ok": "True", "thread": "main", "ts": "2026-12-24T11:47:24.034Z"}
+{"actor": "loop", "gate": "risk_security", "goal": "2490", "kind": "gate", "thread": "main", "ts": "2026-12-24T11:55:35.369Z", "verdict": "absent", "why": "risk-detect trigger fired (sensitive); no risk-skill verdict recorded"}
+{"actor": "loop", "exit": "0", "goal": "2490", "kind": "verify_run", "ms": "4390426", "ok": "True", "thread": "main", "ts": "2026-12-24T13:09:29.911Z"}
