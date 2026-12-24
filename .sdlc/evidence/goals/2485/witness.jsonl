@@ -167,3 +167,4 @@
 {"detail": null, "hash": "f5cc11072f85fe5ae027da1b7a1a9b724e14097969dc363246bf83028016da92", "kind": "assertion", "test": "tests/test_bk_gate.py::test_guard_pin_and_inventory", "ts": "2026-12-24T18:11:14Z"}
 {"detail": null, "hash": "15a9dbf3ed75525bfab889ebde3be462d9a9d18b2a25bebacbddd8b8fd94e790", "kind": "assertion", "test": "tests/test_unattended_isolation.py::test_no_caller_and_nothing_that_arms_a_claim", "ts": "2026-12-24T18:11:14Z"}
 {"detail": null, "hash": "6f73857f5f5c69e8b4d82acc5ba36ff2dc824a04b068da833b66b494d2dfd27e", "kind": "assertion", "test": "tests/test_write_surface.py::test_committed_inventory_matches_the_tracked_write_surface", "ts": "2026-12-24T18:11:14Z"}
+{"detail": null, "hash": "5614bb54a73748a0ad48b18e66a53161f81842f265fdde54518240c1fd6b4a0d", "kind": "assertion", "test": "tests/test_skill_structure.py::test_the_verdict_survives_every_estimator", "ts": "2026-12-24T19:59:35Z"}
