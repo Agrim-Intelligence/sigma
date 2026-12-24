@@ -7,7 +7,7 @@ nothing in its favour.
 
 ## The run
 
-This was the first and only scored run. The rule was committed and pushed before it. (The rule document's
+This was the first scored run; a second one, after two text fixes, is recorded below. The rule was committed and pushed before it. (The rule document's
 cost figures come from an earlier full pass, on 211 goals, that printed no arm figures.) A squash merge hides that order
 on main, so the hashes are given here.
 
@@ -159,3 +159,21 @@ Stage 2 (a paid model run) was not run and is not approved. No model call was ma
 
 The graph arm differs from N2 only by the graph links. Their recall@10 is identical on all 51 primary goals
 (0 wins, 0 losses), so on this endpoint the links changed no goal's figure.
+
+## Second run, after two text fixes
+
+The repository's full test suite then failed on two strings in frozen files: the rule document named a
+platform and Python version CI does not run, and the tool spelled a planted test file's path in a form read as
+a citation of an untracked file. Both were reworded. Neither changes scoring, but the rule says a change after
+a run means recording both runs, so the measurement was run again on the run commit plus only those two edits,
+with the same snapshot and tip.
+
+| Item | First run | Second run |
+| --- | --- | --- |
+| commit | `66ef33381d7ce346f6b8c4acbbe2dfe9a55fc46c` | `8bfee1bcc5c9d45a7566df6174f3b017ce877f26` (local, not pushed) |
+| `docs/graph-measurement.md` | `f059e9f80e27e3c90671134ffd2247c766866f47` | `703d992d157d4918b0615bcd9d5a7be2d045f41d` |
+| `tools/graph_replay.py` | `464b703b12115614f52e0cdc050f9d1481048d31` | `b3ed7212233b9c97c7dd75803446865fb0c7618c` |
+
+The second run's blobs are the ones on the branch. Every per-goal record and every figure in the report is
+identical to the first run; only the commit and these two hashes differ. The verdict stands. Thresholds were
+not touched.
