@@ -26,8 +26,11 @@ records, or `check-design` found nothing to report; 1: it did; 2: usage, or it c
 
 COST: at any record or branch count, resolving the ref is three git processes (the remotes, the ref listing and, when
 the default cannot be settled, one probe of every fetched ref) and each record folder two more, plus one `gh`
-default-branch read per gate. The listing, the probe input (refs x 2 lines), the bytes read and the brief's title lines
-grow linearly; each record is capped at the linter's READ_CAP. No lock, table, network write or background process;
+default-branch read per gate. Finding the owning `.sdlc` is one git process, plus one per folder above a linked
+worktree that holds a config; the nested-project check is one more per read, two for a nested project. A read that
+finds no record and no config at the owning `.sdlc` adds up to two per checkout (two checkouts at most), one of them a
+listing that grows with the tree. The listing, the probe input (refs x 2 lines), the bytes read and the brief's title
+lines grow linearly; each record is capped at the linter's READ_CAP. No lock, table, network write or background process;
 recovery is "run it again".
 """
 from __future__ import annotations
@@ -223,15 +226,123 @@ def _git(repo_root, args, data=None, quiet=False):
     return proc.stdout
 
 
-def owning_sdlc(repo_root):
-    """The `.sdlc` of the checkout that owns this worktree (the config is not in a goal worktree)."""
+def _holds_git(folder):
+    """A `.git` entry at `folder` or above it: git should answer here, so its failure is not "no repository"."""
+    folder = pathlib.Path(folder)
+    return any((one / ".git").exists() for one in (folder, *folder.parents))
+
+
+def _has_config(folder):
+    return os.path.isfile(os.path.join(folder, ".sdlc", "config.json"))
+
+
+def _common_dir(folder):
+    out = _git(folder, ["rev-parse", "--git-common-dir"]).decode("utf-8", "replace").rstrip("\n")
+    return os.path.realpath(os.path.join(folder, out))
+
+
+def _nearest(folder, root):
+    """The first folder from `folder` up to and including `root` that holds `.sdlc/config.json`, else None."""
+    while not _has_config(folder):
+        if folder == root or folder == os.path.dirname(folder):
+            return None
+        folder = os.path.dirname(folder)
+    return folder
+
+
+def owning_sdlc(start):
+    """The `.sdlc` of the project that owns the directory `start` (the config is not in a goal worktree).
+
+    Outside a linked worktree: the nearest config from `start` to the top level, else the top level's `.sdlc`. In one:
+    the same subdirectory of the main checkout (below its top), then a folder above the worktree that holds a config and
+    shares its git common dir, then the main checkout if it holds a config, then the worktree's own nearest config,
+    then the main checkout's `.sdlc` (the defaults). The main checkout is only known when the common dir is named
+    `.git`; for a bare clone at `.git` it is just the folder around it. CannotTell when none of these names an owner."""
+    start = os.path.realpath(str(start))
     try:
-        common = _git(repo_root, ["rev-parse", "--git-common-dir"]).decode("utf-8", "replace").strip()
+        out = _git(start, ["rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel"])
     except CannotTell:
-        return os.path.join(str(repo_root), ".sdlc")
-    common = os.path.abspath(os.path.join(str(repo_root), common))
-    root = os.path.dirname(common) if os.path.basename(common) == ".git" else str(repo_root)
-    return os.path.join(root, ".sdlc")
+        if _holds_git(start):
+            raise
+        return os.path.join(start, ".sdlc")
+    git_dir, common, top = (os.path.realpath(os.path.join(start, line))
+                            for line in out.decode("utf-8", "replace").splitlines())
+    if git_dir == common:
+        return os.path.join(_nearest(start, top) or top, ".sdlc")
+    main = os.path.dirname(common) if os.path.basename(common) == ".git" else None
+    inside = os.path.commonpath([start, top]) == top     # not so when `core.worktree` points elsewhere
+    if main and inside:
+        folder = os.path.normpath(os.path.join(main, os.path.relpath(start, top)))
+        while folder != main:
+            if _has_config(folder):
+                return os.path.join(folder, ".sdlc")
+            folder = os.path.dirname(folder)
+    for above in pathlib.Path(top).parents:
+        if not _has_config(str(above)):
+            continue
+        try:
+            owns = _common_dir(str(above)) == common
+        except CannotTell:
+            continue
+        if owns:
+            return os.path.join(str(above), ".sdlc")
+    if main and _has_config(main):
+        return os.path.join(main, ".sdlc")
+    own = _nearest(start if inside else top, top)
+    if own or main:
+        return os.path.join(own or main, ".sdlc")
+    raise CannotTell("cannot tell which checkout owns this worktree; pass --sdlc <project>/.sdlc")
+
+
+def _prefix(sdlc_dir):
+    """The project folder of `sdlc_dir` below its top level, as `proj/`; "" at the top level or with no git."""
+    project = pathlib.Path(os.path.abspath(str(sdlc_dir))).parent
+    if not _holds_git(project):
+        return ""
+    return _git(project, ["rev-parse", "--show-prefix"]).decode("utf-8", "replace").rstrip("\n")
+
+
+def _searched(sdlc_dir, folders):
+    """`folders`, plus the same folders under a nested project: what a probe must look in before saying "none"."""
+    prefix = _prefix(sdlc_dir)
+    return folders + [(kind, prefix + folder) for kind, folder in folders] if prefix else folders
+
+
+def _refuse_nested(repo_root, sdlc_dir, ref, folders):
+    """Records are read from the repository top level. A nested project that holds them under its own folder is told
+    so, never answered "none"."""
+    prefix = _prefix(sdlc_dir)
+    nested = [(kind, prefix + folder) for kind, folder in folders] if prefix else []
+    if _probe(repo_root, [ref], nested):
+        raise CannotTell("%s holds decision records under %s, but records are read from the repository top level: set "
+                         "architecture.system_root / product.decisions_dir to the top-level path (under %s)"
+                         % (ref, " or ".join(folder for _, folder in nested), prefix))
+
+
+def _refuse_unread_config(repo_root, sdlc_dir):
+    """Before "no record": with no config at `sdlc_dir` or at a top level, a nested project's config (which may name the
+    records folder) was not read, so say so. A git-ignored one is not seen. The checkout that owns `sdlc_dir` is listed
+    too: a goal worktree does not hold the main checkout's untracked files."""
+    if os.path.isfile(os.path.join(str(sdlc_dir), "config.json")):
+        return
+    owner = pathlib.Path(os.path.abspath(str(sdlc_dir))).parent
+    for checkout in (repo_root, owner):
+        try:
+            top = _git(checkout, ["rev-parse", "--show-toplevel"]).decode("utf-8", "replace").rstrip("\n")
+        except CannotTell:
+            continue                        # no work tree there (a bare layout): no files to list
+        if _has_config(top):
+            return
+        listed = _git(top, ["ls-files", "-z", "-c", "-o", "--exclude-standard", "--", ":(glob)**/.sdlc/config.json"])
+        for path in listed.decode("utf-8", "replace").split("\0"):
+            project = path.split("/")[:-2]
+            if ".sdlc" in project or "worktrees" in project or not os.path.isfile(os.path.join(top, path)):
+                continue
+            nested = os.path.join(top, *project)
+            raise CannotTell("no config.json at %s, but %s holds .sdlc/config.json, which was not read: run from %s or "
+                             "pass --sdlc %s; if that one is only an example or fixture, create %s holding {}"
+                             % (sdlc_dir, nested, nested, os.path.join(nested, ".sdlc"),
+                                os.path.join(str(sdlc_dir), "config.json")))
 
 
 def _capped(size, what):
@@ -292,8 +403,12 @@ def binding(repo_root, sdlc_dir, remote, default):
     if url:
         return Binding([], "decision records live at %s: not read" % url)
     ref = "refs/remotes/%s/%s" % (remote, default)
+    _refuse_nested(repo_root, sdlc_dir, ref, [("ADR", folder)])
     records = [record(name, text) for name, text in _read_folder(repo_root, ref, folder)]
-    return Binding([r for r in records if r["status"] == ACCEPTED], "")
+    records = [r for r in records if r["status"] == ACCEPTED]
+    if not records:
+        _refuse_unread_config(repo_root, sdlc_dir)
+    return Binding(records, "")
 
 
 def pdr_folder(sdlc_dir):
@@ -375,11 +490,13 @@ def default_ref(repo_root, sdlc_dir, remote, ask, strict=False):
         return None, "no git remote, so there is no default branch and no record binds"
     folders, _ = record_folders(sdlc_dir, repo_root)
     if remote not in remotes:
-        hit = _probe(repo_root, [ref for ref, _ in _listed(repo_root, "refs/remotes/")], folders)
+        hit = _probe(repo_root, [ref for ref, _ in _listed(repo_root, "refs/remotes/")],
+                     _searched(sdlc_dir, folders))
         missing = "%s is not a configured remote (remotes: %s)" % (remote, ", ".join(remotes))
         if hit:
             raise CannotTell("%s but %s holds decision records: set work.remote, so that refs/remotes/%s/%s exists"
                              % (missing, hit, remote, ask() or "<default>"))
+        _refuse_unread_config(repo_root, sdlc_dir)
         return None, "%s and no fetched remote ref holds a decision record, so none binds" % missing
     prefix = "refs/remotes/%s/" % remote
     listing = _listed(repo_root, prefix)
@@ -403,10 +520,11 @@ def default_ref(repo_root, sdlc_dir, remote, ask, strict=False):
         why = "gh says the default branch is %r and %sHEAD says %r: they disagree" % (name, prefix, head)
     else:
         why = "the default branch of %s could not be named" % remote
-    hit = _probe(repo_root, refs, folders)
+    hit = _probe(repo_root, refs, _searched(sdlc_dir, folders))
     if hit:
         raise CannotTell("%s, and %s holds decision records; run `git fetch %s %s` and "
                          "`git remote set-head %s --auto`" % (why, hit, remote, name or "<default>", remote))
+    _refuse_unread_config(repo_root, sdlc_dir)
     return None, ("the default branch of %s was not read (%s); no fetched ref holds a decision record, so none binds"
                   % (remote, why))
 
@@ -418,6 +536,7 @@ def accepted(sdlc_dir, repo_root, remote, ask, strict=False):
     if ref is None:
         return Accepted([], why)
     folders, note = record_folders(sdlc_dir, repo_root)
+    _refuse_nested(repo_root, sdlc_dir, ref, folders)
     found, seen = [], {}
     for kind, folder in folders:
         for name, text in _read_folder(repo_root, ref, folder):
@@ -429,6 +548,7 @@ def accepted(sdlc_dir, repo_root, remote, ask, strict=False):
             seen[one["id"]] = folder
             found.append(dict(one, kind=kind, text=text))
     if not found:
+        _refuse_unread_config(repo_root, sdlc_dir)
         note = "; ".join(x for x in (note, "no accepted record in %s at %s" % (
             " or ".join(folder for _, folder in folders), ref)) if x)
     return Accepted(found, note)
@@ -926,7 +1046,7 @@ def main(argv):
     try:
         repo_root = opts["--repo-root"] or _git(os.getcwd(), ["rev-parse", "--show-toplevel"]).decode(
             "utf-8", "replace").rstrip("\n")
-        sdlc_dir = opts["--sdlc"] or owning_sdlc(repo_root)
+        sdlc_dir = opts["--sdlc"] or owning_sdlc(opts["--repo-root"] or os.getcwd())
         if verb in ("brief", "check", "lint"):
             return _records_verb(verb, opts, artifact, sdlc_dir, repo_root)
         work = _load("work")

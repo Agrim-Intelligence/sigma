@@ -412,6 +412,35 @@ def test_a_url_system_root_is_said_to_be_not_judged(tmp_path, monkeypatch):
     assert world.check()[0] == 1
 
 
+@pytest.mark.parametrize("value", ["x", {"extend": "acme"}, {"exclude": [1]}])
+def test_check_refuses_a_malformed_override(tmp_path, monkeypatch, value):
+    world = World(tmp_path, monkeypatch, config={"architecture": {"new_infra": value}})
+    _apply(world.tree, {"app.py": "import os\n"}, "no hit")
+    rc, out, err = world.check()
+    assert rc == 2 and "new_infra" in err and "new-infra: none" not in out, (rc, out, err)
+    world.pika("add pika")
+    rc, out, err = world.check()
+    assert rc == 2 and "new_infra" in err, (rc, out, err)
+
+
+@pytest.mark.parametrize("config", [{"architecture": {"new_infra": None}}, {"architecture": None}, [1]])
+def test_check_says_which_part_of_the_config_must_be_an_object(tmp_path, monkeypatch, config):
+    world = World(tmp_path, monkeypatch)
+    (world.sdlc / "config.json").write_text(json.dumps(config))
+    world.pika("add pika")
+    rc, out, err = world.check()
+    assert rc == 2 and "must each be an object" in err and "attribute" not in err, (rc, out, err)
+
+
+def test_check_applies_extend_and_exclude_from_a_goal_worktree(tmp_path, monkeypatch):
+    block = {"extend": ["acme-broker"], "exclude": ["pika"]}
+    world = World(tmp_path, monkeypatch, config={"architecture": {"new_infra": block}})
+    _apply(world.tree, {"requirements.txt": "flask\npika\nacme-broker\n"}, "add both")
+    assert not (world.tree / ".sdlc" / "config.json").exists()
+    rc, out, err = world.check()
+    assert rc == 1 and out == "requirements.txt:3 acme-broker: no accepted ADR applies_to it\n", (rc, out, err)
+
+
 # --- the gesture as `sigma-review` writes it -------------------------------------------------------------------------
 
 def _clause():
@@ -639,3 +668,11 @@ def test_an_inherited_pathspec_setting_does_not_change_the_check(world, monkeypa
     rc, out, err = world.check()
     assert rc == 1 and out.startswith("requirements.txt:2 rabbitmq: covered by"), (rc, out, err)
     assert set(log.read_text().split()) == {"call"}, sorted(set(log.read_text().split()))
+
+
+def test_the_gate_refuses_a_malformed_override(tmp_path, monkeypatch):
+    world = World(tmp_path, monkeypatch, config={"architecture": {"new_infra": "x"}})
+    _record(world)
+    _apply(world.tree, {"change.txt": "c\n"}, "clean")
+    verdict, reason = _verdict(world)
+    assert verdict == "block" and "new_infra" in reason, (verdict, reason)

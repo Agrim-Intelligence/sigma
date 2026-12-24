@@ -332,3 +332,29 @@ def test_a_non_ascii_path_is_reported_as_it_is_named(tmp_path, state):
             _git(repo, "add", "-A")
     out, err = _risk(repo, *args)
     assert [h["file"] for h in out["hits"] if h["category"] == "new-infra"] == [name], (out, err)
+
+
+def test_detect_refuses_when_git_fails_beside_a_git_entry(tmp_path, monkeypatch):
+    """#2505: `detect` refuses to read a config it cannot place, not to run: the hook still reports, from the built-in
+    list, and says so on stderr. The raise itself is pinned on `owning_sdlc` in test_decisions.py. (The plan's id.)"""
+    (tmp_path / "None").mkdir()                        # no config is read, not one at ./config.json nor at None/
+    for decoy in (tmp_path / "config.json", tmp_path / "None" / "config.json"):
+        decoy.write_text('{"architecture": {"new_infra": {"exclude": ["rabbitmq"]}}}')
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").write_text("gitdir: %s\n" % (tmp_path / "gone"))
+    (tmp_path / "sub").mkdir()
+    hits, err = _detect(tmp_path / "sub", _diff("requirements.txt", ["pika"]))
+    assert [h["pattern_id"] for h in hits] == ["rabbitmq"] and "built-in list" in err, (hits, err)
+
+
+def test_detect_reports_from_a_bare_repository_layout_with_no_config(tmp_path):
+    bare, seed, tree = tmp_path / "proj" / ".bare", tmp_path / "seed", tmp_path / "proj" / "tree"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+    for args in (["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
+                 ["config", "commit.gpgsign", "false"], ["commit", "-q", "--allow-empty", "-m", "c"]):
+        subprocess.run(["git", "-C", str(seed), *args], check=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(bare)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(bare), "worktree", "add", "-q", str(tree), "main"], check=True,
+                   capture_output=True)
+    hits, err = _detect(tree, _diff("requirements.txt", ["pika"]))
+    assert [h["pattern_id"] for h in hits] == ["rabbitmq"] and "pass --sdlc" in err, (hits, err)
