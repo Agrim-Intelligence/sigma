@@ -45,3 +45,12 @@
 {"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T15:40:38.755Z"}
 {"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T16:11:31.452Z"}
 {"actor": "loop", "agent_id": "a558184c143f046a7", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T16:11:31.682Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-24T16:11:38.493Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-24T16:11:43.980Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "review", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T16:29:51.350Z"}
+{"actor": "loop", "agent_id": "a734e55bf94a71b2b", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T16:29:51.624Z", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a734e55bf94a71b2b", "goal": "2485", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T16:29:51.863Z", "verdict": "approve", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "retro", "state": "start", "thread": "main", "ts": "2026-12-24T16:29:52.058Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "retro", "role": "phase", "thread": "main", "ts": "2026-12-24T16:29:52.281Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "retro", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T16:30:17.980Z"}
+{"actor": "loop", "agent_id": "a8d3672f1d2a3de5a", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-24T16:30:18.191Z", "verified": "transcript"}
