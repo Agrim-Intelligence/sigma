@@ -116,7 +116,7 @@ resumed, never restarted.
 
 ## 2. Resolve and acknowledge (read only)
 
-Turn the input into issue numbers:
+Turn input into issue numbers:
 
 - Numbers: as given.
 - A GitHub search: `gh api -X GET search/issues -f q="repo:<o>/<r> is:issue is:open <query>" -f per_page=100 --paginate --jq '.items[].number'`
@@ -169,47 +169,48 @@ For each in-scope goal gather one `goals.json` row (schema at the top of `${CLAU
   configuration or schema file, a central index) when the goal's text names one. Nothing named: use its
   `area:*` directories from CODEOWNERS. When CODEOWNERS has no area mapping and the project lists no single-writer
   files, use the paths the goal's own text mentions; with none of those either, `["*"]` — it runs alone. Say on the
-  go-ahead screen which goals fell back to `*` or to their own file mentions, because that is what limits parallelism.
-- Model signals and needs-a-person signals ([launch § model](references/launch.md#model)).
+  go-ahead screen which goals fell back to `*` or own file mentions, since that limits parallelism.
+- Model and needs-a-person signals ([launch § model](references/launch.md#model)).
 
-For more than ~15 goals, hand batches of 10-15 numbers to read-only subagents that return exactly these
-fields as JSON; check the claims yourself for each goal before you launch it.
+Over ~15 goals, give read-only subagents 10-15 numbers each, returning exactly these fields as JSON; check
+each goal's claims yourself before launching it.
 
 ## 4. Waves (read only)
 
 Build `goals.json` with `python3 "${CLAUDE_SKILL_DIR}/scripts/goal_list.py" build facts.json` (blockers come from `deps.py`'s own
 parser, never a hand-written one), then `python3 "${CLAUDE_SKILL_DIR}/scripts/waves.py" plan goals.json --facts facts.json` (and `--md` for the table):
-it refuses, naming each goal, when the goal file's blockers differ from the parsed ones. Always pass `--facts`. A wave is a set of goals that can run at
-the same time: their batch blockers sit in earlier waves and no two share a claim. Held goals — outside
-blocker, cycle, a reason you set — are listed with the reason, and so is every goal waiting on one.
+it refuses, naming each goal, when the goal file's blockers differ from the parsed ones. Always pass `--facts`. A wave's goals can run together:
+batch blockers are in earlier waves and no two share a claim. Held goals (outside
+blocker, cycle, your reason) are listed with why, as is every goal waiting on one.
 `cross_base` lists dependencies between goals on different bases: the dependent cannot start until the
-blocker's merge reaches its own base, which this skill does not do (landing or catching up a unit is
-separate work). Record each goal's planned wave in `goals.json` as `"wave"`.
+blocker's merge reaches its own base, which this skill does not do (landing or catching up a unit is separate). Record each goal's planned wave in `goals.json` as `"wave"`.
 
 ## 5. The go-ahead
 
-Show the person, briefly:
+Show briefly:
 
-- the batch name and label; the acknowledged count, in scope, excluded (one line each);
-- the waves table, and one line: **"Waves are the plan; launches roll — a goal starts as soon as its
+- batch name and label; acknowledged count, in scope, excluded (one line each);
+- the waves table and: **"Waves are the plan; launches roll — a goal starts as soon as its
   blockers have merged into its base and a seat is free."**;
-- held, cross-base and needs-you items, each with what would release it;
-- seats (the limit, or "no limit"), where, models (how many on Opus and why — or "the cloud environment's
-  model" where the launcher cannot choose), merging on or off, and a cost line from
-  `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/goal_cost.py" report "$S"`, keeping only the rows of
-  this batch's goals: when it has none for them (it also prints unrelated goals, or "not measured"), the line says
+- held, cross-base and needs-you items, each with its release;
+- seats (limit or "no limit"), where, models (Opus count and why, or "the cloud environment's
+  model" where the launcher cannot choose), merging on or off, and a cost line:
+  `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/goal_cost.py" report "$S"`, only the rows of
+  this batch; with none (it also prints other goals, or "not measured"), say
   "no data for these goals";
 - the follow-up rule in one line — "follow-up work stays in its goal as a slice (`work.py add-slice`); it is
   filed separately only for another feature or past the slice cap" — and the project's `followups.mode`;
-- the readiness warnings from step 1;
+- step 1's readiness warnings;
 - at every control level: show the `goal environment:` line that
-  `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S"` prints (every cloud launch passes it,
+  `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S"` prints (cloud launches pass it,
   [launch § launchers](references/launch.md#launchers));
 - at `unattended`: `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S" --supervisor <local-desktop|cloud|cli|unknown> --tools <the wake and start tools this host has> --level unattended`
   prints supervisor placement, the wake-up tool, which launchers are enabled and whether the host session-start tool has
-  refused unattended starts. A local desktop supervisor gets the warning and the cloud-supervisor recommendation; no wake-up
-  tool or no way to start sessions unattended is said plainly ("unattended mode is not possible here") and the batch runs
+  refused unattended starts. A local desktop supervisor gets the warning and a cloud recommendation; no wake-up
+  tool or no way to start sessions unattended is said ("unattended mode is not possible here") and the batch runs
   at `checkpoint` instead. With the background launcher enabled, print `launchers.first_use_line` once per project.
+
+Offer [one feature branch](references/one-branch.md) here when it applies.
 
 `--dry-run`: stop here. Otherwise ask once and wait for a clear yes, unless `--yes`. A no ends the run with
 nothing written.

@@ -37,10 +37,16 @@ Arguments: `<N | issue URL of this repository>`, `--longest`, `--forecast`, `--a
    `C answer D <N> --answers <file>`. `--defaults` skips asking: `C answer D <N> --defaults` takes each
    recommended option; the cap, a paid step (`irreversible:<n>`) and a follow-up waiting for its owner
    (`owner_gate:<n>`) have none, so they are still asked and never decided for the user. Then `C approve D <N>`.
+   **One feature branch** (asked only when it applies): if the answer was "one feature branch for the set", after
+   approval and before arm run `define.py open D --name chain-<N> --type feature`, then
+   `define.py adopt D --unit chain-<N> --issues <members>`, with `define.py` in
+   `${CLAUDE_SKILL_DIR}/../sigma-define/scripts/`. `arm` repeats both when a member still lacks the unit.
 3. **Arm.** `C arm D <N> --dry-run` shows the writes; `C arm D <N>` makes them. With `--dry-run`, stop here.
 4. **Solve.** Call `C run D <N>` again until it reports done. Exit 3 is capped or stuck, with one reason:
    relay it, never work around it. `C stop D <N>` and `C resume D <N> [--cap N]` change only the local record.
-5. **Report.** Relay what `run` printed: claimed, added, closed, and why it stopped.
+5. **Report.** Relay what `run` printed: claimed, added, closed, and why it stopped. With one feature branch, add
+   the landing command `feature_land.py land chain-<N>` (needs `upkeep.enabled`, the git-local shell grant, `--merge`
+   and consent).
 
 **Control level** (`autonomy.skills.sigma-chain.level`; `--defaults` is `unattended` for decisions): ask `control_level.py gate` at points `decision` (step 2) and `launch` (step 3, `arm`), [control level](../sigma-loop/references/control-level.md). The cap, a paid step and an owner gate are asked at every level. None set: the steps above are unchanged.
 

@@ -6,6 +6,12 @@ All notable changes to Sigma are recorded here, newest first.
 
 **Goal sessions can be started in a configured cloud environment (#2530).** New setting `orchestrate.goal_environment_id` (unset by default): `/sigma-orchestrate` passes it on every cloud goal launch, and `launchers.py report` says which environment goal sessions will get. [docs/orchestrate.md](docs/orchestrate.md#a-supervisor-environment-that-compacts-early) describes a supervisor environment that compacts early; no saving is claimed.
 
+**Related tests per goal, one full verify at landing (#2535).** Before you upgrade: nothing changes until you act.
+
+- **Affected-only verify can run under the operator's environment approval**: a second variable, printed by `doctor.py verify-approval --affected`, approves the affected command; without it, or on any doubt, the full command runs.
+- **One feature branch for a set of goals**: `sigma-chain` asks, and `sigma-orchestrate` offers, to put the set on one `feature/` branch (`define.py adopt`); landing runs the full verify once. Landing needs the git-local grant.
+- `/sigma-doctor` gains a row saying whether a goal on a `feature/` base would run only its related tests.
+
 **Ask the local graph narrow, cited questions (#681).** `python3 <installed-sigma>/skills/sigma-kg/scripts/sysgraph.py query --seeds <term>` prints a bounded subgraph with a file, line, confidence and staleness for every node and edge, the number cut and the `git` command that checks it; `graph.py find`, `who`, `why` and `history` print the same as text (`why` and `history` refuse: the graph has no decision records, and `history` does not read `changed` edges yet). When no term matches, each adds one scrubbed line to the knowledge-gap log, only where git ignores it; a term that matches nothing is listed with a count of what the graph did not read. `graph.py` now follows loaders a file defines itself, so `graph.py build` output gains `imports` edges and may count `unfollowed_loader`; a name listed in `knowledge_graph.loaders` no longer applies in a file that defines its own function of that name. See `docs/knowledge-graph.md`.
 
 Technology decisions are records under `<architecture.system_root>/decisions/`, and a change that adds new infrastructure needs an accepted one.

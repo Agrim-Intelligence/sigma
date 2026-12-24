@@ -7736,7 +7736,10 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
     elif files:                                                # [] (compare of a full run): the full commands
         mod = _load("affected_tests")
         conf = mod.settings(config) or {}
-        if "command" not in conf or trust.source != "git-local":
+        still = "command" in conf and (trust.source == "git-local" or mod.environment_problem(   # #2535
+            conf["command"], files, _affected_approval(root, sdlc_dir),
+            (config.get("verify") or {}).get("command")) is None)
+        if not still:
             raise ValueError("the before run used verify.affected, which no longer applies here")
         if any(f.startswith(("-", "/")) or not (pathlib.Path(root) / f).is_file() for f in files):
             raise ValueError("a file of the before run's selection is gone or is not a plain repository path")
@@ -7752,7 +7755,7 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
 
 
 def _git_out(argv, cwd):
-    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="surrogateescape")
     return proc.returncode, proc.stdout
 
 
@@ -7776,7 +7779,14 @@ def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, 
     except (OSError, ValueError, TypeError) as exc:
         return mod._full("the plan or changed paths could not be read (%s)" % type(exc).__name__)
     return mod.select(config, text, root, pathlib.Path(sdlc_dir).name, (wrec or {}).get("base"), changed, trust_source,
-                      missing_ok=missing_ok)
+                      missing_ok=missing_ok, approval=_affected_approval(root, sdlc_dir))
+
+
+def _affected_approval(root, sdlc_dir):
+    """#2535: the operator's separate approval of the affected-only template, asked with the same repository and
+    roots as the verify decision."""
+    roots = (pathlib.Path(sdlc_dir).resolve().parent,)
+    return lambda template: shell_policy.affected_refusal(root, template, roots=roots)
 
 
 def _affected_report(selection, ms, root, sdlc_dir, goal, passed):

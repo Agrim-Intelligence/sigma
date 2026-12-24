@@ -8371,3 +8371,114 @@ def test_features_merge_pending_wait_row_invalid(tmp_path):
 def test_features_merge_pending_wait_row_work_off(tmp_path):
     assert _wait_row(tmp_path, {"enabled": False, "merge_pending_wait_s": 1800})[0] == \
         "off (per-goal worktrees are off)"
+
+
+# --- #2535: the affected-only row, and the second approval value ------------------------------------------------
+
+_AFFECTED_ENV = "SIGMA_TRUSTED_AFFECTED_SHA256"
+_AFFECTED_ROW = "affected-only verify will select"
+_AFFECTED_CONFIG = {"command": "pytest -q", "affected": {"command": "pytest -q {files}"}}
+
+
+def _affected_project(t, verify=_AFFECTED_CONFIG):
+    base = _git_project(t, {"enforce": True, **verify})
+    subprocess.run(["git", "-C", t, "remote", "add", "origin", "https://github.com/Owner/Repo.git"], check=True)
+    return base
+
+
+def _affected_row(d, base):
+    rows = [c for c in d.check(base, run=_runner()) if c["name"] == _AFFECTED_ROW]
+    assert len(rows) <= 1
+    return rows[0] if rows else None
+
+
+@pytest.fixture
+def _no_approvals(monkeypatch):
+    monkeypatch.delenv(_APPROVAL_ENV, raising=False)
+    monkeypatch.delenv(_AFFECTED_ENV, raising=False)
+
+
+@pytest.mark.parametrize("verify", [{}, {"command": "pytest", "affected": {"enabled": False}},
+                                    {"affected": {"command": "pytest -q {files}"}}])
+def test_no_affected_row_when_affected_cannot_apply(tmp_path, _no_approvals, verify):
+    assert _affected_row(_doc(), _affected_project(str(tmp_path), verify)) is None
+
+
+def test_affected_row_says_yes_under_the_git_local_grant(tmp_path, _no_approvals):
+    d, base = _doc(), _affected_project(str(tmp_path))
+    subprocess.run(["git", "-C", str(tmp_path), "config", "--local", _TRUST_KEY, "true"], check=True)
+    row = _affected_row(d, base)
+    assert row["ok"] is True and "level" not in row
+    assert row["fix"].startswith("yes") and "may still run full" in row["fix"]
+
+
+def test_affected_row_warns_without_verify_trust(tmp_path, _no_approvals):
+    row = _affected_row(_doc(), _affected_project(str(tmp_path)))
+    assert row["ok"] is True and row["level"] == "WARN" and row["fix"].startswith("no: no verify trust")
+
+
+def test_affected_row_under_the_environment_needs_the_second_approval(tmp_path, monkeypatch, _no_approvals):
+    d, sp, base = _doc(), _sp(), _affected_project(str(tmp_path))
+    monkeypatch.setenv(_APPROVAL_ENV, sp.approval_value("owner/repo", "pytest -q"))
+    row = _affected_row(d, base)
+    assert row["level"] == "WARN" and "cannot cover the affected command" in row["fix"]
+    monkeypatch.setenv(_AFFECTED_ENV, sp.affected_approval_value("owner/repo", "pytest -q {files}"))
+    row = _affected_row(d, base)
+    assert "level" not in row and row["fix"].startswith("yes") and "git-local" in row["fix"]
+
+
+def test_affected_row_reports_a_malformed_block(tmp_path, _no_approvals):
+    row = _affected_row(_doc(), _affected_project(str(tmp_path), {"command": "pytest", "affected": "yes"}))
+    assert row["level"] == "WARN" and row["fix"].startswith("no: verify.affected")
+
+
+def test_affected_row_that_cannot_be_checked_never_says_yes(tmp_path, monkeypatch, _no_approvals):
+    d, base = _doc(), _affected_project(str(tmp_path))
+    real = d._load_loop_script
+
+    def broken(name):
+        if name == "shell_policy":
+            raise ImportError("no shell_policy here")
+        return real(name)
+    monkeypatch.setattr(d, "_load_loop_script", broken)
+    row = _affected_row(d, base)
+    assert row["level"] == "WARN" and "could not be checked" in row["fix"]
+
+
+def _approval_cli(tmp_path, *args):
+    env = {k: v for k, v in os.environ.items() if k not in (_APPROVAL_ENV, _AFFECTED_ENV)}
+    env["HOME"] = str(tmp_path / "home")
+    return subprocess.run([sys.executable, "-I", str(D), "verify-approval", *args], cwd=tmp_path, env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("verify, template, source", [
+    (_AFFECTED_CONFIG, "pytest -q {files}", "verify.affected.command"),
+    ({"command": "pytest -rs"}, "pytest -rs {files}", "derived from verify.command"),
+])
+def test_verify_approval_affected_prints_the_second_value_only_on_request(tmp_path, verify, template, source):
+    _affected_project(str(tmp_path), verify)
+    plain = _approval_cli(tmp_path, ".sdlc")
+    assert plain.returncode == 0 and _AFFECTED_ENV not in plain.stdout + plain.stderr
+    done = _approval_cli(tmp_path, "--affected", ".sdlc")
+    assert done.returncode == 0, done.stderr
+    assert "%s=%s" % (_AFFECTED_ENV, _sp().affected_approval_value("owner/repo", template)) in done.stdout
+    assert source in done.stdout and "Read" in done.stdout and _APPROVAL_ENV + "=" not in done.stdout
+    assert "pytest" not in done.stdout
+
+
+@pytest.mark.parametrize("verify", [{"command": "make test"},
+                                    {"command": "pytest", "affected": {"command": "pytest {files} -q"}},
+                                    {"command": "pytest", "affected": {"enabled": False}},
+                                    {"affected": {"command": "pytest -q {files}"}}])
+def test_verify_approval_affected_refuses_what_cannot_be_approved(tmp_path, verify):
+    _affected_project(str(tmp_path), verify)
+    done = _approval_cli(tmp_path, "--affected", ".sdlc")
+    assert done.returncode == 2 and _AFFECTED_ENV + "=" not in done.stdout and "Traceback" not in done.stderr
+
+
+def test_verify_approval_affected_needs_a_repository_identity(tmp_path):
+    _git_project(str(tmp_path), {"enforce": True, **_AFFECTED_CONFIG})          # no origin remote
+    done = _approval_cli(tmp_path, "--affected", ".sdlc")
+    assert done.returncode == 2 and _AFFECTED_ENV + "=" not in done.stdout and "Traceback" not in done.stderr
+    assert "origin URL" in done.stderr
