@@ -324,6 +324,19 @@ def test_check_with_no_records_passes_and_says_so(tmp_path):
     assert "no decision records exist" in out, out
 
 
+@pytest.mark.parametrize("config_at_top", [False, True])
+def test_check_does_not_report_none_over_a_config_it_did_not_read(tmp_path, config_at_top):
+    """#2505's rule on this gesture: no record and an unread nested config is "cannot tell", not "none"."""
+    files = {"proj/.sdlc/config.json": "{}", "proj/" + adr(ONE): rec()}
+    if config_at_top:
+        files[".sdlc/config.json"] = "{}"
+    code, out, err = check(repo(tmp_path, files))
+    if config_at_top:
+        assert code == 0 and "no decision records exist" in out, (code, out, err)
+    else:
+        assert code == 2 and "was not read" in err, (code, out, err)
+
+
 @pytest.mark.parametrize("break_it", ["bad-config", "same-folder", "folder-is-a-file", "leaves-checkout"])
 def test_check_cannot_tell_is_not_a_pass(tmp_path, break_it):
     files = {"bad-config": {".sdlc/config.json": "{"},

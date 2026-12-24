@@ -1,7 +1,7 @@
 # System graph fragments
 
 A system graph fragment is one JSON file that says what a repository's services, endpoints, topics,
-owners, decisions, goals and files are, and how they connect. Every edge carries evidence: where the claim came from, and how sure
+owners, decisions, goals, files, requirements and quality scenarios are, and how they connect. Every edge carries evidence: where the claim came from, and how sure
 the extractor was. This page is the contract; `skills/sigma-kg/scripts/sysgraph.py` enforces it. It does
 not build, merge or query a graph, and it makes no network or model call. `graph.py build` produces a fragment from
 one checkout ([the local graph](knowledge-graph.md#the-local-graph-graphpy)); merging and querying are later goals.
@@ -13,7 +13,7 @@ external validator reads it. The script reads every list below from that file, a
 ## Shape
 
 ```
-{ "sysgraph_version": "1.1", "repo": "<id>",
+{ "sysgraph_version": "1.2", "repo": "<id>",
   "nodes": [ { "id": "Service:billing", "type": "Service", "name": "billing" } ],
   "edges": [ { "type": "calls", "from": "Service:billing", "to": "Endpoint:users:POST /v1/auth/token",
                "evidence": [ { "source": "static", "file": "src/billing/client.py", "line": 42,
@@ -28,12 +28,13 @@ attributes its type requires (below).
 ## Node types
 
 `Service`, `Repo`, `Team`, `Endpoint`, `Topic`, `Schema`, `Datastore`, `Function`, `Feature`, `BusinessRule`, `ADR`,
-`PDR`, `GoalDecision`, `Goal`, `File`.
+`PDR`, `GoalDecision`, `Goal`, `File`, `Requirement`, `QualityAttribute`, `QualityScenario`.
 
 A node id is `Type:` followed by 1 to 500 characters with no control characters; `Type` is one of the
 node types and must equal the node's `type`. Ids are unique within a fragment.
 
-Id conventions for the 1.1 types (conventions for producers; validation checks only the rule above):
+Id conventions for the 1.1 and 1.2 types. They are conventions for producers: validation does not check them,
+except the `QualityAttribute` slug below.
 
 - `ADR:<repo>/<YYYY-MM-DD-slug>`
 - `PDR:<repo>/<YYYY-MM-DD-slug>`
@@ -43,6 +44,14 @@ Id conventions for the 1.1 types (conventions for producers; validation checks o
 - `Repo:<repo>`
 - `Feature:<repo>/<unit name>`
 - `<ADR|PDR>:<repo>/file/<file name>` for a file in a record folder that is not named as a record
+- `Requirement:<repo>#<issue>/FR-<n>`
+- `QualityScenario:<repo>#<issue>/<slug>`
+- `QualityAttribute:<slug>`
+
+The `<slug>` of a `QualityAttribute` id must be one of `performance_efficiency`, `compatibility`,
+`interaction_capability`, `reliability`, `security`, `maintainability`, `flexibility`, `safety`,
+`observability`, `data_retention_privacy` and `cost`. It is checked on `QualityAttribute` nodes, and on a
+`refines` target that is not among the fragment's nodes. The ends of other edge types are not judged by this rule.
 
 `graph.py` marks a decision node with `unplaced` (badly linked), `unread` (the file was not read), `incomplete`
 (a required attribute is missing; the validator then does not demand it, and still checks every attribute present)
@@ -53,7 +62,8 @@ and `no_successor` (the record says `superseded` and nothing supersedes it, so `
 Attributes are keys on the node itself. A required attribute must be present; a present one, `null`
 included, must follow its rule. A text is a string of 1 to 2,000 characters. A date is `YYYY-MM-DD` by
 shape only, with no calendar check. Other keys are ignored, `File` has no attributes, and a file's path is
-its `name`.
+its `name`. `QualityAttribute` has no attributes. A measure is a text that holds a digit (`0` to `9`) anywhere,
+or starts with a `test:<name>` pointer; it is checked for form, not truth.
 
 | node type | attribute | rule | required |
 | --- | --- | --- | --- |
@@ -75,15 +85,22 @@ its `name`.
 | `GoalDecision` | `choice` | text | no |
 | `GoalDecision` | `reason` | text | no |
 | `Goal` | `state` | one of `open`, `closed` | no |
+| `Requirement` | `statement` | text | yes |
+| `QualityScenario` | `source` | text | no |
+| `QualityScenario` | `stimulus` | text | no |
+| `QualityScenario` | `environment` | text | no |
+| `QualityScenario` | `response` | text | no |
+| `QualityScenario` | `response_measure` | measure | yes |
 
 ## Edge types
 
 `exposes`, `calls`, `publishes`, `consumes`, `implemented_by`, `reads`, `writes`, `realised_by`, `enforced_in`, `governs`, `owned_by`,
-`supersedes`, `decided_in`, `planned`, `changed`, `reused`, `part_of`, `blocked_by`, `imports`, `contains`, `tested_by`.
+`supersedes`, `decided_in`, `planned`, `changed`, `reused`, `part_of`, `blocked_by`, `imports`, `contains`, `tested_by`, `addresses`, `constrains`,
+`refines`.
 
 ### Endpoint sets
 
-Each of the ten edge types new to this schema version may join only the node types below; the finding
+Each of the thirteen edge types added after 1.0 may join only the node types below; the finding
 names the edge and both types. The types are read from the id prefixes, so an end outside the fragment is checked too. The 1.0
 edge types are not checked: `calls Datastore -> Team` is not refused.
 
@@ -99,6 +116,14 @@ edge types are not checked: `calls Datastore -> Team` is not refused.
 | `imports` | `File`, `Function` | `File`, `Function` |
 | `contains` | `File`, `Function` | `Function` |
 | `tested_by` | `File`, `Function` | `File`, `Function` |
+| `addresses` | `ADR` | `QualityScenario`, `Requirement` |
+| `constrains` | `QualityScenario` | `Service`, `Endpoint`, `Datastore`, `Topic` |
+| `refines` | `QualityScenario` | `QualityAttribute` |
+
+Intended uses of the unchecked 1.0 edge types with the 1.2 nodes: `realised_by` joins a `Requirement` to the
+`Feature`, `Endpoint` or `Function` that realises it, `enforced_in` joins a `QualityScenario` to the `Function`
+that enforces it, and `governs` from a decision has no endpoint check:
+it points from the decision to the thing it decides.
 
 ### Superseded decisions
 
@@ -133,7 +158,7 @@ also require `file` and `line`. A `doc` entry cites a written record in the repo
 
 `premise_eligible(edge)` in `sysgraph.py` says whether an edge may be used as a premise. A `model` entry must
 have `confidence` `inferred` and never counts. A `doc` entry counts only on an intent edge: the intent edges
-are `governs`, `supersedes`, `decided_in` and `planned`. On any other edge type `doc` says what was meant,
+are `governs`, `supersedes`, `decided_in`, `planned`, `addresses`, `constrains` and `refines`. On any other edge type `doc` says what was meant,
 not what the code does. An entry from `contract`, `static`, `trace` or `human` counts on every edge type.
 Consumers must call the function; nothing here can force them.
 
@@ -154,6 +179,10 @@ by 1.1 in these cases only:
   breaks its rule (for example `status` `Accepted`);
 - an `ADR` node has `status` `superseded` and no `supersedes` edge, which 1.0 does not have, points to it;
 - an evidence entry has an extra `blob` key that is malformed or has no `file` beside it.
+
+The 1.2 checks apply only to the node and edge types 1.2 introduces, so no fragment that is valid under 1.1 is
+newly refused. A 1.2 fragment given to a 1.1 reader gets the newer-minor warning, and a 1.1 reader refuses the
+`Requirement`, `QualityAttribute` and `QualityScenario` nodes, the `addresses`, `constrains` and `refines` edges, and any other edge that ends at one of the new nodes.
 
 ## Validate
 
@@ -202,3 +231,6 @@ gesture from an installed plugin in a real host.
 runs each: 100,000 edges took 1.4 to 2.0 s and 228 MB (1.0 script on the same files: 1.4 to 1.6 s, 228 MB),
 10,000 edges 0.20 to 0.26 s and 36 MB, and a decision-heavy fragment (100,000 `supersedes` edges over 200,000
 `ADR` nodes, 53.5 MB) 3.4 to 3.7 s and 326 MB. 1,000,000 edges was not re-measured.
+
+The 1.2 checks have not been measured, and nothing produces the 1.2 node and edge types yet, so their shapes
+are untested on real data.
