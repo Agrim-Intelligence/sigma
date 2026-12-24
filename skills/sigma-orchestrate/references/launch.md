@@ -6,13 +6,21 @@ Nothing here depends on one host or on a host-only trigger: a launcher is any wa
 launch prompt below. Use the first one this host has, in this order, and say which on the go-ahead screen.
 A launcher is a host capability, so what follows is what each host class offers, not something Sigma runs.
 
+**The goal environment (cloud).** Every cloud goal launch passes `orchestrate.goal_environment_id` explicitly.
+`launchers.py report` prints it. A start call with no environment inherits the caller's, so goal sessions would
+get this session's settings, including a compaction limit lowered for the supervisor
+([setting one up](../../../docs/orchestrate.md#a-supervisor-environment-that-compacts-early)). Unset: pass the project's
+prepared environment (launcher 1); if that cannot be found and this is a supervisor environment with a lowered
+compaction limit, stop and ask. A start the host refuses for the environment (a wrong id, a deleted environment) is a
+failed launch like any other: report it and never retry without an environment.
+
 **1. A session-start tool of the host.** Read its own schema first. What every launcher needs: a title
 `Goal #<N> land run (<batch>)`, the prompt below, a fresh context (no copy of this session's history), and a
 background note of facts only (at least a sentence: "One goal of Sigma batch <batch> in <o>/<r>; it runs
 unattended and ends merged, parked or failed."). The session reads it, so it carries no rules.
-- Where it can start a **cloud** session (`--where cloud`): pass the project's prepared cloud environment (from
-  the tool's target list, the project's docs or the person; it is what makes readiness check 2 hold) and
-  start from a pushed branch that carries the project's Sigma config: the default branch, or this session's
+- Where it can start a **cloud** session (`--where cloud`): pass `orchestrate.goal_environment_id`, or with it
+  unset the project's prepared cloud environment (from the tool's target list, the project's docs or the person);
+  either is what makes readiness check 2 hold. Start from a pushed branch that carries the project's Sigma config: the default branch, or this session's
   own branch only when it has no commits of its own. The `--land` run cuts its own goal branch from its
   base. If the tool takes no model, `--model`, `--max-opus` and Opus escalation have no effect, and the
   go-ahead screen says so. Cloud sessions started this way never report back.
@@ -21,7 +29,7 @@ unattended and ends merged, parked or failed."). The session reads it, so it car
   strongest model any goal needs. Local sessions may report back when they end a turn; do not rely on it.
 
 **2. A remote-session tool** (a cloud session that can create sibling sessions): read its schema first.
-Typically it takes the cloud environment id, the repository URL as the source, `work.base` as the revision, the
+Typically it takes the cloud environment id (`orchestrate.goal_environment_id` when set), the repository URL as the source, `work.base` as the revision, the
 title above, tags `["orchestrate", "<batch>"]` and the model if it accepts one. Not available for
 `--where local`.
 
@@ -34,7 +42,8 @@ path: the main path for an unattended batch is a cloud supervisor starting cloud
 the seat limit at once. How it is tried, and the guards: [fall-through](#fall-through-and-the-background-launcher).
 
 **4. The person.** With no launcher at all, print one block per goal that is ready (title, the launch prompt in
-a code fence, the environment facts) and stop the pass. The person starts each session wherever their host
+a code fence, the environment facts, and for a cloud session the environment to pick,
+`orchestrate.goal_environment_id` when set) and stop the pass. The person starts each session wherever their host
 allows and runs `/sigma-orchestrate` again with the same `--name` to continue; the next pass reads GitHub, sees
 which goals started and goes on. This is a full, supported mode: waves, merging and follow-up handling are the
 same, only the start is manual. Nothing in the skill is load-bearing on a Claude-only feature.

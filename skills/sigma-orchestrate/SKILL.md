@@ -202,6 +202,9 @@ Show the person, briefly:
 - the follow-up rule in one line — "follow-up work stays in its goal as a slice (`work.py add-slice`); it is
   filed separately only for another feature or past the slice cap" — and the project's `followups.mode`;
 - the readiness warnings from step 1;
+- at every control level: show the `goal environment:` line that
+  `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S"` prints (every cloud launch passes it,
+  [launch § launchers](references/launch.md#launchers));
 - at `unattended`: `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S" --supervisor <local-desktop|cloud|cli|unknown> --tools <the wake and start tools this host has> --level unattended`
   prints supervisor placement, the wake-up tool, which launchers are enabled and whether the host session-start tool has
   refused unattended starts. A local desktop supervisor gets the warning and the cloud-supervisor recommendation; no wake-up
