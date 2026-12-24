@@ -2,7 +2,8 @@
 
 Code shortlists what a goal must be compared with: goals in flight that share a footprint item or a decision id, and
 decisions a person or an agent recorded for overlapping work. The research and plan-review steps judge at most
-MAX_JUDGED goals; every other candidate is printed as not judged. No model is called here. A verified `opposes`, or
+MAX_JUDGED goals; every other candidate is printed as not judged. A record the goal names in `decisions:`, or
+answers `undoes`, is judged whatever the caps say. No model is called here. A verified `opposes`, or
 `undoes` of a person's decision, parks the goal and writes one question file; a person answers it with `resolve`.
 
 A missing or rejected footprint, a missing `outcome:` or `decisions:` line, or a failure while looking for candidates
@@ -20,6 +21,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import sys
 import time
 
@@ -44,7 +46,7 @@ LEAK_RUN = 40
 LEAK_FIELD = 20
 MARKER = "[sigma-goal-check]"
 HEADING = "Goal check"
-_BULLET = re.compile(r"- ([^\s:]+):(?:[ \t](.*))?")
+_BULLET = re.compile(r"- (?:\**(?:goal|record) )?\**([^\s:*]+)\**:\**(?:[ \t](.*))?")
 _QUOTES = re.compile(r'"(.*?)"\s*\|\s*"(.*?)"(?=\s|$)(.*)')
 
 
@@ -80,6 +82,26 @@ def _ref(sdlc, config, stem):
     if (config.get("discovery") or {}).get("source") == "github":
         return stem
     return str(pathlib.Path(sdlc) / "goals" / (stem + ".md"))
+
+
+def _command(script, *args):
+    """A command that runs as printed from the project root: this install's own path, no variable to expand."""
+    return "python3 " + " ".join(shlex.quote(str(a)) for a in (_HERE / script,) + args)
+
+
+def _portable_command(script, *args):
+    """`_command` for text a researcher copies into a tracked dossier: `~/` or relative to here, never absolute."""
+    path = os.path.abspath(_HERE / script)
+    home = os.path.join(os.path.expanduser("~"), "")
+    shown = ("~/" + shlex.quote(path[len(home):]) if len(home) > 1 and path.startswith(home)
+             else shlex.quote(os.path.relpath(path)))
+    return " ".join(["python3", shown] + [shlex.quote(str(a)) for a in args])
+
+
+def _resolve_args(sdlc, raiser, question):
+    against = (("--record", question["record"]) if "record" in question
+               else ("--with", question["b"] if question["a"] == raiser else question["a"]))
+    return ("resolve", sdlc, raiser) + against
 
 
 def _order(stem, accepted=None):
@@ -357,23 +379,61 @@ def _goal_rivals(sdlc, config, source, stem, mine, ids, notes):
     return out
 
 
-def shortlist(sdlc, config, goal, source=None):
-    """(judged, excess, notes). `judged`: at most MAX_JUDGED of {"id", "ref", "rival", "outcome", "records"} in
-    `order_key` order; `excess`: every other candidate as `goal <id>` or `record <id>`."""
+def _answered_undoes(sdlc, goal, texts):
+    """Ids the local answers file, or one of `texts`, answers `undoes`."""
+    try:
+        local = answers_file(sdlc, goal).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        local = ""
+    return [rid for text in (local,) + tuple(texts) for rid, verdict, _ in _answers(text) if verdict == "undoes"]
+
+
+def _resolved(sdlc, stem):
+    """What a person already answered for this goal: `<goal id>` or `record <id>`."""
+    return {_other(kind, goals, stem, path) for path, kind, goals, record in questions(sdlc)
+            if stem in goals and (record or {}).get("resolved")}
+
+
+def _newest(rec):
+    return (str(rec.get("time") or ""), str(rec.get("id")))
+
+
+def _precedence(rec):
+    """Higher is judged first: a record the goal names or answers `undoes`, then a person's, then the newest."""
+    return (rec["first"], rec.get("how") == "human", _newest(rec))
+
+
+def shortlist(sdlc, config, goal, source=None, extra_texts=()):
+    """(judged, excess, notes). `judged`: {"id", "ref", "rival", "outcome", "records"} in `order_key` order, at most
+    MAX_JUDGED of them and MAX_RECORDS_PER_GOAL records each, except that a record the goal names or answers `undoes`
+    is never cut; `excess`: every other candidate as `goal <id>` or `record <id>`. Resolved ones take no slot."""
     notes = []
     stem = _safe_part(_stem(goal))
     mine, ids, _ = _mine(sdlc, goal, notes)
-    if mine is None and not ids:
+    first = set(ids)
+    try:
+        first |= set(_answered_undoes(sdlc, goal, extra_texts))
+    except Exception as exc:                        # noqa: BLE001 - said; the rest is still judged
+        notes.append("partial (could not read answers: %s)" % exc)
+    if mine is None and not first:
         return [], [], notes
+    done = set()
+    try:
+        done = _resolved(sdlc, stem)
+    except Exception as exc:                        # noqa: BLE001
+        notes.append("partial (could not read questions: %s)" % exc)
     rivals = _goal_rivals(sdlc, config, source, stem, mine, ids, notes)
-    matched, _, errors, missing = _matched_records(sdlc, config, stem, mine, ids)
+    matched, _, errors, missing = _matched_records(sdlc, config, stem, mine, first)
     if errors:
         notes.append("partial (could not read records: %s)" % "; ".join(errors[:3]))
     notes += ["not compared: record %s (no footprint here)" % rid for rid in missing]
     groups = {}
     for other, info in rivals.items():
-        groups[other] = dict(info, id=other, rival=True, records=[])
-    for rec in sorted(matched, key=lambda r: str(r.get("id"))):
+        if other not in done:
+            groups[other] = dict(info, id=other, rival=True, records=[])
+    for rec in matched:
+        if "record %s" % rec.get("id") in done:
+            continue
         text = _words(rec)
         if not text:
             notes.append("not judged: record %s (no text stored)" % rec.get("id"))
@@ -384,16 +444,25 @@ def shortlist(sdlc, config, goal, source=None):
             continue
         group = groups.setdefault(rec["goal"], {"id": rec["goal"], "ref": _ref(sdlc, config, rec["goal"]),
                                                 "rival": False, "records": [], "accepted": None, "outcome": ""})
-        group["records"].append(rec)
-    ordered = sorted(groups.values(), key=lambda g: _order(g["id"], g["accepted"]))
-    judged, excess = ordered[:MAX_JUDGED], []
+        group["records"].append(dict(rec, first=str(rec.get("id")) in first))
+    for group in groups.values():
+        group["records"].sort(key=_precedence, reverse=True)
+    named = sorted((g for g in groups.values() if any(r["first"] for r in g["records"])),
+                   key=lambda g: max(_newest(r) for r in g["records"] if r["first"]), reverse=True)
+    others = [g for g in groups.values() if not any(r["first"] for r in g["records"])]
+    live = sorted((g for g in others if g["rival"]), key=lambda g: _order(g["id"], g["accepted"]))
+    past = sorted((g for g in others if not g["rival"]), key=lambda g: _precedence(g["records"][0]), reverse=True)
+    rest = live + past
+    room = max(0, MAX_JUDGED - len(named))
+    judged, excess = named + rest[:room], []
     for group in judged:
-        excess += ["record %s" % r["id"] for r in group["records"][MAX_RECORDS_PER_GOAL:]]
-        group["records"] = group["records"][:MAX_RECORDS_PER_GOAL]
-    for group in ordered[MAX_JUDGED:]:
+        keep = max(MAX_RECORDS_PER_GOAL, sum(r["first"] for r in group["records"]))
+        excess += ["record %s" % r["id"] for r in group["records"][keep:]]
+        group["records"] = group["records"][:keep]
+    for group in rest[room:]:
         excess += ["goal %s" % group["id"]] if group["rival"] else []
         excess += ["record %s" % r["id"] for r in group["records"]]
-    return judged, excess, notes
+    return sorted(judged, key=lambda g: _order(g["id"], g["accepted"])), excess, notes
 
 
 # ------------------------------------------------------------------ the brief
@@ -477,8 +546,7 @@ def research_lines(sdlc, goal, config=None):
                 for r in person[:RECENT_SHOWN]))
             if len(person) > RECENT_SHOWN:
                 lines.append("%d more not shown" % (len(person) - RECENT_SHOWN))
-        lines.append('After writing ## Footprint run: python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/'
-                     'goal_check.py" brief .sdlc "%s"' % str(goal).replace('"', "'"))
+        lines.append("After writing ## Footprint run: " + _portable_command("goal_check.py", "brief", sdlc, goal))
         return lines
     except Exception as exc:                        # noqa: BLE001 - the reuse brief is unaffected
         return ["goal check: not run (%s)" % exc]
@@ -521,19 +589,22 @@ def _judge_one(rid, verdict, tail, conflict_word, sources, strict=True, record=F
 def _clean(quote):
     """A quote safe for an issue comment: no blocker edge, no mention, no secret, bounded."""
     text = _load("decision_record")._scrubbed(quote)
-    text = re.sub(r"#(?=\d)", "", text)
-    text = text.replace("@", "")
+    text = text.replace("@", "")                    # first: `#@12` must not become `#12`
+    text = re.sub(r"#+(?=\d)", "", text)
     return " ".join(text.split())[:MAX_QUOTE]
 
 
-def _park_text(stem, question):
+def _park_text(stem, question, sdlc=None):
+    """`sdlc` given: for this machine's console, the command as it runs here. Else for the issue: no local path."""
+    command = (_command("goal_check.py", *_resolve_args(sdlc, stem, question)) + ' --reason "..."' if sdlc is not None
+               else "`python3 <installed-sigma>/skills/sigma-loop/scripts/goal_check.py %s --reason \"...\"`"
+               % " ".join(shlex.quote(str(a)) for a in _resolve_args(".sdlc", stem, question)))
     if "record" in question:
         rid = question["record"]
         return ('Goal check %s: this goal would undo a decision a person took (record %s). This goal: "%s". The '
                 "record's words are in the local decision log. Options: (1) keep the decision and change this goal, "
                 "(2) supersede the decision, (3) drop this goal. Recommendation: keep the decision. Then run: "
-                'goal_check.py resolve .sdlc %s --record %s --reason "..." and unpark.'
-                % (MARKER, rid, question["quote_a"], stem, rid))
+                "%s and unpark." % (MARKER, rid, question["quote_a"], command))
     other = question["b"] if question["a"] == stem else question["a"]
     keep = sorted((stem, other), key=_order)[0]
     mine, theirs = ((question["quote_a"], question["quote_b"]) if question["a"] == stem
@@ -541,9 +612,8 @@ def _park_text(stem, question):
     return ('Goal check %s: this goal and goal %s have opposing outcomes. This goal: "%s". Goal %s: "%s". Options: '
             "(1) keep this goal, (2) keep goal %s, (3) change one so both hold. Recommendation: keep goal %s, filed "
             "or accepted first. Close or rewrite the losing goal FIRST (resolve releases both), and disarm any "
-            "auto-merge armed on goal %s. Then run: goal_check.py resolve .sdlc %s --with %s --reason \"...\" and "
-            "unpark; unpark alone leaves the goal held at pick."
-            % (MARKER, other, mine, other, theirs, other, keep, other, stem, other))
+            "auto-merge armed on goal %s. Then run: %s and unpark; unpark alone leaves the goal held at pick."
+            % (MARKER, other, mine, other, theirs, other, keep, other, command))
 
 
 def _park(sdlc, goal, stem, notes):
@@ -633,7 +703,7 @@ def check(sdlc, goal, extra_texts=(), source=None, park=True):
                 skip.add(other.replace("record ", ""))
             elif record["raised_by"] == stem:
                 refusals.append("goal check: a question this goal raised is open; a person answers it: %s"
-                                % _park_text(stem, record))
+                                % _park_text(stem, record, sdlc))
                 skip.add(other.replace("record ", ""))
             else:
                 skip.add(other)
@@ -644,7 +714,7 @@ def check(sdlc, goal, extra_texts=(), source=None, park=True):
     except Exception as exc:                        # noqa: BLE001 - nothing is known yet: said, never a refusal
         return refusals, notes + ["not run (%s)" % exc]
     try:
-        judged, excess, listed = shortlist(sdlc, config, goal, source)
+        judged, excess, listed = shortlist(sdlc, config, goal, source, extra_texts)
         notes += listed
         notes += ["not judged: %s" % one for one in excess]
     except Exception as exc:                        # noqa: BLE001
@@ -669,7 +739,7 @@ def check(sdlc, goal, extra_texts=(), source=None, park=True):
                 if existing["raised_by"] != stem:
                     notes.append("open question raised by goal %s: this goal's merge is held" % existing["raised_by"])
                     continue
-                refusals.append("goal check: %s" % _park_text(stem, existing))
+                refusals.append("goal check: %s" % _park_text(stem, existing, sdlc))
         if park:
             _park(sdlc, goal, stem, notes)
     except Exception as exc:                        # noqa: BLE001 - a candidate is known: never a pass
@@ -731,22 +801,31 @@ def leaks(sdlc, goal, texts):
             hits[str(rec["id"])] = found
     if not hits:
         return []
-    allowed = _allowed_text(sdlc, config, goal, stem, records)
+    allowed = _allowed_text(sdlc, config, goal, stem, records, _judged_goals(sdlc, goal, matched, hits))
     return sorted(rid for rid, runs in hits.items() if any(run not in allowed for run in runs))
 
 
-def _allowed_text(sdlc, config, goal, stem, records):
-    """What this goal may say anyway: its own words, its own records, the published question-bank options."""
+def _judged_goals(sdlc, goal, matched, hits):
+    """The goals this one was compared with: the goal of each record hit, and the goals its dossier answers."""
+    records = {str(r["id"]) for r in matched}
+    answered = [rid for rid, _, _ in _answers(_dossier_text(sdlc, goal)[0]) if rid not in records]
+    return [r["goal"] for r in matched if str(r["id"]) in hits] + answered[:MAX_JUDGED]
+
+
+def _allowed_text(sdlc, config, goal, stem, records, judged):
+    """What this goal may say anyway: its own words and a judged goal's, its own records, the published
+    question-bank options."""
     bank = _load("unpark")
     parts = [_words(r) for r in records if r.get("issue") and _stem(r["issue"]) == stem]
     for kind in bank.QUESTIONS:
         for slot in bank.QUESTIONS[kind]:
             parts += list(slot.get("options") or []) + [slot.get("ask") or ""]
     parts += bank.CLOSING_QUESTION["options"]
-    try:
-        parts.append(_goal_text(config, sdlc, goal) or "")
-    except Exception:                               # noqa: BLE001 - unread text excuses nothing
-        pass
+    for ref in [goal] + [_ref(sdlc, config, one) for one in dict.fromkeys(judged)]:
+        try:
+            parts.append(_goal_text(config, sdlc, ref) or "")
+        except Exception:                           # noqa: BLE001 - unread text excuses nothing
+            pass
     return _load("drift_judge")._norm("\n".join(parts))
 
 
@@ -783,11 +862,7 @@ def _holding(sdlc, goal):
             out.append((other, "", path.name))
             continue
         raiser = record["raised_by"]
-        if kind == "record":
-            command = "goal_check.py resolve %s %s --record %s" % (sdlc, raiser, record.get("record"))
-        else:
-            command = "goal_check.py resolve %s %s --with %s" % (
-                sdlc, raiser, record["b"] if record.get("a") == raiser else record.get("a"))
+        command = _command("goal_check.py", *_resolve_args(sdlc, raiser, record))
         out.append((other, command + ' --reason "..."', ""))
     return out
 
@@ -799,10 +874,10 @@ def pick_hold(sdlc, config, goal, in_progress):
     held = _holding(sdlc, goal)
     if not held:
         return None
-    other, _, unreadable = held[0]
+    other, command, unreadable = held[0]
     if unreadable:
         return "held: goal check could not be read: %s" % unreadable
-    return "held: goal check question with %s is unanswered (goal_check.py resolve)" % other
+    return "held: goal check question with %s is unanswered (run: %s)" % (other, command)
 
 
 def merge_hold(sdlc, config, goal, pr):
@@ -816,7 +891,7 @@ def merge_hold(sdlc, config, goal, pr):
     if unreadable:
         return "PR #%s opened — held: goal check could not be read: %s" % (pr, unreadable)
     return ("PR #%s opened — held: goal check question with %s is unanswered; after a person answers run %s then "
-            "work.py merge %s %s" % (pr, other, command, sdlc, goal))
+            "%s" % (pr, other, command, _command("work.py", "merge", sdlc, goal)))
 
 
 def person_only(sdlc, goal):

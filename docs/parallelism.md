@@ -296,7 +296,9 @@ words) and the `goal_check.py brief <sdlc> <goal>` command to run next.
 **Candidates.** Goals in flight (and open goals with a footprint record) that share a path, a contract
 or a declared decision id, plus recorded decisions of other goals (closed ones included) that a person
 or an agent took, matched by id or footprint. At most 5 goals are judged and 5 records for each; the
-rest are printed as `not judged`.
+rest are printed as `not judged`. Order: goals in flight, then records a person took, newest first, then
+an agent's. A record the goal names in `decisions:` or answers `undoes` is judged first and is never cut,
+so naming more than five record goals judges more than five. A resolved question takes no slot.
 
 **Answers**, under a `## Goal check` heading, one bullet per id:
 
@@ -321,7 +323,8 @@ Only the goal that raised a question is refused; the other goal of a pair contin
 A verified `undoes` of an agent's record passes, and plan review judges it.
 
 **Answering.** A person runs
-`goal_check.py resolve <sdlc> <goal> (--with <other> | --record <id>) --reason "<why>"`, then unparks.
+`goal_check.py resolve <sdlc> <goal> (--with <other> | --record <id>) --reason "<why>"`, then unparks. The refusal and the hold lines print the command with this install's path; the parked
+issue shows `<installed-sigma>` in its place.
 Close or rewrite the losing goal first: `resolve` releases both. Disarm an auto-merge already armed on
 the other goal. The pair is not asked again on that checkout.
 
@@ -336,9 +339,11 @@ as an issue comment.
 
 **Cost per check** on a GitHub backlog: one listing of goals in flight (1 request per 100), one issue
 read for each footprint record not in that listing (records are kept 30 days, so up to every goal of
-the last 30 days), one goal text read per judged goal and one for this goal, plus one comment read per
+the last 30 days), one goal text read per judged goal and one for this goal (the word check, only on a hit, reads each
+hit record's goal and up to 5 answered goals), plus one comment read per
 rival with `contention.share: "comment"`. The applier adds one issue and comment read for each ask it
-is about to act on. Judgments stay at most 5 goals. Time is not measured.
+is about to act on. Judgments stay at most 5 goals plus the record goals this goal
+names or answers `undoes`. Time is not measured.
 
 **Limits.** A goal with no footprint is never judged; a queued goal never claimed is not compared; a
 rival unchanged for 7 days is ignored. The word check sees copied text (a quote, or 40 characters; a

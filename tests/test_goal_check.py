@@ -212,7 +212,7 @@ def test_shortlist_filters_and_sources(tmp_path, monkeypatch):
     world.doc(A)
     world.rival("0003-done", status="done")
     th.fp.save_record(sdlc, "0003-done.md", {"paths": ["src/a.py"], "contracts": []})
-    ids = sorted(world.record(issue="0004-old") for _ in range(6))
+    ids = [world.record(issue="0004-old") for _ in range(6)]                     # oldest first
     world.doc("0004-old")
     promoted = world.record(issue="0004-old", gesture="promote")
     store = th._mod("decision_store")
@@ -227,7 +227,7 @@ def test_shortlist_filters_and_sources(tmp_path, monkeypatch):
     judged, excess, notes = gc.shortlist(sdlc, config, A + ".md")
     seen = {str(r["id"]) for g in judged for r in g["records"]}
     assert [g["id"] for g in judged] == ["0004-old", "0005-s"], judged
-    assert seen == set(ids[:5]) | {stored} and excess == ["record %s" % ids[5]] and promoted not in seen
+    assert seen == set(ids[1:]) | {stored} and excess == ["record %s" % ids[0]] and promoted not in seen
     assert "not judged: record %s (no text stored)" % bare in notes
     assert "not judged: record %s (too short to quote)" % short in notes
     assert "not compared: record %s (no footprint here)" % nowhere in notes
