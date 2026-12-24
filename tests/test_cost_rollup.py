@@ -468,3 +468,32 @@ def test_unreadable_file_is_warned_and_bad_lines_are_skipped(tmp_path):
     out = result.stdout.splitlines()
     assert "warning: 1 journal file(s) unreadable; totals are incomplete" in out
     assert "  1: $0.10 | hosts: claude" in out
+
+
+def test_two_idless_ends_close_two_starts(tmp_path):
+    tokens = dict(tokens_in="10", tokens_out="20")
+    pair = [_end("1", **tokens), _spend("1", "10", **tokens)]
+    again = [_end("1", ts="2026-01-01T00:00:01Z", **tokens), _spend("1", "10", **tokens)]
+    out = _lines(tmp_path, [_start("1"), _start("1")] + pair + again + [_merge("1")])
+    assert "  1: $0.20 | hosts: claude" in out
+
+
+def test_an_idless_end_takes_no_spend_from_another_phase(tmp_path):
+    tokens = dict(tokens_in="10", tokens_out="20")
+    out = _lines(tmp_path, [_end("1", "plan", **tokens), _spend("1", "70", **tokens),
+                            _merge("1")])
+    assert "  1: $0.70 (incomplete: 1 unpriced attempts) | hosts: claude" in out
+
+
+def test_a_model_only_on_the_spend_row_sets_the_host(tmp_path):
+    # the spend is a second later than its end, so it is not the group's first row
+    out = _lines(tmp_path, [
+        _end("1", model="", attempt_id="s"),
+        _spend("1", "10", attempt_id="s", ts="2026-01-01T00:00:01Z"), _merge("1")])
+    assert "  1: $0.10 | hosts: claude" in out
+
+
+def test_only_a_positive_unpriced_turns_count_makes_a_phase_partly_priced(tmp_path):
+    out = _lines(tmp_path, [_end("1", attempt_id="n", unpriced_turns="-1"),
+                            _spend("1", "10", attempt_id="n"), _merge("1")])
+    assert "  1: $0.10 | hosts: claude" in out

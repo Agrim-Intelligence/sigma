@@ -227,6 +227,10 @@ and calls no model or GitHub.
 - **Two known double counts, not reconciled**: a `loop.py spend` that restates a measured attempt, and
   re-running a `phase_report.py end` that had no start marker, which writes a second id-less pair that
   is summed twice. Re-running a `start` also leaves an unpriced attempt that never ran.
+- **Re-running a successful `end` from another session or process** (without `--agent-id`) reads the
+  start marker as stale and writes a second, unmeasured end, which marks the goal incomplete.
+- **An end without an `attempt_id`** takes a `spend` row of its goal and phase only when the input
+  and output token counts match.
 - **Orchestrator spend is not included**; no meter for it exists.
 
 Measured on a 4-core Linux container with generated journals: 0.23 s for 10,000 rows and 1.4 s for

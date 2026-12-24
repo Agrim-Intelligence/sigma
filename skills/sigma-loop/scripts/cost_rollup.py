@@ -244,8 +244,8 @@ def lines(report, by, retention_days, window, unreadable, journal_on):
         f"unpriced attempts: {report['unpriced']} (in no dollar total)",
         orchestrator,
         "host: inferred from the model family; Cursor is never named; unrecognised ids read unknown",
-        "complete: means complete among retained journal rows; pruning drops whole files, "
-        "so early attempts can be missing",
+        ("complete: means complete among retained journal rows; pruning drops whole files, "
+         "so early attempts can be missing"),
         "host-reported: a `loop.py spend` that restates a measured attempt is counted twice",
         "average: complete goals only; an incomplete subtotal leaves out its unpriced attempts",
     ]
