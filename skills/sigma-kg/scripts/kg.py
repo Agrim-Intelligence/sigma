@@ -8,7 +8,7 @@ The /sigma-kg SKILL drives the builder for an INTERACTIVE build. `refresh()` (is
 non-interactive counterpart: the one code path that invokes the builder unattended, called from
 `loop.py::_record()` when `knowledge_graph.auto_refresh` is true, so the "rebuilds at the end of
 each Retrospective" the docs have always promised is a mechanism rather than a sentence."""
-import sys, os, json, pathlib, hashlib, re, subprocess, shlex, shutil, time, math
+import sys, os, json, pathlib, hashlib, re, subprocess, shlex, shutil, time, math, builtins
 
 _DEFAULTS = {"enabled": False, "scope": "full", "builder": "graphify", "auto_refresh": False}
 
@@ -25,6 +25,22 @@ def load_config(sdlc_dir):
     kg = {**_DEFAULTS, **(cfg.get("knowledge_graph") or {})}
     kg["enabled"] = kg.get("enabled") is True       # strict: only explicit boolean true opts in
     return kg
+
+
+def loader_names(sdlc_dir):
+    """(sorted names, rejected count) from `knowledge_graph.loaders`: the functions that load a sibling
+    module by name (`graph.py`). A name that is not an identifier, or is a builtin, is rejected; a
+    config block or list of the wrong shape counts as one rejection."""
+    try:
+        names = load_config(sdlc_dir).get("loaders")
+    except TypeError:               # `knowledge_graph` is not an object
+        return [], 1
+    if names is None:
+        return [], 0
+    if not isinstance(names, list):
+        return [], 1
+    valid = [n for n in names if isinstance(n, str) and n.isidentifier() and not hasattr(builtins, n)]
+    return sorted(set(valid)), len(names) - len(valid)
 
 
 def corpus_dir(sdlc_dir):
