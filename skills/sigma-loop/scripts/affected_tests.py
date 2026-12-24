@@ -256,7 +256,10 @@ def environment_problem(template, files, approval, command):
     why = approval(template)
     if why:
         return why
-    before = template.split()[:-1]
+    try:
+        before = shlex.split(template)[:-1]                  # the shell's words: `'--cov'` is `--cov`
+    except ValueError:
+        return "the affected command does not parse as shell words"
     if before and _takes_next(before[-1]):
         return "the affected command's last option could take a test file as its value; end it in `-- {files}`"
     bad = [name for name in files if not appendable(name)]

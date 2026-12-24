@@ -344,7 +344,7 @@ def test_a_trailing_option_gets_an_end_of_options_marker():
     assert at.derive("pytest -q") == "pytest -q {files}"
 
 
-@pytest.mark.parametrize("template", ["pytest --cov {files}", "pytest --ignore {files}", "pytest -k {files}"])
+@pytest.mark.parametrize("template", ["pytest --cov {files}", "pytest --ignore {files}", "pytest -k {files}", "pytest '--cov' {files}"])
 def test_an_option_that_could_eat_a_file_is_refused(template):
     assert "take a test file" in at.environment_problem(template, ["tests/test_a.py"], lambda t: None, "pytest")
 
@@ -427,3 +427,7 @@ def _load_doctor():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_a_template_that_is_not_shell_words_is_refused():
+    assert "does not parse" in at.environment_problem('pytest "--cov {files}', [], lambda t: None, "pytest")
