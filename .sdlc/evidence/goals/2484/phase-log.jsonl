@@ -40,3 +40,12 @@
 {"actor": "agent", "goal": "2484", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T09:35:54.264Z"}
 {"actor": "loop", "goal": "2484", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-24T09:35:54.511Z"}
 {"actor": "agent", "goal": "2484", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-24T09:35:55.587Z"}
+{"actor": "loop", "gate": "risk_migration", "goal": "2484", "kind": "gate", "thread": "main", "ts": "2026-12-24T09:37:04.767Z", "verdict": "absent", "why": "risk-detect trigger fired (migration); no risk-skill verdict recorded"}
+{"actor": "loop", "agent_id": "a66cda6f4115a4a3d", "goal": "2484", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T10:26:38.618Z", "verdict": "approve", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a66cda6f4115a4a3d", "cost": "unavailable", "goal": "2484", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T10:26:38.874Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2484", "kind": "agent_done", "phase": "review", "result": "approve", "role": "phase", "thread": "main", "ts": "2026-12-24T10:26:39.260Z"}
+{"actor": "loop", "goal": "2484", "kind": "phase", "phase": "retro", "state": "start", "thread": "main", "ts": "2026-12-24T10:26:39.537Z"}
+{"actor": "agent", "goal": "2484", "kind": "agent_dispatch", "model": "off", "phase": "retro", "role": "phase", "thread": "main", "ts": "2026-12-24T10:26:39.771Z"}
+{"actor": "loop", "agent_id": "aa4d771c50498bc6e", "cost": "unavailable", "goal": "2484", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-24T10:27:05.608Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2484", "kind": "agent_done", "phase": "retro", "result": "achieved", "role": "phase", "thread": "main", "ts": "2026-12-24T10:27:05.882Z"}
+{"actor": "loop", "exit": "1", "goal": "2484", "kind": "verify_run", "ms": "6235703", "ok": "False", "thread": "main", "ts": "2026-12-24T11:28:30.264Z"}
