@@ -24,3 +24,7 @@
 {"actor": "agent", "goal": "2506", "kind": "agent_done", "phase": "review", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-24T07:54:11.872Z"}
 {"actor": "loop", "agent_id": "ac9ab220ea7316704", "cost": "unavailable", "goal": "2506", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T07:54:12.192Z", "verified": "transcript"}
 {"actor": "loop", "goal": "2506", "kind": "phase", "phase": "retro", "state": "start", "thread": "main", "ts": "2026-12-24T07:54:12.458Z"}
+{"actor": "agent", "goal": "2506", "kind": "agent_dispatch", "model": "off", "phase": "retro", "role": "phase", "thread": "main", "ts": "2026-12-24T07:55:11.351Z"}
+{"actor": "agent", "goal": "2506", "kind": "agent_done", "phase": "retro", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-24T07:55:11.576Z"}
+{"actor": "loop", "agent_id": "a52792fbd62868c23", "cost": "unavailable", "goal": "2506", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-24T07:55:11.806Z", "verified": "transcript"}
+{"actor": "loop", "exit": "1", "goal": "2506", "kind": "verify_run", "ms": "5436359", "ok": "False", "thread": "main", "ts": "2026-12-24T09:25:07.425Z"}
