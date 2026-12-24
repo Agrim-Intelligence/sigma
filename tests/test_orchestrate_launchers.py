@@ -492,6 +492,41 @@ def test_a_cycle_must_re_arm_its_own_next_check():
     assert L.wake_check({"next_wake": {"tool": "loop"}}, NOW)[0] is False
 
 
+# ---- the goal environment (#2530) -----------------------------------------------------------------------------
+UNSET_LINE = ("goal environment: none configured: the project's prepared environment is passed; with none found, "
+              "goal sessions would inherit this session's environment")
+
+
+@pytest.mark.parametrize("value", ["env_01AbC9", "ccpool_7xYz"])
+def test_a_valid_goal_environment_id_is_kept(value):
+    s = L.settings({"orchestrate": {"goal_environment_id": value}})
+    assert s.goal_environment_id == value and s.notes == []
+
+
+@pytest.mark.parametrize("block", [{}, {"goal_environment_id": None}])
+def test_an_unset_goal_environment_id_is_none_without_a_note(block):
+    s = L.settings({"orchestrate": block})
+    assert s.goal_environment_id is None and s.notes == []
+
+
+@pytest.mark.parametrize("bad", [7, "", "env_", "env_ x", "env_a-b", "env_abc\n", " env_abc", "xenv_abc", "sess_abc"])
+def test_a_bad_goal_environment_id_reads_as_unset_with_a_note(bad):
+    s = L.settings({"orchestrate": {"goal_environment_id": bad}})
+    assert s.goal_environment_id is None
+    assert any("goal_environment_id" in n for n in s.notes)
+
+
+@pytest.mark.parametrize("level", [None, "step", "checkpoint", "unattended"])
+def test_the_report_names_the_configured_goal_environment_at_every_level(tmp_path, level):
+    lines = L.report({"orchestrate": {"goal_environment_id": "env_abc123"}}, tmp_path, level)
+    assert "goal environment: env_abc123 (pass it on every cloud goal launch)" in lines
+
+
+@pytest.mark.parametrize("level", [None, "step", "checkpoint", "unattended"])
+def test_the_report_says_an_unset_goal_environment_would_be_inherited(tmp_path, level):
+    assert UNSET_LINE in L.report({}, tmp_path, level)
+
+
 # ---- report and the host tool's refusal history ---------------------------------------------------------------
 def test_the_report_says_which_launchers_are_enabled_and_whether_the_host_tool_refuses(tmp_path):
     d = tmp_path / "state" / "orchestrate" / "b1"

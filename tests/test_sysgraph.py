@@ -769,6 +769,19 @@ def test_attribute_rules(tmp_path, name, nid, attribute, value):
     one_finding(check(tmp_path, d), 'nodes[%d]: "%s":' % (i, attribute))
 
 
+def test_incomplete_node_may_omit_required_attributes(tmp_path):
+    """#2490: the graph builder marks a decision it could not fill in as `incomplete`; only absence is excused."""
+    d = valid11()
+    i, n = node(d, PDR_NEW)
+    del n["must_not"]
+    one_finding(check(tmp_path, d), 'nodes[%d]: "must_not": required' % i)
+    n["incomplete"] = True
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout + r.stderr
+    n["status"] = "bogus"
+    one_finding(check(tmp_path, d), 'nodes[%d]: "status": must be one of' % i)
+
+
 def test_attribute_boundaries_accepted(tmp_path):
     d = valid11()
     adr = node(d, ADR_NEW)[1]

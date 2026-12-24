@@ -273,7 +273,8 @@ def _attribute_problem(value, rule, limits):
 def _check_attributes(node, ntype, schema, where, out):
     for name, rule in schema["attributes"].get(ntype, {}).items():
         if name not in node:
-            if rule["required"]:
+            # `incomplete`: the producer (graph.py, a decision record it could not fill) says the value is missing.
+            if rule["required"] and node.get("incomplete") is not True:
                 out.add('%s: "%s": required for %s nodes' % (where, name, ntype))
             continue
         problem = _attribute_problem(node[name], rule, schema["limits"])
