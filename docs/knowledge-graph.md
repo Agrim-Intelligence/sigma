@@ -168,7 +168,7 @@ Edges grow as records times matched files.
 
 A broad glob on many records is the costly case, and edges are not capped. Measured on 2026-12-24 (Linux container,
 4 cores, 15 GiB, Python 3.13.18), 20,000 files and 40 records each with `path:src/**`: `build` made 800,000 `governs`
-edges in 13.6 to 13.8 s with a 1.46 GiB peak (two runs); `check` on the same tree took 0.1 s and 35 MiB, since it
+edges with a 1.46 GiB peak (two runs, 13.6 s and 13.8 s); `check` on the same tree took 0.1 s and 35 MiB, since it
 builds no edges. Ten times the files or records means about ten times the edges and was not run. `build` stops at its
 memory budget (half of what is available) with `partial` and exit 3; narrow the globs, or use `everything`, which
 is one edge per record.
