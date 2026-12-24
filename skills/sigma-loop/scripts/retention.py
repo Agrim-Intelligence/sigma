@@ -16,7 +16,10 @@ A goal's streams are removed only when ALL of these hold (otherwise the goal is 
      forge from the CLI) is `recorded` with `result == "done"`. Parked, failed, awaiting-merge
      (`result == "review"`), re-claimed (a later `claimed`/`gate`/`verify_run`) and never-recorded
      goals are therefore never candidates, and a stream with no action log at all (witness only)
-     cannot prove it is closed, so it is kept;
+     cannot prove it is closed, so it is kept. The local spend records
+     (`actionlog.LOCAL_DEFAULT_KINDS`) are skipped when looking for that row; a log holding nothing
+     else (an install with `action_log` unset) has no closure to wait for and is pruned by age,
+     under conditions 2 to 4;
   2. the log and the witness file are older than the window, by mtime AND by their last row's `ts`;
   3. no owner marker is FRESH (touched inside the window): `claims/<g>.claimed`, `agents/<g>/`,
      `work/<g>.json`, `phase/<g>.json`, or a `.sdlc/work/<g>` worktree directory. `.claimed` is
@@ -111,11 +114,12 @@ def _plain_file(path):
         return False
 
 
-def _tail_rows(path):
+def _tail_rows(path, limit=TAIL_BYTES):
+    """The rows in the last `limit` bytes of a log; `limit=None` reads the whole file."""
     with path.open("rb") as handle:
         handle.seek(0, 2)
         size = handle.tell()
-        handle.seek(max(0, size - TAIL_BYTES))
+        handle.seek(max(0, size - limit) if limit else 0)
         data = handle.read()
     # A row cut in half by the seek cannot parse as an object, so it is skipped like any bad line.
     lines = data.decode("utf-8", errors="replace").splitlines()
@@ -178,6 +182,12 @@ def _live_owner(sdlc, stem, cutoff):
     return None
 
 
+def _newest_closure_row(rows):
+    """The newest code-written row that can say whether a goal is closed, or None."""
+    return next((r for r in reversed(rows) if r.get("kind") in actionlog.INTERNAL_KINDS
+                 and r.get("kind") not in actionlog.LOCAL_DEFAULT_KINDS), None)
+
+
 def _judge(sdlc, stem, cutoff, branches=()):
     """-> (None, fingerprint) when prunable, else (reason, None)."""
     log = sdlc / "state" / "log" / f"{stem}.jsonl"
@@ -202,8 +212,20 @@ def _judge(sdlc, stem, cutoff, branches=()):
     last = _epoch(rows[-1].get("ts")) if rows else None
     if last is None or last >= cutoff:
         return "inside the retention window", None
-    newest = next((r for r in reversed(rows) if r.get("kind") in actionlog.INTERNAL_KINDS), None)
-    if not (newest and newest.get("kind") == "recorded" and newest.get("result") == "done"):
+    # #395: the local spend records are written whether or not anything else is, and after a goal
+    # closes, so they never decide closure. A stream holding nothing else is closed by age alone.
+    newest = _newest_closure_row(rows)
+    local_only = False
+    if newest is None:
+        try:
+            whole = _tail_rows(log, None)
+        except OSError:
+            return "unreadable", None
+        newest = _newest_closure_row(whole)
+        local_only = bool(whole) and all(r.get("kind") in actionlog.LOCAL_DEFAULT_KINDS
+                                         for r in whole)
+    if not local_only and not (newest and newest.get("kind") == "recorded"
+                               and newest.get("result") == "done"):
         return "goal is not closed as done", None
     owner = _live_owner(sdlc, stem, cutoff)
     if owner:

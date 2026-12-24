@@ -7,6 +7,7 @@ import importlib.util
 import json
 import pathlib
 import subprocess
+import sys
 
 import pytest
 
@@ -232,3 +233,44 @@ def test_before_run_compare_prints_the_restore_it_did(world, capsys, monkeypatch
     err = capsys.readouterr().err
     assert err.count("restored from the goal branch") == 1 and "phase-log.jsonl" in err, err
     assert str(fresh) not in err
+
+
+@pytest.mark.parametrize("enabled", [None, True])
+def test_commit_leaves_local_default_kinds_out_when_action_log_unset(world, enabled):
+    """#395: the local spend records must not reach a goal branch unless `action_log` was switched on."""
+    cfg = {"journal": {"enabled": False}}
+    if enabled:
+        cfg["action_log"] = {"enabled": True}
+    (world.sdlc / "config.json").write_text(json.dumps(cfg))
+    (world.sdlc / "state" / "witness" / "7.jsonl").unlink()
+    (world.sdlc / "state" / "work").mkdir(parents=True)
+    (world.sdlc / "state" / "work" / "7.json").write_text(json.dumps(
+        {"worktree": str(world.wt), "branch": "sdlc/7", "base": "main"}))
+    log = world.sdlc / "state" / "log" / "7.jsonl"
+    log.unlink()
+    for args in (["start", str(world.sdlc), "7", "research"], ["end", str(world.sdlc), "7", "research"]):
+        r = subprocess.run([sys.executable, str(S / "phase_report.py"), *args], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    model = '{"goal":"7","kind":"model_choice","model":"sonnet"}'
+    log.write_text(log.read_text() + model + "\n")
+    stored = world.wt / ".sdlc/evidence/goals/7/phase-log.jsonl"
+    work = mod("work")
+    config = {**cfg, "work": {"enabled": True}}
+    commit = lambda: work.commit(str(world.sdlc), config, "7", message="work")
+
+    def kinds():
+        return [json.loads(x)["kind"] for x in stored.read_text().splitlines()] if stored.exists() else []
+
+    if enabled:
+        commit()
+        assert {"phase_cost", "model_choice", "phase"} <= set(kinds())
+        return
+    assert {json.loads(x)["kind"] for x in log.read_text().splitlines()} == {"phase_cost", "model_choice"}
+    assert commit() == "nothing to commit"
+    assert not stored.exists()
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    # a spend row already on the branch (from a run with the log on) is left as it is
+    branch_line = '{"kind":"phase","phase":"research"}\n{"kind":"phase_cost","phase":"research"}'
+    stored.write_text(branch_line + "\n")
+    commit()
+    assert stored.read_text() == branch_line + "\n"

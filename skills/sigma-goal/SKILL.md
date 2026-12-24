@@ -80,7 +80,8 @@ counterpart to the autonomous `/sigma-loop`).
    "<goal>" <goal|research|plan|plan_review|implement|review|retro> --model <tier> --pid "$PPID"` prints a
    two-line banner (`⚪ PHASE START · #<goal> <title>` / `   🟨 P2 RESEARCH · requested host model:
    <id|unrecorded> · predicted model tier: <tier> (agent-set)`) and stamps a marker — an
-   announcement, not a boundary, so deliberately not an EVENT block (#2112). **Bracket the dispatch
+   announcement, not a boundary, so deliberately not an EVENT block (#2112). Exit 3 is a budget pause:
+   end the goal here with `loop.py release` (`../sigma-loop/references/running.md`), never record or park. **Bracket the dispatch
    itself the same way `/sigma-loop` does** (`../sigma-loop/references/running.md`): `python3
    "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/loop.py" log .sdlc "<goal>" agent_dispatch --role phase
    --phase <phase> --model <tier>` right after dispatching the phase's subagent — **`--model` is

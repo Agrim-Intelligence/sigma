@@ -982,3 +982,43 @@ def test_the_tier_caveat_is_the_short_form_the_contract_asks_for(tmp_path):
     assert "model sonnet (predicted; agent-set)" in out
     assert "not observed" not in out and "not code-derived" not in out
     assert render.TIER_LABEL_PREDICTED in out and render.TIER_LABEL_AGENT_SOURCED in out
+
+
+# --------------------------------------------------------------------- #395: phase_cost and tiers
+
+
+def test_goal_view_and_slots_render_phase_cost(tmp_path):
+    """The goal view shows a `phase_cost` row on a default install (action_log absent), and the row
+    moves neither the displayed phase nor the tier, although it carries `phase` and `model`."""
+    d = _sdlc(tmp_path)
+    now = time.time()
+    _seed(d, "158", "claimed", now=now - 30)
+    _seed(d, "158", "phase", now=now - 20, phase="implement", state="start")
+    _seed(d, "158", "model_choice", actor="agent", now=now - 10, model="sonnet")
+    config = pathlib.Path(d) / "config.json"
+    config.write_text("{}")
+    _seed(d, "158", "phase_cost", now=now, phase="review", model="claude-opus-9", cost_usd=1.5)
+
+    view = log.goal_view(d, "158")
+    assert "phase_cost" in view and "cost_usd=1.5" in view
+    entries = log.read_goal(d, "158")
+    assert log.phase_kind(entries) == "implement"
+    assert log.model_tier(entries) == "sonnet"
+
+    config.write_text(json.dumps(ON))
+    block = log.slots(d)
+    assert "P5 IMPLEMENT" in block and "phase_cost" in block and "model sonnet" in block
+
+
+def test_a_later_prediction_does_not_displace_an_escalated_tier(tmp_path):
+    escalation = _load(ACTIONLOG_S / "tier_escalation.py", "tier_escalation")
+    assert log.ESCALATION_PREFIX == escalation.SIGNAL_PREFIX
+    assert log.TIER_ORDER == escalation.PRICE_ORDER
+    d = _sdlc(tmp_path)
+    now = time.time()
+    _seed(d, "158", "model_choice", actor="agent", now=now - 30, model="opus",
+          signal=escalation.signal("review", "sonnet"))
+    _seed(d, "158", "model_choice", actor="loop", now=now - 20, model="sonnet")
+    assert log.model_tier(log.read_goal(d, "158")) == "opus"
+    _seed(d, "158", "model_choice", actor="loop", now=now - 10, model="fable")
+    assert log.model_tier(log.read_goal(d, "158")) == "fable"

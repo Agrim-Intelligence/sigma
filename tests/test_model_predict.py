@@ -2,6 +2,8 @@
 Pins each tier, the upward conflict-resolution rule, and the default so a wording change that
 silently down-tiers hard work fails here."""
 import pathlib, importlib.util, json
+import subprocess
+import sys
 
 P = pathlib.Path(__file__).resolve().parent.parent / "skills" / "sigma-model" / "scripts" / "predict.py"
 
@@ -1702,3 +1704,48 @@ def test_1950_why_prints_the_effort_signal_on_a_second_line(capsys):
     assert lines[1] == "effort=high in=body hits=2 signal=auth"
     assert m.main(["predict.py", "why", _goal("Add a retry", "one auth")]) == 0
     assert capsys.readouterr().out.splitlines()[1] == "effort=medium signal="
+
+
+# ---------------------------------------------------------------- #395: the action-log record
+
+
+def _default_install(tmp_path):
+    """`model_selection: auto`, `action_log` ABSENT, journal off -- with one local goal file."""
+    sdlc = _sdlc(tmp_path, "auto")
+    goals = pathlib.Path(sdlc) / "goals"
+    goals.mkdir(exist_ok=True)
+    (goals / "0001.md").write_text("---\nid: 0001\nstatus: pending\n---\nmigrate the schema, then migrate the data\n")
+    (goals / "rename-things.md").write_text("---\nstatus: pending\n---\nmigrate the schema\n")
+    return sdlc
+
+
+def _resolve(sdlc, goal):
+    r = subprocess.run([sys.executable, str(P), "resolve", goal, sdlc], capture_output=True,
+                       text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def _log_rows(sdlc):
+    return {path.name: [json.loads(line) for line in path.read_text().splitlines()]
+            for path in pathlib.Path(sdlc).glob("state/log/*.jsonl")}
+
+
+def test_resolve_records_model_choice_in_action_log(tmp_path):
+    sdlc = _default_install(tmp_path)
+    _resolve(sdlc, "42")                                              # an issue number
+    _resolve(sdlc, str(pathlib.Path(sdlc) / "goals" / "0001.md"))     # a goal file path
+    _resolve(sdlc, "rename-things")                                   # a goal file's stem
+    rows = _log_rows(sdlc)
+    assert set(rows) == {"42.jsonl", "0001.jsonl", "rename-things.jsonl"}, rows
+    for name, got in rows.items():
+        assert [(r["kind"], r["actor"]) for r in got] == [("model_choice", "agent")], name
+    assert rows["0001.jsonl"][0]["model"] == "opus"
+    assert rows["0001.jsonl"][0]["signal"] == "migrat"
+
+
+def test_resolve_prose_writes_no_goal_log(tmp_path):
+    sdlc = _default_install(tmp_path)
+    assert _resolve(sdlc, "migrate the schema").strip() == "opus"
+    assert _resolve(sdlc, "migrate the " + "very " * 100 + "large schema").strip() == "opus"
+    assert _log_rows(sdlc) == {}

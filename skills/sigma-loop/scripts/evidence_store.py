@@ -173,6 +173,31 @@ def _scrubbed(ap, raw, roots, name="plan.md"):
         raise ValueError("not UTF-8, so it cannot be checked for local paths (%s)" % exc)
 
 
+def _branch_rows(sdlc_dir, raw):
+    """#395: the local action-log bytes that may ride the goal branch. The local spend records are
+    written whether or not `action_log` is on; unless it is, they stay on this machine."""
+    actionlog = _load("actionlog")
+    try:
+        config = _load("state").load_config(sdlc_dir)
+    except Exception:                       # noqa: BLE001 - no readable config is not an opt-in
+        config = {}
+    if actionlog.enabled(config):
+        return raw
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw                          # the scrub refuses it and says why
+    keep = []
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("kind") not in actionlog.LOCAL_DEFAULT_KINDS:
+            keep.append(line)
+    return b"".join(line + b"\n" for line in keep)
+
+
 def _compose(sdlc_dir, stem, name, kept, ap, roots):
     """(bytes to commit or None, note) for evidence file `name`. `kept` is what the worktree copy already holds."""
     if name == "plan.md":
@@ -187,6 +212,8 @@ def _compose(sdlc_dir, stem, name, kept, ap, roots):
         return text.encode("utf-8"), ""
     local = _local_path(sdlc_dir, stem, name)
     mine = local.read_bytes() if local.exists() else b""
+    if name == "phase-log.jsonl":
+        mine = _branch_rows(sdlc_dir, mine)
     if not mine and not kept:
         return None, ""
     have = _scrubbed(ap, kept, roots, name)[0].encode("utf-8").splitlines()

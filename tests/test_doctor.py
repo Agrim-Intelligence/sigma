@@ -8371,3 +8371,73 @@ def test_features_merge_pending_wait_row_invalid(tmp_path):
 def test_features_merge_pending_wait_row_work_off(tmp_path):
     assert _wait_row(tmp_path, {"enabled": False, "merge_pending_wait_s": 1800})[0] == \
         "off (per-goal worktrees are off)"
+
+
+def test_doctor_escalates_unattributed_spend(tmp_path):
+    """#395: journal off with auto model selection or a budget ceiling is spend nobody can attribute
+    across goals; the row says so and gives the local fix. `action_log.enabled: false` is named."""
+    d = _doc()
+
+    def row(name, cfg):
+        base = _sdlc(tmp_path / name, cfg)
+        rows = {n: (state, fix) for n, state, fix in d.features(base)}
+        return rows["spend attribution"]
+
+    quiet = row("nothing", {})
+    auto = row("auto", {"model_selection": "auto"})
+    budget = row("budget", {"budget": {"max_tokens": 500000}})
+    journal_on = row("journal", {"model_selection": "auto", "journal": {"enabled": True},
+                                 "budget": {"max_tokens": 500000}})
+    opted_out = row("optout", {"journal": {"enabled": True}, "action_log": {"enabled": False}})
+    malformed = row("junk", {"budget": "lots", "model_selection": "auto"})
+
+    for state, fix in (auto, budget, malformed):
+        assert state.startswith("UNATTRIBUTED"), state
+        assert '"journal": {"enabled": true}' in fix
+    for state, _ in (quiet, journal_on, opted_out):
+        assert not state.startswith("UNATTRIBUTED"), state
+    assert "action_log.enabled is false" in opted_out[0]
+    assert '"action_log": {"enabled": true}' in opted_out[0]
+    assert "action_log.enabled is false" not in journal_on[0]
+    everything = " ".join(a + b for a, b in (quiet, auto, budget, journal_on, opted_out, malformed))
+    assert "tele" + "metry" not in everything.lower()
+
+    trace = "local action-log trace (per-goal audit trail, #2741)"
+    unset = {n: s for n, s, _ in d.features(_sdlc(tmp_path / "unset", {}))}[trace]
+    false = {n: s for n, s, _ in d.features(str(tmp_path / "optout" / ".sdlc"))}[trace]
+    assert "phase_cost" in unset and "still written" in unset
+    assert "still written" not in false
+
+
+def test_doctor_prints_budget_defaults_and_off_switches(tmp_path):
+    """#395: the two new budget behaviours are visible on an install whose config predates them --
+    the value in force, its default, how to turn each off or on, and the invalid-value fallback."""
+    d = _doc()
+
+    def rows(name, cfg):
+        base = _sdlc(tmp_path / name, cfg)
+        return {n: (state, fix) for n, state, fix in d.features(base)}
+
+    unset = rows("unset", {})
+    floor, floor_fix = unset["budget start headroom"]
+    assert "75000" in floor and "default" in floor and "flat value, not machine-derived" in floor
+    assert '"start_headroom_tokens": 0' in floor_fix
+    assert "max_tokens is below" not in floor
+    pause, pause_fix = unset["budget pause at a phase boundary"]
+    assert pause.startswith("off (default)")
+    assert '"check_at_phase_boundary": true' in pause_fix
+
+    mine = rows("mine", {"budget": {"start_headroom_tokens": 9000, "check_at_phase_boundary": True}})
+    assert "9000" in mine["budget start headroom"][0]
+    assert mine["budget pause at a phase boundary"][0].startswith("ON")
+    assert rows("zero", {"budget": {"start_headroom_tokens": 0}})["budget start headroom"][0] \
+        .startswith("off")
+    decimal = rows("decimal", {"budget": {"start_headroom_tokens": 9000.0}})["budget start headroom"][0]
+    assert "9000" in decimal and "invalid" not in decimal   # the loop accepts a float
+    bad = rows("bad", {"budget": {"start_headroom_tokens": "lots"}})["budget start headroom"][0]
+    assert "75000" in bad and "invalid" in bad
+    small = rows("small", {"budget": {"max_tokens": 1000}})["budget start headroom"][0]
+    assert "max_tokens is below" in small and "no goal starts" in small
+    quoted = rows("quoted", {"budget": {"check_at_phase_boundary": "true"}})
+    assert quoted["budget pause at a phase boundary"][0].startswith("off")
+    assert "budget start headroom" in rows("junk", {"budget": "lots"})

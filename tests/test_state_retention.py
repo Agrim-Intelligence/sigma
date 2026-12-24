@@ -319,3 +319,37 @@ def test_bad_arguments_refuse_and_delete_nothing(tmp_path):
         assert r.returncode == 2, (args, r.stdout, r.stderr)
         assert "prune-state" in r.stderr, r.stderr          # refused by THIS verb, not an unknown one
         assert log.exists() and wit.exists(), args
+
+
+def _age(d, when=OLD):
+    """Back-date every file under `.sdlc/state` (mtime, and each log row's `ts`)."""
+    for path in [p for p in (d / "state").rglob("*")]:
+        if path.is_file() and path.parent.name == "log":
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            path.write_text("".join(json.dumps(dict(r, ts=_iso(when)), sort_keys=True) + "\n"
+                                    for r in rows))
+        os.utime(path, (when, when))
+
+
+def test_retention_age_prunes_only_local_kind_streams(tmp_path):
+    """#395: with `action_log` unset a stream holds only the local spend records and never gets
+    `recorded`, so age alone closes it. A stream with any other code-written row still needs `done`,
+    even when its tail is all `phase_cost` rows."""
+    d = _sdlc(tmp_path, {"journal": {"enabled": False}})
+    env = {**os.environ, "CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}
+    for args in (("start", str(d), "501", "research"), ("end", str(d), "501", "research")):
+        r = subprocess.run([sys.executable, str(S / "phase_report.py"), *args],
+                           capture_output=True, text=True, timeout=120, env=env)
+        assert r.returncode == 0, r.stderr
+    local = d / "state" / "log" / "501.jsonl"
+    assert [json.loads(x)["kind"] for x in local.read_text().splitlines()] == ["phase_cost"]
+    claimed, _ = _goal(d, "502", kinds=("claimed",) + ("phase_cost",) * 200, witness=False)
+    short, _ = _goal(d, "503", kinds=("claimed", "phase_cost"), witness=False)
+    done, _ = _goal(d, "504", kinds=("recorded:done", "phase_cost"), witness=False)
+    assert claimed.stat().st_size > 8192
+    _age(d)
+    r = _run(d)
+    assert r.returncode == 0, r.stderr
+    assert not local.exists(), r.stdout
+    assert not done.exists(), r.stdout          # a late phase end cannot unclose a done goal
+    assert claimed.exists() and short.exists(), r.stdout

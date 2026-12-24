@@ -565,3 +565,50 @@ def test_actionlog_cli_refuses_a_path_traversal_goal_and_writes_nothing_outside_
     assert proc.returncode == 2
     assert "unsafe goal" in proc.stderr
     assert not escaped_path.exists()
+
+
+# --------------------------------------------------------------------- local default-on kinds (#395)
+
+
+def test_local_default_kinds_gate(tmp_path):
+    assert set(actionlog.LOCAL_DEFAULT_KINDS) == {"phase_cost", "model_choice"}
+    for name, config, local_written in (
+            ("absent", {}, True), ("empty", {"action_log": {}}, True),
+            ("on", ON, True), ("off", OFF, False)):
+        d = _sdlc(tmp_path / name, config)
+        cost = actionlog.append(d, "158", "phase_cost", "loop", phase="research", attempt="a")
+        choice = actionlog.append(d, "158", "model_choice", "loop", model="sonnet")
+        other = actionlog.append(d, "158", "phase", "loop", phase="research", state="end")
+        assert (cost is not None, choice is not None) == (local_written, local_written), name
+        assert (other is not None) == (name == "on"), name
+
+
+def _cost_row(**fields):
+    return {"kind": "phase_cost", "phase": "research", **fields}
+
+
+def test_cost_summary_counts_an_attempt_once(tmp_path):
+    d = _sdlc(tmp_path, {})
+    path = pathlib.Path(d) / "state" / "log" / "158.jsonl"
+    path.parent.mkdir(parents=True)
+    rows = [
+        _cost_row(attempt="a", tokens="10", cost_usd="1.000000"),
+        _cost_row(attempt="a", reason="stale"),                       # never displaces a priced row
+        _cost_row(attempt="b", phase="plan", reason="unavailable"),
+        _cost_row(attempt="b", phase="plan", tokens="7", reason="no price"),
+        _cost_row(attempt="c", phase="plan", tokens="5", cost_usd="2.000000"),
+        _cost_row(attempt="c", phase="plan", tokens="6", cost_usd="3.000000"),   # equal rank: last
+        _cost_row(attempt="d", phase="review", tokens="nan", cost_usd="oops"),
+        {"kind": "phase", "state": "end", "phase": "research", "attempt": "a", "cost": "$9.00"},
+        {"kind": "phase", "state": "end", "phase": "retro", "cost": "$0.50"},      # older row
+        {"kind": "phase", "state": "start", "phase": "retro", "cost": "$7.00"},
+    ]
+    path.write_text("not json\n[1]\n" + "".join(json.dumps(r) + "\n" for r in rows))
+    summary = actionlog.cost_summary(d, "158")
+    assert summary["total"] == {"tokens": 23, "usd": 4.5, "priced": 3, "unpriced": 2}
+    assert summary["phases"]["research"] == {"tokens": 10, "usd": 1.0, "priced": 1, "unpriced": 0}
+    assert summary["phases"]["plan"] == {"tokens": 13, "usd": 3.0, "priced": 1, "unpriced": 1}
+    text = actionlog.format_cost_summary("158", summary)
+    assert "at least $4.50" in text and "plan" in text
+    assert "no phase cost recorded" in actionlog.format_cost_summary(
+        "159", actionlog.cost_summary(d, "159"))

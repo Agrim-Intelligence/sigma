@@ -82,6 +82,12 @@ def _parse_ts(text):
         return None
 
 
+def _closure_kinds(actionlog):
+    """The code-written kinds that say whether a goal is closed. #395: the local spend records are
+    written after `record done` too, so they never decide it (as in `retention._judge`)."""
+    return tuple(k for k in actionlog.INTERNAL_KINDS if k not in actionlog.LOCAL_DEFAULT_KINDS)
+
+
 def _terminal_stamp(log_path, internal_kinds):
     """Epoch of the log's newest internal row when it is `recorded result=done`, else None."""
     try:
@@ -170,7 +176,7 @@ def sweep(sdlc_dir, limit=DEFAULT_LIMIT, now=None, dry_run=False, agent_alive=No
             if (state_dir / "log").is_symlink():
                 keep("not-terminal")
                 continue
-            stamp = _terminal_stamp(state_dir / "log" / f"{stem}.jsonl", actionlog.INTERNAL_KINDS)
+            stamp = _terminal_stamp(state_dir / "log" / f"{stem}.jsonl", _closure_kinds(actionlog))
             if stamp is None:
                 keep("not-terminal")
                 continue
@@ -187,7 +193,7 @@ def sweep(sdlc_dir, limit=DEFAULT_LIMIT, now=None, dry_run=False, agent_alive=No
         ranked.sort()
         for stamp, stem, files in ranked[:max(0, int(limit))]:
             # re-read the newest row at the last moment: a reopen since the scan keeps the goal
-            if _terminal_stamp(state_dir / "log" / f"{stem}.jsonl", actionlog.INTERNAL_KINDS) != stamp:
+            if _terminal_stamp(state_dir / "log" / f"{stem}.jsonl", _closure_kinds(actionlog)) != stamp:
                 keep("reopened")
                 continue
             if not _agents_dir_dead(sdlc_dir, stem, config, agent_alive):
