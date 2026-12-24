@@ -41,6 +41,9 @@ except the `QualityAttribute` slug below.
 - `GoalDecision:<repo>/<store id>`
 - `Goal:<repo>#<issue or local goal id>`
 - `File:<repo>/<path>`
+- `Repo:<repo>`
+- `Feature:<repo>#<unit name>`
+- `<ADR|PDR>:<repo>/file/<file name>` for a file in a record folder that is not named as a record
 - `Requirement:<repo>#<issue>/FR-<n>`
 - `QualityScenario:<repo>#<issue>/<slug>`
 - `QualityAttribute:<slug>`
@@ -49,6 +52,10 @@ The `<slug>` of a `QualityAttribute` id must be one of `performance_efficiency`,
 `interaction_capability`, `reliability`, `security`, `maintainability`, `flexibility`, `safety`,
 `observability`, `data_retention_privacy` and `cost`. It is checked on `QualityAttribute` nodes, and on a
 `refines` target that is not among the fragment's nodes. The ends of other edge types are not judged by this rule.
+
+`graph.py` marks a decision node with `unplaced` (badly linked), `unread` (the file was not read), `incomplete`
+(a required attribute is missing; the validator then does not demand it, and still checks every attribute present)
+and `no_successor` (the record says `superseded` and nothing supersedes it, so `status` is left out).
 
 ## Node attributes
 

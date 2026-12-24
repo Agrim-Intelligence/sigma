@@ -1008,6 +1008,29 @@ def test_doc_states_required_content():
             assert line == GESTURE_LINE or "--" not in line, line
 
 
+def test_lint_refuses_a_bad_supersedes_value(tmp_path):
+    """#2490: `supersedes:` names record ids; the documented `lint <dir>` gesture refuses anything else."""
+    folder = _fresh(tmp_path, "sys")
+    (folder / "decisions").mkdir()
+    shutil.copy(FIXTURES / "clean" / "architecture.md", folder / "architecture.md")
+    record = folder / "decisions" / "2026-01-02-use-kafka.md"
+
+    def lint(line):
+        record.write_text("---\nstatus: accepted\nstatement: s\napplies_to: kafka\n%s\n---\n" % line)
+        return run_gesture(tmp_path, folder)
+
+    for good in ("supersedes: 2026-01-01-a", "supersedes: 2026-01-01-a, 2026-01-01-b",
+                 "supersedes:\n  - 2026-01-01-a\n  - 2026-01-01-b", "other: x"):
+        assert lint(good)[:2] == (0, ""), good
+    for bad, message in (("supersedes:", "supersedes is empty"), ("supersedes: []", "supersedes is empty"),
+                         ("supersedes: >-", "supersedes is empty"),
+                         ("supersedes: kafka", "'kafka' is not a record id"),
+                         ("supersedes: 2026-01-01-a.md", "'2026-01-01-a.md' is not a record id"),
+                         ("supersedes:\n  - 2026-01-01-a\n  - nope", "'nope' is not a record id")):
+        rc, out, err = lint(bad)
+        assert rc == 1 and message in out and "[adr-frontmatter]" in out, (bad, rc, out, err)
+
+
 def test_config_template_has_architecture_key():
     assert TEMPLATE.exists(), f"{TEMPLATE} missing"
     cfg = json.loads(TEMPLATE.read_text(encoding="utf-8"))

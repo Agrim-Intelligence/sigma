@@ -116,6 +116,40 @@ differ (`goal_list.py`, `waves.py plan --facts`); and falls through from a refus
 and the flag mapping are on [one page](control-levels.md); the launcher settings and guards are in
 [launch.md](../skills/sigma-orchestrate/references/launch.md#fall-through-and-the-background-launcher).
 
+## A supervisor environment that compacts early
+
+A cloud supervisor session lives for the whole batch. Measured 24 Dec 2026: by default it compacts at 367,000
+tokens; a session started in an environment whose setup script writes `autoCompactWindow: 200000` to
+`~/.claude/settings.json` reported `source: settings` and a threshold of 165,600. A running session that wrote
+`.claude/settings.local.json` did not change. The same key in the repository's `.claude/settings.json` is honoured
+(150,000 gave a threshold of 117,000) but reaches goal sessions too, so do not put it there.
+
+To set one up:
+
+1. Create a second cloud environment for supervisors. Copy the goal environment's setup script, and the hosts and
+   variables it needs.
+2. Add to its setup script, before any `exit 0`, the block that writes the setting:
+
+   ```bash
+   mkdir -p "$HOME/.claude"
+   python3 - <<'PY'
+   import json, pathlib
+   p = pathlib.Path.home() / ".claude" / "settings.json"
+   d = json.loads(p.read_text()) if p.exists() else {}
+   d["autoCompactWindow"] = 200000
+   p.write_text(json.dumps(d, indent=2))
+   PY
+   ```
+
+3. Set `orchestrate.goal_environment_id` to the **goal** environment's id (`env_...` or `ccpool_...`). Every cloud
+   goal launch passes it; without it a goal session inherits the supervisor's environment and its lower limit. The
+   supervisor works from a fresh clone, so if `.sdlc/config.json` is absent there, its setup script must write the
+   config with this key, as the goal environment's does.
+4. Start one supervisor per batch in the new environment.
+
+`launchers.py report` prints which environment goal sessions will get. No saving is claimed: none has been measured
+on a real batch, and how a supervisor behaves after it compacts is not measured either.
+
 ## Hosts
 
 Nothing is load-bearing on one host or on a host-only trigger. A launcher is any way to start a fresh session with the launch

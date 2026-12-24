@@ -19,6 +19,7 @@ CONFIG (`.sdlc/config.json`, `.sdlc/config.local.json` overrides; absent block =
                                     "stop_at_weekly_usage_pct": 80,  always applies; null/invalid reads as 80
                                     "usage_command": null,           argv printing a percentage, or see usage sources
                                     "usage_max_age_s": 3600}
+  orchestrate.goal_environment_id  unset    the cloud environment every cloud goal launch passes (`env_...` or `ccpool_...`)
   orchestrate.launch_confirm_minutes   5    a launch is "running" only when GitHub shows it within this long
 
 THE GUARDS (each refusal is a `launches.jsonl` row and a fall-through, never an error):
@@ -71,6 +72,7 @@ PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontA
 DEFAULT_USAGE_STOP = 80.0
 WAKE_TOOLS = ("send_later", "scheduled_task", "loop")           # preference order
 START_TOOLS = ("session_start", "remote_session")
+ENVIRONMENT_ID = re.compile(r"(env|ccpool)_[A-Za-z0-9]+")
 MAX_LAUNCHES_PER_GOAL = 2                                        # launch.md § pace
 IN_PROGRESS = "sdlc:in-progress"
 
@@ -90,6 +92,7 @@ class Settings:
                    "effort": "medium", "permission_mode": "auto", "where": "local-worktree", "max_parallel": None,
                    "stop_at_weekly_usage_pct": DEFAULT_USAGE_STOP, "usage_command": None, "usage_max_age_s": 3600}
         self.confirm_minutes = 5
+        self.goal_environment_id = None
         self.notes = []
 
 
@@ -103,6 +106,12 @@ def settings(config):
     block = config.get("orchestrate") if isinstance(config, dict) else None
     if not isinstance(block, dict):
         return s
+    env_id = block.get("goal_environment_id")
+    if isinstance(env_id, str) and ENVIRONMENT_ID.fullmatch(env_id):
+        s.goal_environment_id = env_id
+    elif env_id is not None:
+        s.notes.append("orchestrate.goal_environment_id %r is not env_ or ccpool_ followed by letters and digits: "
+                       "read as unset" % (env_id,))
     if "launchers" in block:
         want = block["launchers"]
         if isinstance(want, list) and all(isinstance(x, str) for x in want):
@@ -518,6 +527,10 @@ def report(config, sdlc, level, supervisor=None, tools=None):
     n, last = refusal_history(sdlc)
     lines.append("host session-start tool: %s" % (
         "refused %d unattended start(s), last: %s" % (n, last) if n else "no refusal recorded in launches.jsonl"))
+    lines.append("goal environment: %s" % (
+        "%s (pass it on every cloud goal launch)" % s.goal_environment_id if s.goal_environment_id else
+        "none configured: the project's prepared environment is passed; with none found, goal sessions would "
+        "inherit this session's environment"))
     if supervisor is not None:
         lines += placement(supervisor, tools, level, s)["lines"]
     lines += ["note: " + x for x in s.notes]
