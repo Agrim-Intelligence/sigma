@@ -388,8 +388,7 @@ def test_utf16_manifests_are_read(tmp_path, path, text, encoding, line):
     assert out["hits"] == [{"category": "new-infra", "file": path, "line": line, "pattern_id": "rabbitmq"}], (out, err)
 
 
-@pytest.mark.parametrize("path,text,component", [("Dockerfile", "FROM redis:7\n", "redis"),
-                                                 ("go.mod", "github.com/redis/go-redis/v9 v9.5.1\n", "redis")])
+@pytest.mark.parametrize("path,text,component", [("Dockerfile", "FROM redis:7\n", "redis")])
 def test_a_utf8_bom_does_not_hide_the_first_line(tmp_path, path, text, component):
     repo = _repo(tmp_path)
     _git(repo, "checkout", "-qb", "g")

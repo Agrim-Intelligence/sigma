@@ -455,17 +455,28 @@ def test_merge_accepts_a_force_pushed_base(tmp_path):
     assert out.startswith("PR #7 merged"), out
 
 
-def test_merge_retries_one_failed_fetch(tmp_path):
-    _, sdlc, wt = _world(tmp_path)
-    failed, calls, sleeps = [], [], []
+def _fail_first_fetch():
+    failed = []
 
     def once(cwd, argv):
         if argv[1] == "fetch" and not failed:
             failed.append(True)
             raise RuntimeError("error: cannot lock ref")
 
-    out = _merge(sdlc, wt, calls=calls, hook=once, sleeps=sleeps)
+    return once
+
+
+def test_merge_retries_one_failed_fetch(tmp_path):
+    """One failed fetch does not stop a merge. Holds on the base too, which fetches nothing."""
+    _, sdlc, wt = _world(tmp_path)
+    out = _merge(sdlc, wt, hook=_fail_first_fetch())
     assert out.startswith("PR #7 merged"), out
+
+
+def test_merge_pauses_once_before_the_second_fetch(tmp_path):
+    _, sdlc, wt = _world(tmp_path)
+    calls, sleeps = [], []
+    _merge(sdlc, wt, calls=calls, hook=_fail_first_fetch(), sleeps=sleeps)
     assert len(_fetches(calls, "main")) == 2 and sleeps == [work._FETCH_RETRY_PAUSE], (calls, sleeps)
 
 
