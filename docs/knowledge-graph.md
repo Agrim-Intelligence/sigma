@@ -102,7 +102,9 @@ A graph of one git checkout, built from its own files with no model and no netwo
 [system graph fragment](system-graph.md): files, Python functions and classes, imports, the modules loader
 functions name, the paths each plan's `## Files` section names (`planned`) and the code each research
 record's reuse table marks `reuse` or `extend` (`reused`). Every edge cites a file, a line, that file's
-git blob id and HEAD's commit time. Nothing runs it for you, and it does not need `knowledge_graph.enabled`.
+git blob id and HEAD's commit time. It does not need `knowledge_graph.enabled`. Besides your own commands, `reuse.py candidates`
+and `check-research --at-research` (only for a report with a `new` row) build it, which may update the ignored fact store
+([existing functions before new ones](reuse-and-test-design.md#existing-functions-before-new-ones)).
 
 ```
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build

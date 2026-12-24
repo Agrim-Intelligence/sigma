@@ -102,7 +102,7 @@ With a usable graph the reuse search uses both: it queries the graph and also ru
 
 ## The commands
 
-`reuse.py` writes no files and starts no background process. Only the top-level `--help` answers: it prints the usage block below and the full description, and exits 0. Per-verb `--help` is unsupported: `reuse.py brief --help` prints the usage block and exits 2, and for `rerun` and `inflight` it also reports an unknown option. `reuse.py source --help` is the exception to the exit code: `source` takes no usage flag, ignores it, and prints its one JSON line with exit 0. The usage block, pasted from `python3 skills/sigma-loop/scripts/reuse.py --help`:
+`reuse.py` writes no tracked file and starts no background process (`candidates` and `check-research --at-research` may update the ignored graph fact store). Only the top-level `--help` answers: it prints the usage block below and the full description, and exits 0. Per-verb `--help` is unsupported: `reuse.py brief --help` prints the usage block and exits 2, and for `rerun` and `inflight` it also reports an unknown option. `reuse.py source --help` is the exception to the exit code: `source` takes no usage flag, ignores it, and prints its one JSON line with exit 0. The usage block, pasted from `python3 skills/sigma-loop/scripts/reuse.py --help`:
 
 ```
 usage: reuse.py check-research <sdlc_dir> <goal> [--at-research]
@@ -111,6 +111,8 @@ usage: reuse.py check-research <sdlc_dir> <goal> [--at-research]
        reuse.py rerun <sdlc_dir> <goal> [--ref R | --new-since-research] [--base B]
        reuse.py inflight <sdlc_dir> <goal> [--remote N] [--base R]
        reuse.py brief <sdlc_dir> <goal> [plan]
+       reuse.py candidates <sdlc_dir> <goal> <capability>
+       reuse.py resemble <sdlc_dir> <goal>
 ```
 
 | Verb | What it does |
@@ -121,8 +123,49 @@ usage: reuse.py check-research <sdlc_dir> <goal> [--at-research]
 | check-plan | checks the plan's `## Reuse` bullets and `## Test map` against the dossier, after every error `check-research` reports |
 | rerun | runs the goal's recorded queries again with `git grep` at a commit; `--new-since-research` shows only hits that were not there at the searched-at commit |
 | inflight | searches other goals' unmerged remote branches for the recorded queries and lists the additions those goals declare |
+| candidates | prints up to ten existing functions for one capability, with the plain search beside them and the `**Candidates:**` line a `new` row needs |
+| resemble | lists functions the goal added that look like existing ones |
 
 The end-of-Plan check is run as `red_green.py check-tests`, which runs `check-plan` and then the existing `## Tests` check.
+
+## Existing functions before new ones
+
+`reuse.py candidates .sdlc <goal> "<capability>"` prints at most ten functions, one line each: name, arguments, first doc line, place. Test files, scripts under `.sdlc/` and dunder methods are left out, and only Python functions are indexed (other code languages are named). Under them it prints the plain search (`git grep`) for the same words, so a gap in the list can be found. A function ranks by the words it shares with the capability in its name, doc line, arguments, path and recorded wording; `skills/sigma-loop/scripts/reuse_candidates.py` states the rules. Recorded wording is the Capability text of earlier `reuse` and `extend` rows: it is linked to the function the row's line meant when the research ran, so a drifted line still names it, and a row that cannot be resolved is printed as a note on its file. The function list comes from the local graph ([knowledge graph](knowledge-graph.md)); where it cannot be built (no `fcntl`, Python older than 3.10, not git) or is partial, the command prints one `candidates unavailable:` line and nothing is required.
+
+With a candidate, a `new` row needs this line under the table:
+
+```
+**Candidates:** RU-<n>: <qualname> (<path>)
+```
+
+and its Reason must name `` `<qualname>` ``. `check-research --at-research` looks each `new` row up again, over the functions that existed at the `**Searched at:**` commit, and refuses a missing, different, repeated or malformed line, printing the line to paste. Every other check reads only the recorded lines.
+
+`reuse.py resemble .sdlc <goal>` compares the shape of each function the goal added (working tree and untracked files included, against the merge base) with every non-test function, and lists the ones that resemble one: a list, not a finding. No exit code or verdict depends on it, and the code-review and pr-review briefs carry it, with the question: if one changes, must the other? Bounds: functions of 30 nodes or more, Jaccard similarity 0.8 or more over node-type 4-grams (judgements, not measured), 200 changed files, 1 MiB per file and per base version, 20 listed pairs, 60 seconds for reading the existing code and comparing, and half of the machine's available memory; a run that stops says how many added functions it compared. A changed file whose base version is over 1 MiB or over the memory budget is named, and its added functions are not compared. In the briefs, a list that could not be worked out is one `resemblance unavailable:` line with the reason.
+
+### Does the list beat plain search?
+
+The stop rule, written before the first run: if the function list does not beat plain search by at least 10 points at top 10, function candidates are not pushed; the lookup stays something asked for. Run `python3 tools/reuse_recall.py`; its docstring defines the corpus, the metrics and the leak check.
+
+Measured once on 2026-12-24 at commit 950957e, with the full history fetched (Linux, 4 CPUs, 16 GB, Python 3.13; the run took 191 s and peaked at 149 MiB). Headline rows are the 91 `reuse` and `extend` rows whose evidence is a non-test `.py` file, of 101; no row was excluded. Each figure is the share of rows whose file is in the top 5 or top 10.
+
+| area | rows | list top 5 | list top 10 | list with wording top 5 | list with wording top 10 | plain search top 5 | plain search top 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| graph | 20 | 85% | 85% | 80% | 85% | 35% | 55% |
+| reuse tooling | 47 | 72% | 77% | 74% | 79% | 17% | 34% |
+| decision records | 13 | 85% | 92% | 92% | 92% | 15% | 31% |
+| doctor | 2 | 0% | 0% | 0% | 0% | 0% | 0% |
+| acceptance criteria | 3 | 33% | 67% | 67% | 100% | 0% | 0% |
+| parallel holds | 6 | 50% | 50% | 50% | 50% | 0% | 33% |
+| all | 91 | 73% | 77% | 75% | 79% | 19% | 36% |
+
+The list with wording beats plain search by 42.9 points at top 10, so the stop rule is met. Read it with these limits:
+
+- By function, not file, the list is right far less often: of the 55 rows whose line lies in a function, 42% are in the top 5 and 49% in the top 10 with wording (44% and 47% without).
+- Over all 101 rows, counting files that are not Python (which the list cannot name), the list with wording is 67% and 71%, and plain search over all files outside `.sdlc/` is 3% and 11%.
+- The plain search here is a mechanical baseline (distinct query words per file, ties by path), defined before the run. An agent choosing its own patterns can do better; that was not measured.
+- Each Capability cell was written by an agent that had already found the code, rows cluster in a few goals, and the scoring was not tuned on them.
+
+Times on this repository (2026-12-24, a fresh clone of commit 950957e with this change applied, Linux, 4 CPUs, 16 GB, Python 3.13): `candidates` 15.1 s on the first run, then 2.5 and 2.7 s (peak 217 to 233 MiB); `resemble` 3.9 and 4.6 s (peak 115 MiB). Over the six commits before the measurement, `resemble` listed 0 or 1 pair each, all of them copies of the module loader `_load`. At 10x and 100x these are not measured: `candidates` grows with the graph build, and `resemble` stops at its 60 seconds or memory budget and says how far it got.
 
 ## Where it is enforced
 
@@ -136,6 +179,11 @@ A goal whose research is not in the new format is warned and passes; nothing is 
 
 - A new goal whose research leaves out `## Reuse` is treated like a goal in flight and only warned. So is a goal whose dossier is shadowed: when there is no exact `<goal>.md` in the research directory, the lookup takes the newest `<goal>-*.md`, and a sibling such as `<goal>-controls.md` can make the goal look legacy. An exact `<goal>.md` always wins.
 - The reviewer is given the re-run command in the brief. Nothing checks that the reviewer ran it.
+- The `new` rule's lookup runs only at `check-research --at-research` and is on no gate: an agent that runs `check-research` without the flag, or records an approval later, is held only to the lines the report already has. Candidates depend on the words in the Capability cell, and an agent can write weak ones; the plain search and the reviewer remain.
+- Recorded wording is read from tracked reports only. A function renamed or moved to another file keeps only a file note or nothing, and in a shallow clone a report's commits can be missing, which leaves a file note and ranks no function. `graph.py who` and `find` still resolve reuse lines against today's file. A plan's optional table with a `new` row is not held to the rule.
+- One shared word is enough to make a function a candidate, so nearly every `new` row needs the `**Candidates:**` line, and the closest name can be irrelevant to the capability. How often it is (precision) is not measured.
+- A version of a file over 1 MiB at an earlier commit is not read: at the `**Searched at:**` commit, the functions of a since-changed file that large cannot be the closest, and a recorded row whose line is in one leaves only a file note.
+- Resemblance compares shape, so look-alikes are listed by design and the same rule rewritten in another shape is missed; in a function of about 35 nodes one changed operator already drops a pair below the threshold.
 - With `verify.enforce` off, which is what a new project gets, the plan check runs where the Plan and Plan-review skills direct the end-of-Plan check; the refusal at the recording of a verdict applies only with that setting on. With it off and no acceptance record, the map rules are skipped with a warning.
 - The research report says each hit was confirmed by opening the file. Nothing checks that; the evidence cell is the only trace.
 - A searched-at commit made on one machine and never pushed is unknown elsewhere: the check warns, and the re-run cannot compare until the branch is fetched.
