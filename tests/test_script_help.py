@@ -103,6 +103,7 @@ LIBRARY_ONLY = {
     "followup_route",
     "issue_body",
     "artifact_paths",
+    "reuse_candidates", "reuse_resemble",
 }
 
 

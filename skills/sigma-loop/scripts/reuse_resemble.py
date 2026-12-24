@@ -41,6 +41,7 @@ MAX_FILE_BYTES = 1024 * 1024
 MAX_PAIRS = 20
 MAX_SECONDS = 60
 MAX_NAMES = 5
+NOT_A_CHECKOUT = "not a git checkout"
 
 
 @functools.lru_cache(maxsize=None)
@@ -118,6 +119,13 @@ def similarity(a, b):
 
 class _Stop(Exception):
     pass
+
+
+def _in_checkout(root):
+    """True when `root` or a parent holds a `.git` entry. Read from the filesystem, not from git's exit code, so a
+    git that dies or a damaged `.git` is not taken for "no checkout"."""
+    here = pathlib.Path(root).resolve()
+    return any(os.path.lexists(str(d / ".git")) for d in (here, *here.parents))
 
 
 def _git_out(root, *args):
@@ -198,6 +206,8 @@ def collect(sdlc_dir, goal, clock=time.monotonic, sample=None):
     """(pair lines, notes, the line to print when there is neither, why unavailable)."""
     try:
         root = _candidates().project_dir(sdlc_dir, goal)
+        if not _in_checkout(root):
+            return [], [], None, NOT_A_CHECKOUT
         prefix = _git_out(root, "rev-parse", "--show-prefix")
         if prefix is None or _git_out(root, "rev-parse", "--verify", "--quiet", "HEAD") is None:
             return [], [], None, "not a git checkout with a commit"
@@ -329,8 +339,10 @@ def report(sdlc_dir, goal, clock=time.monotonic, sample=None):
 
 def section(sdlc_dir, goal):
     """What the reviewer brief adds: the list, one line saying why there is none when resemblance is unavailable,
-    or "" when there is nothing to say."""
+    or "" when there is nothing to say, which includes a project that is not a git checkout (no diff to compare)."""
     pairs, notes, _nothing, why = collect(sdlc_dir, goal)
+    if why == NOT_A_CHECKOUT:
+        return ""
     if why:
         return "## Resemblance\nresemblance unavailable: %s" % why
     if not (pairs or notes):

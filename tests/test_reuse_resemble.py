@@ -440,8 +440,33 @@ def test_the_review_brief_survives_a_raising_module(tmp_path):
 
 
 def test_the_review_brief_says_when_resemblance_is_unavailable_and_why(tmp_path):
+    fresh = tmp_path / "fresh"
+    (fresh / ".sdlc").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(fresh)], check=True, capture_output=True)     # a checkout, no commit
+    damaged = tmp_path / "damaged"
+    (damaged / ".sdlc").mkdir(parents=True)
+    (damaged / ".git").write_text("gitdir: %s\n" % (tmp_path / "gone"), encoding="utf-8")   # git dies on it
+    for root in (fresh, damaged):
+        for phase in ("code-review", "pr-review"):
+            text = brief(root, phase)
+            assert "## Resemblance\nresemblance unavailable: not a git checkout with a commit" in text, (root, phase)
+
+
+def test_the_review_brief_says_when_git_times_out(tmp_path, monkeypatch):
+    root = near_copy(tmp_path)
+    m = mod()
+
+    def hangs(where, *args, **kwargs):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    monkeypatch.setattr(m._candidates(), "_git", hangs)
+    assert m.section(str(root / ".sdlc"), "7") == "## Resemblance\nresemblance unavailable: git could not run (TimeoutExpired)"
+
+
+def test_the_review_brief_holds_nothing_outside_a_git_checkout_and_the_command_says_why(tmp_path):
     plain = tmp_path / "plain"
     (plain / ".sdlc").mkdir(parents=True)
+    write(plain, {"a.py": func("total_over")})
     for phase in ("code-review", "pr-review"):
-        text = brief(plain, phase)
-        assert "## Resemblance\nresemblance unavailable: not a git checkout with a commit" in text, phase
+        assert "resembl" not in brief(plain, phase).lower(), phase
+    assert report(plain) == ["resemblance unavailable: not a git checkout"]
