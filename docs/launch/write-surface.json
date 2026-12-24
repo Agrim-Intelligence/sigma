@@ -401,6 +401,30 @@
       "risk": "high"
     },
     {
+      "path": "skills/sigma-kg/scripts/graph.py",
+      "function": "_write_out",
+      "rule": "fs-remove",
+      "count": 2,
+      "gate": "operator-given `--out FILE` only, after a valid, complete build: creates a uniquely named temporary file beside FILE (exclusive create), renames it over FILE, and removes that temporary if anything failed; a symlink or non-regular FILE is refused",
+      "risk": "high"
+    },
+    {
+      "path": "skills/sigma-kg/scripts/graph_store.py",
+      "function": "__init__",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "explicit `graph.py build` only, and only after git reports the database, its -wal and -shm and build.lock all ignored in the main checkout and the folder resolves inside it: creates `.sdlc/state/graph/` there",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-kg/scripts/graph_store.py",
+      "function": "_delete",
+      "rule": "fs-remove",
+      "count": 1,
+      "gate": "same gate, and no store file is a symlink; removes only the store's own three database files: a damaged store (corrupt, not a database, failed check, wrong schema, or SQLite's \"unsupported file format\" / \"Could not decode\" errors) under the exclusive lock, or a leftover -wal/-shm when the database is absent; a locked, busy, full, read-only or disk I/O error never deletes",
+      "risk": "high"
+    },
+    {
       "path": "skills/sigma-kg/scripts/kg.py",
       "function": "_write_refresh_record",
       "rule": "fs-write",
