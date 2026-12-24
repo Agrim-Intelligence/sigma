@@ -1,10 +1,10 @@
 {
-  "sysgraph_version": "1.1",
+  "sysgraph_version": "1.2",
   "note": "Sigma's own vocabulary-and-rules document, read by skills/sigma-kg/scripts/sysgraph.py. It is NOT JSON Schema.",
   "header": ["sysgraph_version", "repo", "nodes", "edges"],
-  "node_types": ["Service", "Repo", "Team", "Endpoint", "Topic", "Schema", "Datastore", "Function", "Feature", "BusinessRule", "ADR", "PDR", "GoalDecision", "Goal", "File"],
-  "edge_types": ["exposes", "calls", "publishes", "consumes", "implemented_by", "reads", "writes", "realised_by", "enforced_in", "governs", "owned_by", "supersedes", "decided_in", "planned", "changed", "reused", "part_of", "blocked_by", "imports", "contains", "tested_by"],
-  "intent_edges": ["governs", "supersedes", "decided_in", "planned"],
+  "node_types": ["Service", "Repo", "Team", "Endpoint", "Topic", "Schema", "Datastore", "Function", "Feature", "BusinessRule", "ADR", "PDR", "GoalDecision", "Goal", "File", "Requirement", "QualityAttribute", "QualityScenario"],
+  "edge_types": ["exposes", "calls", "publishes", "consumes", "implemented_by", "reads", "writes", "realised_by", "enforced_in", "governs", "owned_by", "supersedes", "decided_in", "planned", "changed", "reused", "part_of", "blocked_by", "imports", "contains", "tested_by", "addresses", "constrains", "refines"],
+  "intent_edges": ["governs", "supersedes", "decided_in", "planned", "addresses", "constrains", "refines"],
   "superseding": ["ADR", "PDR", "GoalDecision"],
   "endpoints": {
     "supersedes": {"members": ["ADR", "PDR", "GoalDecision"], "same_type": true},
@@ -16,7 +16,10 @@
     "blocked_by": {"from": ["Goal"], "to": ["Goal", "Feature"]},
     "imports": {"from": ["File", "Function"], "to": ["File", "Function"]},
     "contains": {"from": ["File", "Function"], "to": ["Function"]},
-    "tested_by": {"from": ["File", "Function"], "to": ["File", "Function"]}
+    "tested_by": {"from": ["File", "Function"], "to": ["File", "Function"]},
+    "addresses": {"from": ["ADR"], "to": ["QualityScenario", "Requirement"]},
+    "constrains": {"from": ["QualityScenario"], "to": ["Service", "Endpoint", "Datastore", "Topic"]},
+    "refines": {"from": ["QualityScenario"], "to": ["QualityAttribute"]}
   },
   "limits": {"text": 2000, "list": 20},
   "attributes": {
@@ -45,8 +48,19 @@
     },
     "Goal": {
       "state": {"kind": "enum", "required": false, "values": ["open", "closed"]}
+    },
+    "Requirement": {
+      "statement": {"kind": "text", "required": true}
+    },
+    "QualityScenario": {
+      "source": {"kind": "text", "required": false},
+      "stimulus": {"kind": "text", "required": false},
+      "environment": {"kind": "text", "required": false},
+      "response": {"kind": "text", "required": false},
+      "response_measure": {"kind": "measure", "required": true}
     }
   },
+  "quality_attributes": ["performance_efficiency", "compatibility", "interaction_capability", "reliability", "security", "maintainability", "flexibility", "safety", "observability", "data_retention_privacy", "cost"],
   "id": {"min_rest": 1, "max_rest": 500},
   "evidence": {
     "min": 1,
