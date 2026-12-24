@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+**The current Claude models are priced, and `/sigma-doctor` names the unpriced ones it finds (#2519).** The rate card gains `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2` and `claude-haiku-5-5` (higher rates for a prompt over 100000 tokens, in a new optional `min_prompt_tokens` column), and the `claude-sonnet-5-5` cache read drops from 0.20 to 0.10 USD per MTok for turns from 2026-10-07; costs already journaled stay as written. Before you upgrade: budgets now count turns they used to skip, so a capped run can stop earlier, and a feature-upkeep resolver run on Haiku is charged its cost instead of the full cap. The doctor's rate-card row now also reads this repository's local Claude Code transcripts (model ids and counts only; at most 500 files and 256 MiB, newest first, and it says when that cut the scan short). Codex transcripts are not scanned. Tested on fixtures on Linux; Cursor, Codex, macOS, Windows, other transcript layouts and the scan time on a large history are not measured.
+
 **Goal sessions can be started in a configured cloud environment (#2530).** New setting `orchestrate.goal_environment_id` (unset by default): `/sigma-orchestrate` passes it on every cloud goal launch, and `launchers.py report` says which environment goal sessions will get. [docs/orchestrate.md](docs/orchestrate.md#a-supervisor-environment-that-compacts-early) describes a supervisor environment that compacts early; no saving is claimed.
 
 **Related tests per goal, one full verify at landing (#2535).** Before you upgrade: nothing changes until you act.
