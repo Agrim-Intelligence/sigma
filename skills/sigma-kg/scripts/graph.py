@@ -1,0 +1,900 @@
+#!/usr/bin/env python3
+"""usage: graph.py build [DIR] [--out FILE]
+       graph.py status [DIR]
+       graph.py -h | --help
+
+Build a local graph of one git checkout: files, Python functions, imports, declared loader names, and the
+paths each plan and research record names. No model and no network call. DIR (default `.`) is any path in
+the checkout. Tracked files are read from the working tree; untracked files are counted, not read. The
+output is a sysgraph fragment (docs/system-graph.md); `--out` writes its canonical bytes.
+
+Parsed facts are cached by content hash in `<main checkout>/.sdlc/state/graph/facts.sqlite`, only when git
+ignores it; otherwise the build runs in memory and says why. `status` reads that store and writes nothing.
+
+Exit 0 done; 1 the produced fragment is invalid (nothing written to --out); 2 usage, or refused (not a git
+checkout, no commit, no memory reading, no `fcntl`, Python older than 3.10); 3 partial, `covered N of M`
+(over the memory budget at any stage, or a file too large for it; nothing written to --out); 4 --out could
+not be written (what was there is left as it was).
+
+Stdlib only. `fcntl`, `sqlite3` and sibling scripts are imported inside the commands so `--help` works
+on a host that lacks them.
+"""
+import ast
+import builtins
+import contextlib
+import errno
+import functools
+import hashlib
+import importlib.util
+import json
+import os
+import pathlib
+import posixpath
+import re
+import stat
+import subprocess
+import sys
+import time
+import warnings
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent
+LOOP_SCRIPTS = SCRIPTS.parent.parent / "sigma-loop" / "scripts"
+
+#: Bytes of memory one source byte may need while it is parsed (see docs/knowledge-graph.md, Measurements).
+PARSE_COST = 100
+CHECK_EVERY = 1000
+GIT_TIMEOUT = 300
+MAX_EVIDENCE, MAX_CAPABILITIES, MAX_TEXT, MAX_DOC_LINE = 8, 20, 2000, 200
+#: sysgraph's limit for an id's name part. It is below its evidence path limit, so it covers both.
+MAX_ID_REST = 500
+#: An open that failed because the path is no longer what the listing saw.
+CHANGED_ERRNOS = (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.ENXIO, errno.EOPNOTSUPP)
+
+#: Tracked code in a language this has no parser for, counted by extension. Docs and data are not languages.
+LANGUAGES = {".sh": "sh", ".bash": "sh", ".zsh": "sh", ".ps1": "powershell", ".js": "js", ".jsx": "js",
+             ".mjs": "js", ".cjs": "js", ".ts": "ts", ".tsx": "ts", ".go": "go", ".rs": "rs", ".java": "java",
+             ".kt": "kt", ".scala": "scala", ".rb": "rb", ".php": "php", ".c": "c", ".h": "c", ".cc": "cpp",
+             ".cpp": "cpp", ".hpp": "cpp", ".cs": "cs", ".swift": "swift", ".m": "objc", ".lua": "lua",
+             ".pl": "pl", ".r": "r", ".sql": "sql", ".pyi": "pyi"}
+
+_DOC_RE = re.compile(r"\.sdlc/(plans|research)/([^/]+)\.md")
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_PASS_SUFFIX = re.compile(r"(?:-retro|-controls|-review|-plan-review(?:-[0-9]+)?)$")
+_LINES_RE = re.compile(r"(.+?):([0-9]{1,9})(?:-([0-9]{1,9}))?")
+_BUILTINS = frozenset(dir(builtins))
+
+
+class Refusal(Exception):
+    """The command cannot run on this host or in this directory (exit 2)."""
+
+
+@functools.lru_cache(maxsize=None)
+def _load(name, directory=LOOP_SCRIPTS):
+    spec = importlib.util.spec_from_file_location(name, directory / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# ------------------------------------------------------------------------------------------------ git
+
+def _git(root, args, runner=subprocess.run):
+    """One git call, bytes in and out: no lazy fetch from a partial clone, no fsmonitor program, no
+    optional lock, and none of the variables that would point git at another repository."""
+    env = _load("bounded_run").unattended_env()
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    argv = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root), *args]
+    try:
+        return runner(argv, env=env, capture_output=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Refusal("git could not run: %s" % exc)
+
+
+def _git_out(root, args, runner, refusal):
+    proc = _git(root, args, runner)
+    if proc.returncode != 0:
+        raise Refusal(refusal)
+    return proc.stdout
+
+
+class Checkout:
+    """The view root (the checkout DIR is in) and the main root (which holds the store and config)."""
+
+    def __init__(self, start, runner=subprocess.run):
+        out = _git_out(start, ["rev-parse", "--show-toplevel"], runner, "%s is not a git checkout" % start)
+        self.view = pathlib.Path(os.fsdecode(out.rstrip(b"\n")))
+        self.runner = runner
+        self.main = self._main_root()
+        self.repo = self.main.name
+
+    def _main_root(self):
+        # north_star runs git itself, so the location variables come out of the process for that call.
+        names = _load("bounded_run").LOCATION_VARS
+        saved = {key: os.environ.pop(key) for key in names if key in os.environ}
+        try:
+            root, why = _load("north_star").project_root(str(self.view))
+        finally:
+            os.environ.update(saved)
+        if root is None:
+            raise Refusal("cannot find the main checkout: %s" % why)
+        return pathlib.Path(root)
+
+    def ignored(self, rels):
+        """Which of these paths git ignores in the main checkout, which is where the store lives."""
+        proc = _git(self.main, ["check-ignore", *rels], self.runner)
+        return os.fsdecode(proc.stdout).splitlines()
+
+    def commit_time(self):
+        """HEAD's committer time, the only time the graph records (never the clock)."""
+        out = _git_out(self.view, ["cat-file", "commit", "HEAD"], self.runner, "this checkout has no commit")
+        found = re.search(rb"^committer .*> ([0-9]+) [+-][0-9]{4}$", out, re.M)
+        if not found:
+            raise Refusal("cannot read HEAD's commit time")
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(found.group(1))))
+
+    def tracked(self):
+        """{raw path: (mode, object id)} from the index; conflict stages collapse to one."""
+        out = _git_out(self.view, ["ls-files", "-s", "-z"], self.runner, "git ls-files failed")
+        paths = {}
+        for record in out.split(b"\0"):
+            if record:
+                meta, _, raw = record.partition(b"\t")
+                mode, oid, _stage = meta.split(b" ")
+                paths.setdefault(raw, (mode, oid))
+        return paths
+
+    def untracked_count(self):
+        out = _git_out(self.view, ["ls-files", "-o", "--exclude-standard", "-z"], self.runner,
+                       "git ls-files failed")
+        return out.count(b"\0")
+
+
+# ------------------------------------------------------------------------------------------------ tree
+
+def bad_path(raw, repo):
+    """The path as text, or None when it cannot be an id and an evidence path."""
+    try:
+        path = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in path):
+        return None
+    if path.startswith(("/", "\\")) or _DRIVE_RE.match(path) or "::" in path:
+        return None
+    if ".." in path.replace("\\", "/").split("/"):
+        return None
+    if len(repo) + 1 + len(path) > MAX_ID_REST:
+        return None
+    return path
+
+
+def _doc_kind(path):
+    if path.endswith(".py"):
+        return "py"
+    found = _DOC_RE.fullmatch(path)
+    if found:
+        return "plan" if found.group(1) == "plans" else "research"
+    return None
+
+
+def _scan(checkout, skipped):
+    """(files, languages, algorithm): every tracked regular file inside the view as {path, kind}."""
+    view = os.path.realpath(checkout.view)
+    parents, files, languages, algorithm = {}, [], {}, "sha1"
+    for raw, (mode, oid) in sorted(checkout.tracked().items()):
+        if len(oid) == 64:
+            algorithm = "sha256"
+        if mode in (b"120000", b"160000"):
+            _count(skipped, "symlink" if mode == b"120000" else "submodule")
+            continue
+        path = bad_path(raw, checkout.repo)
+        if path is None:
+            _count(skipped, "bad_path")
+            continue
+        full = os.path.join(view, path)
+        try:
+            info = os.lstat(full)
+        except OSError:
+            _count(skipped, "missing")
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            _count(skipped, "not_regular")
+            continue
+        parent = os.path.dirname(full)
+        if parent not in parents:
+            parents[parent] = os.path.realpath(parent)
+        if not (parents[parent] + os.sep).startswith(view + os.sep):
+            _count(skipped, "outside_root")
+            continue
+        language = LANGUAGES.get(os.path.splitext(path)[1].lower())
+        if language:
+            _count(languages, language)
+        files.append({"path": path, "root": view, "kind": _doc_kind(path), "size": info.st_size})
+    return files, languages, algorithm
+
+
+def _count(counts, key, by=1):
+    counts[key] = counts.get(key, 0) + by
+
+
+class _Changed(OSError):
+    """The path stopped being the regular file of the size the listing saw."""
+
+
+def _read(top, path, size):
+    """The bytes of `top/path`. Each component is opened from its parent without following a link, so a
+    file or a parent folder swapped for a link after the listing cannot lead outside; a FIFO is never
+    waited on; and no more than the listed size is read."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(top, os.O_RDONLY)
+    try:
+        for part in path.split("/"):
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in CHANGED_ERRNOS:
+                    raise _Changed(str(exc))
+                raise
+            os.close(fd)
+            fd = child
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _Changed("not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(size + 1)
+    finally:
+        os.close(fd)
+    if len(data) > size:
+        raise _Changed("grew while being read")
+    return data
+
+
+def blob_id(data, algorithm):
+    """The id git would give these bytes as a blob."""
+    return hashlib.new(algorithm, b"blob %d\0" % len(data) + data).hexdigest()
+
+
+# ------------------------------------------------------------------------------------------------ facts
+
+def _python_facts(data):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        tree = ast.parse(data)
+    defs, imports, calls = [], [], []
+    stack = [(tree, "")]
+    while stack:
+        node, prefix = stack.pop()
+        inner = prefix
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            inner = prefix + node.name + "."
+            doc = (ast.get_docstring(node) or "").split("\n")[0][:MAX_DOC_LINE]
+            args = []
+            if not isinstance(node, ast.ClassDef):
+                spec = node.args
+                every = spec.posonlyargs + spec.args + [spec.vararg] + spec.kwonlyargs + [spec.kwarg]
+                args = [a.arg for a in every if a is not None]
+            defs.append({"name": prefix + node.name, "kind": "class" if isinstance(node, ast.ClassDef)
+                         else "function", "args": args, "doc": doc, "line": node.lineno,
+                         "end": node.end_lineno or node.lineno, "col": node.col_offset,
+                         "parent": prefix.rstrip(".")})
+        elif isinstance(node, ast.Import):
+            imports += [{"module": a.name, "names": None, "level": 0, "line": node.lineno} for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            imports.append({"module": node.module or "", "names": [a.name for a in node.names],
+                            "level": node.level, "line": node.lineno})
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id not in _BUILTINS
+              and (node.args or node.keywords)):
+            first = node.args[0] if node.args else None
+            literal = first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
+            calls.append({"name": node.func.id, "arg": literal, "line": node.lineno})
+        stack.extend((child, inner) for child in ast.iter_child_nodes(node))
+    defs.sort(key=lambda d: (d["line"], d["col"]))
+    imports.sort(key=lambda i: (i["line"], i["module"]))
+    calls.sort(key=lambda c: (c["line"], c["name"], c["arg"] or ""))
+    return {"defs": defs, "imports": imports, "calls": calls}
+
+
+def _facts_of(kind, data):
+    """The facts of one file, or {"error": name} for a Python file that does not parse. A `MemoryError`
+    or `RecursionError` is not caught here: it depends on the machine, so it is never cached."""
+    if kind == "py":
+        try:
+            return _python_facts(data)
+        except (SyntaxError, ValueError) as exc:
+            return {"error": type(exc).__name__}
+    text = data.decode("utf-8", "replace")
+    if kind == "plan":
+        return {"spans": [list(item) for item in _load("zones").files_section_spans(text) or []]}
+    rows = _load("reuse").reuse_rows_with_lines(text)
+    return {"rows": [{"id": row["id"], "capability": row["capability"], "decision": row["decision"],
+                      "evidence": row["evidence"], "line": line} for row, line in rows]}
+
+
+_SHAPES = {"py": ("defs", "imports", "calls"), "plan": ("spans",), "research": ("rows",)}
+
+
+def _well_formed(kind, facts):
+    if not isinstance(facts, dict):
+        return False
+    if kind == "py" and isinstance(facts.get("error"), str):
+        return True
+    return all(isinstance(facts.get(key), list) for key in _SHAPES[kind])
+
+
+def _fingerprint():
+    """A change to any parser must not serve facts an older one wrote."""
+    digest = hashlib.sha256()
+    for path in (pathlib.Path(__file__), LOOP_SCRIPTS / "zones.py", LOOP_SCRIPTS / "reuse.py"):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _key(blob, kind, fingerprint):
+    return (blob, kind, fingerprint, "%d.%d" % sys.version_info[:2])
+
+
+# ------------------------------------------------------------------------------------------------ connect
+
+class Graph:
+    """Nodes and edges of one view, assembled in memory from per-file facts."""
+
+    def __init__(self, repo, extracted_at, loaders, check):
+        self.repo, self.extracted_at, self.loaders, self.check = repo, extracted_at, loaders, check
+        self.nodes, self.edges, self.unresolved = {}, {}, {}
+        self.external, self.unnamed_docs, self.long_qualnames, self.steps = 0, 0, 0, 0
+
+    def _tick(self):
+        self.steps += 1
+        if self.steps % CHECK_EVERY == 0:
+            self.check()
+
+    def _file_id(self, path):
+        return "File:%s/%s" % (self.repo, path)
+
+    def _edge(self, etype, source_id, target_id, source, file, line, blob, confidence="resolved"):
+        self._tick()
+        edge = self.edges.setdefault((etype, source_id, target_id), {"evidence": set(), "capabilities": set()})
+        edge["evidence"].add((line, file, blob, source, confidence))
+        return edge
+
+    def assemble(self, files):
+        """`files`: the parsed files as {path, kind, blob, facts}."""
+        self.check()
+        self.paths = {f["path"] for f in files}
+        self.functions = {}             # path -> [(start, end, id)]
+        self.modules, self.local_names, self.stems = {}, set(), {}
+        for f in files:
+            self.nodes[self._file_id(f["path"])] = {"id": self._file_id(f["path"]), "type": "File",
+                                                    "name": f["path"]}
+            if f["path"].endswith(".py"):
+                self._index_module(f["path"])
+        for f in files:
+            if f["kind"] == "py" and f["facts"] and "error" not in f["facts"]:
+                self._definitions(f)
+        for f in files:
+            self._tick()
+            if not f["facts"] or "error" in f["facts"]:
+                continue
+            if f["kind"] == "py":
+                self._imports(f)
+                self._loader_calls(f)
+            elif f["kind"] in ("plan", "research"):
+                self._document(f)
+        self.check()
+        return self.fragment()
+
+    def fragment(self):
+        edges = []
+        for (etype, source_id, target_id), found in sorted(self.edges.items()):
+            evidence = [{"source": source, "file": file, "line": line, "blob": blob,
+                         "extracted_at": self.extracted_at, "confidence": confidence}
+                        for line, file, blob, source, confidence in sorted(found["evidence"])[:MAX_EVIDENCE]]
+            edge = {"type": etype, "from": source_id, "to": target_id, "evidence": evidence}
+            if found["capabilities"]:
+                edge["capabilities"] = sorted(found["capabilities"])[:MAX_CAPABILITIES]
+            edges.append(edge)
+        return {"sysgraph_version": "1.1", "repo": self.repo,
+                "nodes": [self.nodes[key] for key in sorted(self.nodes)], "edges": edges}
+
+    def _definitions(self, f):
+        path, ids, found = f["path"], {}, []
+        for d in f["facts"]["defs"]:
+            self._tick()
+            node_id = "Function:%s/%s::%s" % (self.repo, path, d["name"])
+            if node_id in self.nodes:
+                node_id += "@%d" % d["line"]
+            if len(node_id) - len("Function:") > MAX_ID_REST or node_id in self.nodes:
+                self.long_qualnames += 1
+                continue
+            node = {"id": node_id, "type": "Function", "name": d["name"]}
+            if d["kind"] == "class":
+                node["kind"] = "class"
+            self.nodes[node_id] = node
+            parent = ids.get(d["parent"], self._file_id(path))
+            self._edge("contains", parent, node_id, "static", path, d["line"], f["blob"], "exact")
+            ids[d["name"]] = node_id
+            found.append((d["line"], d["end"], node_id))
+        self.functions[path] = found
+
+    def _index_module(self, path):
+        parts = path[:-len(".py")].split("/")
+        self.local_names.update(parts)
+        self.stems.setdefault(parts[-1], []).append(path)
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        for i in range(len(parts)):
+            self.modules.setdefault("/".join(parts[i:]), []).append(path)
+
+    def _at(self, base, parts):
+        """The module `parts` under directory `base`: a package, else a .py file."""
+        stem = "/".join([base] * bool(base) + list(parts))
+        names = [stem + "/__init__.py", stem + ".py"] if parts else [posixpath.join(base, "__init__.py")]
+        return next((name for name in names if name in self.paths), None)
+
+    def _absolute(self, directory, parts):
+        """(outcome, path): 'file', 'ambiguous_import', 'missing_import' or 'external'."""
+        found = self._at(directory, parts) or self._at("", parts)
+        if found:
+            return "file", found
+        if parts[0] in sys.stdlib_module_names:
+            return "external", None
+        matches = self.modules.get("/".join(parts), [])
+        if len(matches) == 1:
+            return "file", matches[0]
+        if matches:
+            return "ambiguous_import", None
+        return ("missing_import" if parts[0] in self.local_names else "external"), None
+
+    def _from(self, module, name):
+        """The file `from X import name` reaches when X is the file `module`: `name`'s own module if X is a
+        package that holds it, else X. Nothing outside X is searched."""
+        if name and posixpath.basename(module) == "__init__.py":
+            return self._at(posixpath.dirname(module), [name]) or module
+        return module
+
+    def _targets(self, path, imported):
+        directory = posixpath.dirname(path)
+        parts = imported["module"].split(".") if imported["module"] else []
+        names = [n for n in imported["names"] or [] if n != "*"] or [None]
+        if imported["level"]:
+            up = directory.split("/") if directory else []
+            if imported["level"] - 1 > len(up):
+                yield "missing_import", None
+                return
+            base = "/".join(up[:len(up) - imported["level"] + 1])
+            own = self._at(base, parts)
+            for name in names:
+                found = self._from(own, name) if own else name and self._at(base, parts + [name])
+                yield ("file", found) if found else ("missing_import", None)
+            return
+        own = self._absolute(directory, parts)
+        for name in names:
+            if own[0] == "file":
+                yield "file", self._from(own[1], name)
+                continue
+            if name:                            # X is no file here: a folder with no __init__.py
+                outcome = self._absolute(directory, parts + [name])
+                if outcome[0] in ("file", "ambiguous_import"):
+                    yield outcome
+                    continue
+            yield own
+
+    def _imports(self, f):
+        for imported in f["facts"]["imports"]:
+            for outcome, target in self._targets(f["path"], imported):
+                if outcome == "file":
+                    self._edge("imports", self._file_id(f["path"]), self._file_id(target), "static",
+                               f["path"], imported["line"], f["blob"])
+                elif outcome == "external":
+                    self.external += 1
+                else:
+                    _count(self.unresolved, outcome)
+
+    def _loader_target(self, path, literal):
+        """(unresolved kind, None) or (None, target path) for `loader("literal")`."""
+        if literal is None:
+            return "non_literal_loader", None
+        name = literal[:-3] if literal.endswith(".py") else literal
+        if not name or "/" in name or "\\" in name or ".." in name:
+            return "invalid_loader", None
+        sibling = posixpath.join(posixpath.dirname(path), name + ".py")
+        if sibling in self.paths:
+            return None, sibling
+        matches = self.stems.get(name, [])
+        if len(matches) == 1:
+            return None, matches[0]
+        return ("ambiguous_loader" if matches else "missing_loader"), None
+
+    def _loader_calls(self, f):
+        for call in f["facts"]["calls"]:
+            if call["name"] not in self.loaders:
+                continue
+            kind, target = self._loader_target(f["path"], call["arg"])
+            if kind:
+                _count(self.unresolved, kind)
+            else:
+                self._edge("imports", self._file_id(f["path"]), self._file_id(target), "static", f["path"],
+                           call["line"], f["blob"])
+
+    def _document(self, f):
+        goal = goal_of(posixpath.basename(f["path"])[:-len(".md")])
+        if goal is None:
+            self.unnamed_docs += 1
+            return
+        goal_id = "Goal:%s#%s" % (self.repo, goal)
+        self.nodes[goal_id] = {"id": goal_id, "type": "Goal", "name": goal}
+        if f["kind"] == "plan":
+            for span, line in f["facts"]["spans"]:
+                self._planned(goal_id, f, span, line)
+        else:
+            for row in f["facts"]["rows"]:
+                self._reused(goal_id, f, row)
+
+    def _view_path(self, written):
+        """A path a record names, as a file of this view, or None."""
+        path = posixpath.normpath(written)
+        return path if path in self.paths else None
+
+    def _planned(self, goal_id, f, span, line):
+        if "/" not in span and not posixpath.splitext(span)[1]:
+            return                              # a word in backticks, not a path
+        target = self._view_path(span)
+        if target is None:
+            _count(self.unresolved, "planned_path")
+            return
+        self._edge("planned", goal_id, self._file_id(target), "doc", f["path"], line, f["blob"])
+
+    def _reused(self, goal_id, f, row):
+        if row["decision"].strip().lower() not in ("reuse", "extend"):
+            return
+        written = row["evidence"].strip().strip("`")
+        ranged = _LINES_RE.fullmatch(written)
+        path = self._view_path(ranged.group(1) if ranged else written)
+        if path is None:
+            _count(self.unresolved, "reuse_evidence")
+            return
+        target = self._file_id(path)
+        if ranged:
+            start = int(ranged.group(2))
+            end = int(ranged.group(3) or start)
+            around = [(b - a, node_id) for a, b, node_id in self.functions.get(path, ())
+                      if a <= start and end <= b]
+            if around:
+                target = min(around)[1]
+        edge = self._edge("reused", goal_id, target, "doc", f["path"], row["line"], f["blob"])
+        if row["capability"]:
+            edge["capabilities"].add(row["capability"][:MAX_TEXT])
+
+
+def goal_of(stem):
+    """The goal a plan or research file belongs to, from its name, or None."""
+    while _PASS_SUFFIX.search(stem):
+        stem = _PASS_SUFFIX.sub("", stem)
+    if re.fullmatch(r"0[0-9]*-.+", stem):
+        return stem                             # a local goal id is `<number>-<slug>`
+    found = re.fullmatch(r"([0-9]+)(?:[-.].+)?", stem)
+    return found.group(1) if found else None
+
+
+def canonical(fragment, check=lambda: None):
+    """The fragment as compact JSON with sorted keys, built one node or edge at a time so that the memory
+    budget is checked while it grows."""
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+
+    def encode(value):
+        return encoder.encode(value).encode()
+
+    out, steps = bytearray(b"{"), 0
+    for key in sorted(fragment):
+        value = fragment[key]
+        out += (b"," if len(out) > 1 else b"") + encode(key) + b":"
+        if not isinstance(value, list):
+            out += encode(value)
+            continue
+        out += b"["
+        for n, item in enumerate(value):
+            out += (b"," if n else b"") + encode(item)
+            steps += 1
+            if steps % CHECK_EVERY == 0:
+                check()
+        out += b"]"
+    out += b"}"
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ commands
+
+def _store():
+    return _load("graph_store", SCRIPTS)
+
+
+def _require_fcntl():
+    try:
+        import fcntl  # noqa: F401
+    except ImportError:
+        raise Refusal("this host has no fcntl, so builds cannot lock the store; graph.py needs Linux or macOS")
+
+
+def _peak_bytes():
+    """This process's peak resident memory. Linux reads VmHWM: `ru_maxrss` survives exec there and
+    would report the parent's peak."""
+    if sys.platform == "darwin":
+        import resource
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    with open("/proc/self/status", "rb") as handle:
+        for line in handle:
+            if line.startswith(b"VmHWM:"):
+                return int(line.split()[1]) * 1024
+    raise Refusal("cannot read this process's peak memory")
+
+
+def _budget(sample):
+    guard = _load("resource_guard")
+    try:
+        return (sample or guard.sample)().available // 2
+    except guard.Unsupported as exc:
+        raise Refusal("cannot read this machine's memory: %s" % exc.reason)
+
+
+class _OverBudget(Exception):
+    pass
+
+
+def _parse_all(files, algorithm, store, budget, peak, counts):
+    """Fill each parsable file's `blob` and `facts`. Returns False when the budget stopped the pass."""
+    fingerprint, memo = _fingerprint(), {}
+    for f in files:
+        if peak() >= budget:
+            return False
+        if f["kind"] is None:
+            continue
+        if f["size"] * PARSE_COST > budget - peak():
+            _count(counts["skipped"], "too_large")
+            continue
+        try:
+            data = _read(f["root"], f["path"], f["size"])
+        except OSError as exc:
+            _count(counts["skipped"], "changed" if isinstance(exc, _Changed) else "unreadable")
+            counts["not_read"].append(f["path"])
+            continue
+        f["blob"] = blob_id(data, algorithm)
+        key = _key(f["blob"], f["kind"], fingerprint)
+        facts = memo.get(key)
+        if facts is None and store is not None:
+            facts = store.get(key)
+        if facts is not None:
+            counts["cached"] += 1
+        else:
+            try:
+                facts = _facts_of(f["kind"], data)
+            except (RecursionError, MemoryError) as exc:
+                f["facts"] = {"error": type(exc).__name__}
+            else:
+                counts["parsed"] += 1
+                if store is not None:
+                    store.put(key, facts)
+        if facts is None:
+            counts["does_not_parse"].append(f["path"])
+            counts["covered"] += 1
+            continue
+        memo[key] = f["facts"] = facts
+        counts["covered"] += 1
+        if "error" in facts:
+            counts["does_not_parse"].append(f["path"])
+    counts["used"] = len(memo)
+    return True
+
+
+def _fresh(skipped):
+    """The counts of one parsing pass, starting from what the listing skipped."""
+    return {"parsed": 0, "cached": 0, "covered": 0, "used": 0, "skipped": dict(skipped), "does_not_parse": [],
+            "not_read": []}
+
+
+def _named(names):
+    return ", ".join(names[:20]) + (" and %d more" % (len(names) - 20) if len(names) > 20 else "") or "none"
+
+
+def _counted(counts):
+    return " ".join("%s=%d" % item for item in sorted(counts.items())) or "none"
+
+
+def _summary(fragment, counts, extra):
+    lines = ["parsed: %d  cached: %d" % (counts["parsed"], counts["cached"])]
+    if fragment is not None:
+        kinds, types = {}, {}
+        for node in fragment["nodes"]:
+            _count(kinds, node["type"])
+        for edge in fragment["edges"]:
+            _count(types, edge["type"])
+        lines = ["nodes: %d (%s)" % (len(fragment["nodes"]), _counted(kinds)),
+                 "edges: %d (%s)" % (len(fragment["edges"]), _counted(types))] + lines
+    lines += ["skipped: %s" % _counted(counts["skipped"]),
+              "does not parse: %s" % _named(counts["does_not_parse"])]
+    if counts["not_read"]:
+        lines.append("not read: %s" % _named(counts["not_read"]))
+    return lines + extra
+
+
+def _write_out(out, data):
+    """Put `data` at `out` in one step, so a failed write leaves what was there."""
+    if os.path.islink(out) or (os.path.exists(out) and not os.path.isfile(out)):
+        raise OSError("not a regular file")
+    partial = "%s.%s.tmp" % (out, os.urandom(8).hex())
+    try:
+        with open(partial, "xb") as handle:
+            handle.write(data)
+        os.replace(partial, out)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(partial)
+
+
+def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run):
+    """The `build` command. `sample` and `peak` are the two memory readings, injectable for tests."""
+    _require_fcntl()
+    import sqlite3
+    if getattr(sys, "stdlib_module_names", None) is None:
+        raise Refusal("this Python cannot tell standard-library imports apart; graph.py needs 3.10 or newer")
+    budget = _budget(sample)
+    checkout = Checkout(start, runner)
+    extracted_at = checkout.commit_time()
+    listed = {}
+    files, languages, algorithm = _scan(checkout, listed)
+    counts = _fresh(listed)
+    total = sum(1 for f in files if f["kind"] is not None)
+    for f in files:
+        f.setdefault("facts", None)
+    store, why = _store().open_store(checkout, _well_formed)
+    store_line, fragment = "", None
+    try:
+        try:
+            complete = _parse_all(files, algorithm, store, budget, peak, counts)
+            if store is not None:
+                store.flush()
+                if complete and not counts["skipped"].get("too_large"):
+                    store.prune(counts["used"])
+        except (sqlite3.Error, _store().UNDECODABLE) as exc:    # a store that fails part way through costs speed
+            why = "the store failed: %s" % exc
+            store.close()
+            store = None
+            counts = _fresh(listed)
+            for f in files:
+                f["facts"] = None
+            complete = _parse_all(files, algorithm, None, budget, peak, counts)
+        if store is not None:
+            store_line = "store: %s%s" % (store.path, " (it was damaged and has been rebuilt)"
+                                          if store.rebuilt else "")
+        else:
+            store_line = "store: memory only, nothing is cached (%s)" % why
+    finally:
+        if store is not None:
+            store.close()
+
+    def check():
+        if peak() >= budget:
+            raise _OverBudget()
+
+    loaders, rejected = _load("kg", SCRIPTS).loader_names(checkout.main / ".sdlc")
+    graph = Graph(checkout.repo, extracted_at, frozenset(loaders), check)
+    parsed_all, data, findings = complete, None, []
+    if complete:
+        sysgraph = _load("sysgraph", SCRIPTS)
+        schema = sysgraph.load_schema(1)
+        try:
+            fragment = graph.assemble(files)
+            if not counts["skipped"].get("too_large"):
+                findings = sysgraph.validate(fragment, schema)
+                check()
+                if not findings:
+                    data = canonical(fragment, check)
+                    check()                 # the peak is a high-water mark: this sees all of the above
+        except _OverBudget:
+            complete = False
+    partial = not complete or bool(counts["skipped"].get("too_large"))
+    if graph.long_qualnames:
+        _count(counts["skipped"], "long_qualname", graph.long_qualnames)
+    if graph.unnamed_docs:
+        _count(counts["skipped"], "unnamed_doc", graph.unnamed_docs)
+
+    print("graph: %s at %s" % (checkout.repo, checkout.view))
+    extra = ["unresolved: %s" % _counted(graph.unresolved), "unparsed languages: %s" % _counted(languages),
+             "external imports: %d" % graph.external, "untracked: %d" % checkout.untracked_count()]
+    if rejected:
+        extra.append("rejected loader names: %d" % rejected)
+    extra += ["peak memory: %d MiB  budget: %d MiB" % (peak() >> 20, budget >> 20), store_line]
+    print("\n".join(_summary(fragment, counts, extra)))
+    if partial:
+        if not parsed_all:
+            why = " (memory budget)"
+        elif not complete:
+            why = ", but the graph built from them went over the memory budget"
+        else:
+            why = " (%d too large for the memory budget)" % counts["skipped"]["too_large"]
+        print("partial: covered %d of %d files%s; --out not written" % (counts["covered"], total, why))
+        return 3
+    if findings:
+        print("\n".join(["the graph is invalid; --out not written"] + findings))
+        return 1
+    print("sha256: %s" % hashlib.sha256(data).hexdigest())
+    if out is not None:
+        try:
+            _write_out(out, data)
+        except OSError as exc:
+            sys.stderr.write("graph: cannot write --out %s: %s\n" % (out, exc))
+            return 4
+    return 0
+
+
+def status(start, runner=subprocess.run):
+    _require_fcntl()
+    import sqlite3
+    checkout = Checkout(start, runner)
+    stores = _store()
+    store_dir = checkout.main / stores.STORE_REL
+    path = store_dir / stores.STORE_FILES[0]
+    print("store: %s" % path)
+    why = stores.refusal(checkout)
+    if why:
+        print("state: %s (%s)" % ("not ignored" if why.endswith("ignored by git") else "refused", why))
+        return 0
+    if not path.is_file():
+        print("state: absent")
+        return 0
+    state, rows, note, con, lock = stores.peek(store_dir)
+    try:
+        print("state: %s%s" % (state, note))
+        if rows is None:
+            return 0
+        print("rows: %d  size: %d bytes" % (rows, path.stat().st_size))
+        files, _languages, algorithm = _scan(checkout, {})
+        fingerprint, cached, total = _fingerprint(), 0, 0
+        for f in files:
+            if f["kind"] is None:
+                continue
+            total += 1
+            if state != "ok" or con is None:
+                continue
+            with contextlib.suppress(OSError, sqlite3.Error, stores.UNDECODABLE):
+                key = _key(blob_id(_read(f["root"], f["path"], f["size"]), algorithm), f["kind"], fingerprint)
+                cached += con.execute("SELECT count(*) FROM facts WHERE hash=? AND kind=? AND fingerprint=? "
+                                      "AND python=?", key).fetchone()[0] > 0
+        print("cached for this view: %d of %d" % (cached, total))
+        return 0
+    finally:
+        if con is not None:
+            con.close()
+        if lock is not None:
+            os.close(lock)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    usage = __doc__.split("\n\n")[0] + "\n"
+    if "-h" in argv or "--help" in argv:
+        sys.stdout.write(__doc__)
+        return 0
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, ValueError):
+            stream.reconfigure(errors="backslashreplace")
+    command, rest = (argv[0], argv[1:]) if argv else (None, [])
+    out = None
+    if command == "build" and "--out" in rest:
+        at = rest.index("--out")
+        if at + 1 >= len(rest):
+            command = None
+        else:
+            out = rest[at + 1]
+            del rest[at:at + 2]
+    if command not in ("build", "status") or len(rest) > 1 or any(a.startswith("-") for a in rest):
+        sys.stderr.write(usage)
+        return 2
+    start = rest[0] if rest else "."
+    try:
+        return build(start, out) if command == "build" else status(start)
+    except Refusal as exc:
+        sys.stderr.write("graph: %s\n" % exc)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

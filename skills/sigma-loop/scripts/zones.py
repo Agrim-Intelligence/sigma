@@ -403,6 +403,20 @@ def _intent(top, goal):
     return (lambda rel: "yes" if any(rel == t or rel.startswith(t + "/") for t in tokens) else "no"), True
 
 
+def files_section_spans(text):
+    """[(span, line)] for every backtick span inside a `## Files` / `## File structure` section, `line`
+    1-based, in order and not de-duplicated; None when there is no such section."""
+    inside, section, found = False, False, []
+    for number, line in enumerate(text.splitlines(), 1):
+        if re.match(r"^##\s+", line):
+            inside = bool(re.match(r"^##\s+(Files|File structure)\b", line))
+            section = section or inside
+            continue
+        if inside:
+            found.extend((span, number) for span in _spans(line))
+    return found if section else None
+
+
 def _plan_paths(plan, top):
     """Repo-relative paths from backtick spans inside the plan's `## Files` / `## File structure`
     section, de-duplicated; None when the plan has no such section."""
@@ -413,19 +427,16 @@ def _plan_paths(plan, top):
         raise Refusal("cannot read plan %s: %s" % (plan, exc.strerror or exc))
     if len(data) > MAX_PLAN_BYTES:
         raise Refusal("plan %s exceeds %d KiB" % (plan, MAX_PLAN_BYTES // 1024))
-    inside, section, paths = False, False, {}
-    for line in data.decode("utf-8", "replace").splitlines():
-        if re.match(r"^##\s+", line):
-            inside = bool(re.match(r"^##\s+(Files|File structure)\b", line))
-            section = section or inside
-            continue
-        if inside:
-            for span in _spans(line):
-                try:
-                    paths[_normalise(span, top, top)] = None
-                except Refusal:
-                    pass
-    return list(paths) if section else None
+    spans = files_section_spans(data.decode("utf-8", "replace"))
+    if spans is None:
+        return None
+    paths = {}
+    for span, _line in spans:
+        try:
+            paths[_normalise(span, top, top)] = None
+        except Refusal:
+            pass
+    return list(paths)
 
 
 def _blobs(top, fork, rels):
