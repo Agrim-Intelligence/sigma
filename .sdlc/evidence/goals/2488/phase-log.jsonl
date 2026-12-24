@@ -67,3 +67,5 @@
 {"actor": "agent", "goal": "2488", "kind": "agent_done", "phase": "review", "result": "block", "role": "reviewer", "thread": "main", "ts": "2026-12-24T03:32:43.198Z"}
 {"actor": "loop", "gate": "post_review", "goal": "2488", "kind": "gate", "thread": "main", "ts": "2026-12-24T03:32:45.376Z", "verdict": "block", "why": "A damaged store whose SQLite error message holds a non-UTF-8 byte raises UnicodeDecodeError, which no handler catches: build and status exit 1 with a traceback on every run and the store is never rebuilt (criterion 4 partial)."}
 {"actor": "loop", "agent_id": "af40abc40df2b9b21", "cost": "unavailable", "goal": "2488", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T03:32:45.639Z", "verified": "transcript"}
+{"actor": "loop", "gate": "risk_migration", "goal": "2488", "kind": "gate", "thread": "main", "ts": "2026-12-24T03:45:06.216Z", "verdict": "absent", "why": "risk-detect trigger fired (migration); no risk-skill verdict recorded"}
+{"actor": "loop", "exit": "0", "goal": "2488", "kind": "verify_run", "ms": "4577690", "ok": "True", "thread": "main", "ts": "2026-12-24T05:03:03.803Z"}
