@@ -98,6 +98,74 @@ def test_pointing_a_symlinked_record_folder_elsewhere_is_refused(tmp_path, at, o
     refused_and_not_pushed(root, sdlc, "clause 3: ADR " + ONE)
 
 
+LINKS = pytest.mark.parametrize("at,target,real", [
+    (ADR, "../adr", "docs/adr"),
+    ("docs/architecture", "adr", "docs/adr/decisions"),
+], ids=["the-folder", "a-parent"])
+
+
+@LINKS
+def test_an_old_supersession_fault_behind_a_symlink_does_not_stop_a_goal(tmp_path, capsys, at, target, real):
+    root, sdlc, wt = F._world(tmp_path, main=SRC)
+    _main_link(root, wt, at, target, {real + "/2026-01-01-a.md": OLD})
+    F._apply(wt, {real + "/2026-02-02-b.md": rec()}, "add")
+    capsys.readouterr()
+    assert gate(sdlc) is None
+    assert "clause 4: ADR " + ONE in capsys.readouterr().err
+    pushed(root, sdlc)
+
+
+@LINKS
+def test_breaking_a_supersession_behind_a_symlink_is_refused(tmp_path, at, target, real):
+    root, sdlc, wt = F._world(tmp_path, main=SRC)
+    _main_link(root, wt, at, target, {real + "/2026-01-01-a.md": OLD, real + "/2026-02-02-b.md": NEW})
+    assert gate(sdlc) is None
+    F._apply(wt, {real + "/2026-02-02-b.md": None}, "delete")
+    refused_and_not_pushed(root, sdlc, "clause 4: ADR " + ONE)
+
+
+def test_a_symlink_the_branch_introduces_does_not_let_a_new_fault_through(tmp_path):
+    root, sdlc, wt = F._world(tmp_path, main={ONE: rec(), "docs/other/2026-01-01-a.md": OLD})
+    (wt / ONE).unlink()
+    (wt / ADR).rmdir()
+    os.symlink("../other", wt / ADR)
+    F._apply(wt, {}, "link")
+    refused_and_not_pushed(root, sdlc, "clause 4: ADR " + ONE)
+
+
+@pytest.mark.parametrize("hop", [False, True], ids=["the-folder", "a-middle-link"])
+def test_a_symlink_the_branch_retargets_does_not_let_a_new_fault_through(tmp_path, hop):
+    root, sdlc, wt = F._world(tmp_path, main=SRC)
+    files = {"docs/adr/2026-01-01-a.md": rec(), "docs/other/2026-01-01-a.md": OLD}
+    if hop:                                                  # ADR -> ../hop -> adr, and only `hop` moves
+        os.makedirs(root / "docs", exist_ok=True)
+        os.symlink("adr", root / "docs" / "hop")
+    _main_link(root, wt, ADR, "../hop" if hop else "../adr", files)
+    assert gate(sdlc) is None
+    link, new = (wt / "docs" / "hop", "other") if hop else (wt / ADR, "../other")
+    link.unlink()
+    os.symlink(new, link)
+    F._apply(wt, {}, "retarget")
+    refused_and_not_pushed(root, sdlc, "clause 4: ADR " + ONE)
+
+
+def test_changing_only_the_target_of_an_old_two_record_fault_is_refused(tmp_path):
+    declarer = rec(status="deprecated", extra="supersedes: 2026-01-01-a\n")
+    root, sdlc, wt = F._world(tmp_path, main={ONE: rec(), TWO: declarer})
+    assert gate(sdlc) is None
+    F._apply(wt, {ONE: rec(status="deprecated")}, "target")
+    refused_and_not_pushed(root, sdlc, "clause 4: ADR " + TWO, "which is not superseded")
+
+
+def test_a_touched_name_that_a_record_path_begins_with_does_not_touch_it(tmp_path, capsys):
+    stub = ADR + "/2026-01-01"
+    root, sdlc, wt = F._world(tmp_path, main={ONE: DEAD, stub: "x\n"})
+    F._apply(wt, {stub: None}, "tidy")
+    capsys.readouterr()
+    pushed(root, sdlc)
+    assert "clause 3: ADR " + ONE in capsys.readouterr().err
+
+
 def test_a_touched_name_that_only_begins_like_a_record_does_not_touch_it(tmp_path, capsys):
     root, sdlc, wt = F._world(tmp_path, main={ONE: DEAD, ONE + ".bak": "x\n"})
     F._apply(wt, {ONE + ".bak": None}, "tidy")

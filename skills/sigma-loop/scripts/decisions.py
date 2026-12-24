@@ -989,11 +989,44 @@ def link_report(repo_root, sdlc_dir, tracked=None):
     return LinkReport(records, faults, note)
 
 
+def follow(path, link_of):
+    """(the real path behind the repository-relative `path`, [the links passed on the way]). `link_of(p)` is the target
+    of the link at `p`, else None. The real path is None when it leaves the repository, is absolute or loops."""
+    done, todo, links = [], path.split("/"), []
+    while todo:
+        part = todo.pop(0)
+        if part == "..":
+            if not done:
+                return None, links
+            done.pop()
+        elif part not in ("", "."):
+            here = "/".join(done + [part])
+            target = link_of(here)
+            if target is None:
+                done.append(part)
+                continue
+            links.append(here)
+            if len(links) > 40 or posixpath.isabs(target):
+                return None, links
+            todo = target.split("/") + todo
+    return "/".join(done), links
+
+
+def _link_at(repo_root, ref, path):
+    """The target of the symlink committed as `path` at `ref`, or None when `path` is not one there."""
+    entry = _git(repo_root, ["ls-tree", "-z", "--full-tree", ref, "--", path]).split(b"\0")[0]
+    if not entry.startswith(b"120000 "):
+        return None
+    return _cat(repo_root, [entry.split()[2].decode("ascii")])[0].decode("utf-8", "replace")
+
+
 def records_at(repo_root, ref, folders):
-    """The parsed records committed at `ref`, for `supersession_faults` on a merge base."""
+    """The parsed records committed at `ref`, for `supersession_faults` on a merge base. A folder is read behind the
+    symlinks `ref` holds (git lists nothing through one); each record's path keeps the configured folder name."""
     found = []
     for kind, folder in folders:
-        for name, text in _read_folder(repo_root, ref, folder):
+        real = follow(folder, lambda part: _link_at(repo_root, ref, part))[0]
+        for name, text in _read_folder(repo_root, ref, real) if real else []:
             path = posixpath.join(folder, name)
             found.append(dict(_blank(kind, path, name), unread=False, **{
                 key: value for key, value in record(name, text).items() if key != "id"}))

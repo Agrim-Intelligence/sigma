@@ -5747,17 +5747,23 @@ def _adr_record_refusal(sdlc_dir, rec, run):
 
 def _as_record_paths(path, folders, names):
     """The diff `names` that change a record folder, each spelled under the folder's configured name. git names the
-    real folder behind a symlinked one, and a changed link (the folder or a parent) is named by the link alone."""
+    real folder behind a symlinked one, and a changed link (the folder, a parent, or one further along the chain) is
+    named by the link alone."""
+    def link_of(part):
+        full = os.path.join(path, part)
+        return os.readlink(full) if os.path.islink(full) else None
+
     top, found = os.path.realpath(path), []
     for folder in folders:
+        links = _load("decisions").follow(folder, link_of)[1]
         real = pathlib.Path(os.path.relpath(os.path.realpath(os.path.join(path, folder)), top)).as_posix()
         for name in names:
             if name.startswith(f"{folder}/"):
                 found.append(name)
             elif name.startswith(f"{real}/"):
                 found.append(folder + name[len(real):])
-            elif name == folder or folder.startswith(f"{name}/"):
-                found.append(name)
+            elif name == folder or folder.startswith(f"{name}/") or name in links:
+                found.append(folder)
     return found
 
 
@@ -5783,8 +5789,8 @@ def _decision_link_refusal(sdlc_dir, rec, run):
         cannot = exc
     try:
         if not folders:                       # both folders must still be named to know what "touched" means
-            url, adr = decisions.records_folder(sdlc_dir, path)
-            folders = [decisions.pdr_folder(sdlc_dir)] + ([] if url else [adr])
+            # a repository-URL system_root never gets here: `record_folders` returns for one without raising
+            folders = [decisions.pdr_folder(sdlc_dir), decisions.records_folder(sdlc_dir, path)[1]]
         touched = _as_record_paths(path, folders, _branch_paths(path, remote, base, run))
     except Exception as exc:                  # noqa: BLE001
         return unknown(cannot or exc)
