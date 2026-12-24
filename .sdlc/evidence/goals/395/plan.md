@@ -351,7 +351,7 @@ Several cases share one selector (the 25 cap); each case is still broken on its 
 - `tests/test_phase_report.py::test_cost_verb_prints_per_phase_and_total`
 - `tests/test_state_retention.py::test_retention_age_prunes_only_local_kind_streams`
 - `tests/test_budget_caps_gesture.py::test_headroom_refuses_when_key_absent`
-- `tests/test_phase_report.py::test_pause_never_refuses_retro_end_or_open_pr` pin: no pause exists today
+- `tests/test_phase_report.py::test_pause_never_refuses_retro_end_or_open_pr`
 - `tests/test_actionlog.py::test_local_default_kinds_gate`
 - `tests/test_actionlog.py::test_cost_summary_counts_an_attempt_once`
 - `tests/test_log.py::test_goal_view_and_slots_render_phase_cost`
@@ -369,7 +369,7 @@ Several cases share one selector (the 25 cap); each case is still broken on its 
 - `tests/test_budget_caps_gesture.py::test_paused_goal_resumes_in_the_next_run`
 - `tests/test_phase_report.py::test_pause_is_off_by_default` pin: no pause exists today
 - `tests/test_phase_report.py::test_pause_ignores_a_checkout_cursor_without_a_session_run` pin: no pause exists today
-- `tests/test_evidence_store_2294.py::test_commit_leaves_local_default_kinds_out_when_action_log_unset` pin: unset installs write neither kind today
+- `tests/test_evidence_store_2294.py::test_commit_leaves_local_default_kinds_out_when_action_log_unset`
 - `tests/test_goal_state_prune.py::test_late_phase_cost_row_does_not_unclose_a_done_goal` pin: `phase_cost` is not a code-written kind today
 
 ## Unchanged files to run

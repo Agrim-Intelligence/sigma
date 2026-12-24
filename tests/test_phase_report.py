@@ -4201,7 +4201,9 @@ def test_end_writes_phase_cost_with_journal_off(tmp_path):
     assert _cli(env, "start", str(sdlc), "42", "research", "--model", "sonnet").returncode == 0
     ended = _cli(env, "end", str(sdlc), "42", "research", "--agent-id", "abc")
     assert ended.returncode == 0, ended.stderr
-    (row,) = _log_rows(sdlc, kind="phase_cost")
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 1, rows
+    (row,) = rows
     assert (row["phase"], row["model"]) == ("research", "claude-sonnet-5")
     assert (row["tokens_in"], row["tokens_out"], row["tokens"]) == ("1000000", "1000000", "2000000")
     assert float(row["cost_usd"]) == 12.0
@@ -4228,7 +4230,9 @@ def test_phase_cost_rows_on_every_path(tmp_path):
                 "--brief", "t").returncode == 0
     assert _log_rows(sdlc, kind="phase_cost") == []
     assert _cli(env, "end", str(sdlc), "42", "implement").returncode == 0
-    (row,) = _log_rows(sdlc, kind="phase_cost")
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 1, rows
+    (row,) = rows
     assert row["reason"] and "cost_usd" not in row and "tokens" not in row
     kinds = [r["kind"] for r in _log_rows(sdlc)]
     assert kinds[-2:] == ["phase_cost", "phase"]        # the newest entry stays the phase row
@@ -4254,7 +4258,9 @@ def test_cost_verb_prints_per_phase_and_total(tmp_path):
     # the same attempt ended again from a caller that does not own the marker: unavailable
     again = _cli(env, "end", str(sdlc), "42", "research", "--pid", "1")
     assert again.returncode == 0, again.stderr
-    first, second = _log_rows(sdlc, kind="phase_cost")
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 2, rows
+    first, second = rows
     assert first["attempt"] == second["attempt"] and "cost_usd" not in second
     out = _cli(env, "cost", str(sdlc), "42")
     assert out.returncode == 0, out.stderr

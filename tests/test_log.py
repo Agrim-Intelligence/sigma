@@ -1012,6 +1012,7 @@ def test_goal_view_and_slots_render_phase_cost(tmp_path):
 
 def test_a_later_prediction_does_not_displace_an_escalated_tier(tmp_path):
     escalation = _load(ACTIONLOG_S / "tier_escalation.py", "tier_escalation")
+    assert getattr(log, "ESCALATION_PREFIX", None) is not None
     assert log.ESCALATION_PREFIX == escalation.SIGNAL_PREFIX
     assert log.TIER_ORDER == escalation.PRICE_ORDER
     d = _sdlc(tmp_path)

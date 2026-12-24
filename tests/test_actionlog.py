@@ -571,7 +571,7 @@ def test_actionlog_cli_refuses_a_path_traversal_goal_and_writes_nothing_outside_
 
 
 def test_local_default_kinds_gate(tmp_path):
-    assert set(actionlog.LOCAL_DEFAULT_KINDS) == {"phase_cost", "model_choice"}
+    assert set(getattr(actionlog, "LOCAL_DEFAULT_KINDS", ())) == {"phase_cost", "model_choice"}
     for name, config, local_written in (
             ("absent", {}, True), ("empty", {"action_log": {}}, True),
             ("on", ON, True), ("off", OFF, False)):
@@ -604,6 +604,7 @@ def test_cost_summary_counts_an_attempt_once(tmp_path):
         {"kind": "phase", "state": "start", "phase": "retro", "cost": "$7.00"},
     ]
     path.write_text("not json\n[1]\n" + "".join(json.dumps(r) + "\n" for r in rows))
+    assert getattr(actionlog, "cost_summary", None) is not None
     summary = actionlog.cost_summary(d, "158")
     assert summary["total"] == {"tokens": 23, "usd": 4.5, "priced": 3, "unpriced": 2}
     assert summary["phases"]["research"] == {"tokens": 10, "usd": 1.0, "priced": 1, "unpriced": 0}

@@ -342,6 +342,7 @@ def test_retention_age_prunes_only_local_kind_streams(tmp_path):
                            capture_output=True, text=True, timeout=120, env=env)
         assert r.returncode == 0, r.stderr
     local = d / "state" / "log" / "501.jsonl"
+    assert local.exists(), "phase_report wrote no local spend stream"
     assert [json.loads(x)["kind"] for x in local.read_text().splitlines()] == ["phase_cost"]
     claimed, _ = _goal(d, "502", kinds=("claimed",) + ("phase_cost",) * 200, witness=False)
     short, _ = _goal(d, "503", kinds=("claimed", "phase_cost"), witness=False)

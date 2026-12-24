@@ -251,6 +251,7 @@ def test_commit_leaves_local_default_kinds_out_when_action_log_unset(world, enab
     for args in (["start", str(world.sdlc), "7", "research"], ["end", str(world.sdlc), "7", "research"]):
         r = subprocess.run([sys.executable, str(S / "phase_report.py"), *args], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+    assert log.exists(), "phase_report wrote no action-log stream"
     model = '{"goal":"7","kind":"model_choice","model":"sonnet"}'
     log.write_text(log.read_text() + model + "\n")
     stored = world.wt / ".sdlc/evidence/goals/7/phase-log.jsonl"

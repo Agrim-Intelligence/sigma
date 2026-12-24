@@ -8381,6 +8381,7 @@ def test_doctor_escalates_unattributed_spend(tmp_path):
     def row(name, cfg):
         base = _sdlc(tmp_path / name, cfg)
         rows = {n: (state, fix) for n, state, fix in d.features(base)}
+        assert "spend attribution" in rows, sorted(rows)
         return rows["spend attribution"]
 
     quiet = row("nothing", {})
@@ -8419,6 +8420,7 @@ def test_doctor_prints_budget_defaults_and_off_switches(tmp_path):
         return {n: (state, fix) for n, state, fix in d.features(base)}
 
     unset = rows("unset", {})
+    assert "budget start headroom" in unset, sorted(unset)
     floor, floor_fix = unset["budget start headroom"]
     assert "75000" in floor and "default" in floor and "flat value, not machine-derived" in floor
     assert '"start_headroom_tokens": 0' in floor_fix
