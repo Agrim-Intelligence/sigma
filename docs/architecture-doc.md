@@ -233,9 +233,29 @@ top-level path, for example `proj/docs/architecture`. Two limits remain:
   top-level value such as `proj/docs/architecture`. No one value satisfies both today.
 
 **Who accepts.** This holds for both kinds. A goal may draft a `proposed` record. Accepting one, and superseding, deprecating,
-editing, renaming or deleting an accepted one, is a pull request a person opens outside `work.py pr`,
-which refuses such a branch. To supersede, add the new record and set the old one's status to
-`superseded`; keep the old file.
+editing, renaming or deleting an accepted one, is a pull request a person opens outside `work.py pr` and merges
+themselves: `work.py pr` and `work.py merge` both refuse such a branch. To supersede, add the new record and set the
+old one's status to `superseded`; keep the old file.
+
+`merge` checks the head it would merge, whatever `auto_merge` says. It fetches the PR base first (and the default
+branch when a record is touched), retries a failed fetch once after a second, and refuses when it cannot tell. So it
+parks a goal when the fetch fails, even in a repository with no records. Fix the cause, then `/sigma-unpark` the goal
+or re-run `work.py merge` by hand. `pr` judges the refs as of the last fetch.
+
+Not checked:
+
+- An auto-merge already armed (`--auto` or the cloud route) stays armed through a later push, and that head is not
+  checked again. A record park does not disarm it. What GitHub does here is unmeasured. Only branch protection or CI
+  stops it.
+- `feature/<unit>` landing (feature landing, `/sigma-rebase`, Slack `--unsafe-merge`) and any merge by a person or
+  the host.
+- `merge_design` accepts only the goal's two design files, but a record renamed onto one of them would pass.
+- A PR retargeted on GitHub is judged against the base on the goal's work record. A base or default branch that moves
+  between the fetch and GitHub's merge is not seen.
+- A repository-URL `system_root` skips ADRs (PDRs are still checked).
+- A fetch that asks for credentials has no timeout.
+- A shallow clone with no merge base refuses. A stale tracking ref that blocks the fetch is cleared by
+  `git remote prune <remote>`.
 
 **Where a record lives.** A decision about one service is recorded in that service repository. A
 decision that crosses services is recorded centrally, in the system repository.
@@ -267,12 +287,14 @@ component the inventory already rings `adopt`.
 Limits:
 
 - Only listed names are seen. An unlisted client or image, or a service created by a script, passes.
-- Only these files are read. Manifests: `*requirements*.txt`, any `.txt` directly in a `requirements/` folder,
-  `constraints*.txt`, `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`, `package.json`, `go.mod`,
-  `Cargo.toml`, `pom.xml`, `*.gradle*`, `Gemfile`, `*.csproj`. Image files: `Dockerfile*`, `*.Dockerfile`,
-  `*.dockerfile`, `docker-compose*.yml`/`.yaml`, `compose*.yml`/`.yaml`, Helm `Chart.yaml` and
-  `values*.yaml`/`.yml`. Lockfiles, `docs/**` and `.sdlc/**` are not scanned. Also not read: `requirements.in`,
-  `gradle/libs.versions.toml`, `Directory.Packages.props`, `Containerfile`, and any of the files above saved as UTF-16.
+- Only these files are read. Manifests: `*requirements*.txt`, `*requirements*.in`, any `.txt` or `.in` directly in a
+  `requirements/` folder, `constraints*.txt`, `constraints*.in`, `pyproject.toml`, `setup.py`, `setup.cfg`, `Pipfile`,
+  `package.json`, `go.mod`, `Cargo.toml`, `pom.xml`, `*.gradle*`, `*.versions.toml`, `Gemfile`, `*.csproj`,
+  `Directory.Packages.props`. Image files: `Dockerfile*`, `*.Dockerfile`, `*.dockerfile`, `Containerfile*`,
+  `*.Containerfile`, `*.containerfile`, `docker-compose*.yml`/`.yaml`, `compose*.yml`/`.yaml`, Helm `Chart.yaml` and
+  `values*.yaml`/`.yml`. UTF-16 files and a byte-order mark are read. Lockfiles, `docs/**` and `.sdlc/**` are not
+  scanned.
+- A version alias in a versions TOML, such as `redis = "5"`, is a hit.
 - Kubernetes manifests and Helm `templates/` are not read, nor are other deployment files such as Terraform: an
   image or service added only there passes.
 - A name removed and added in the same file is a version change. A dependency moved to another file is reported.
