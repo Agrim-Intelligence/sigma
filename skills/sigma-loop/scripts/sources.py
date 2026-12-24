@@ -3755,7 +3755,7 @@ class GitHubSource:
 
     def park(self, goal, reason, tier=None):
         if hsg.blocks_issue_write(self, goal, "park"):    # slice 10: a foreign issue is parked, not written
-            return
+            return "diverted"                             # #2484: the guard parked and recorded it
         comment = PARK_COMMENT_PREFIX + _sanitize_offboard_reason(reason)
         # #953/#1185: no new `gh` call -- richer text in the one that already fires. `tier` is
         # optional and additive: omitted (the default, and every park loop.py's _record() doesn't
@@ -3770,7 +3770,7 @@ class GitHubSource:
     def fail(self, goal, reason):
         # Same board mechanics as park (the label is a visibility tag) — the issue
         # timeline carries the distinction: this needs a FIX, not a decision.
-        self._offboard(goal, FAIL_COMMENT_PREFIX + _sanitize_offboard_reason(reason))
+        return self._offboard(goal, FAIL_COMMENT_PREFIX + _sanitize_offboard_reason(reason))
 
     def _offboard(self, goal, comment, rest_fallback=False):
         self._ensure_labels()
@@ -3833,8 +3833,9 @@ class GitHubSource:
         # not be lost to a fully-exhausted GraphQL quota any more than a REJECT verdict's comment
         # is. Still wrapped in try/except: `note()` RAISES on final failure, and this call site's contract (a transient gh error must not abort the
         # drain) is unchanged.
+        diverted = False
         try:
-            self.note(goal, comment)
+            diverted = self.note(goal, comment) is False      # #2484: the guard parked and recorded it
         except Exception:
             pass   # best-effort audit trail; a transient gh error must not abort the drain
         # A park and a machine block are DIFFERENT states -- a park is a human's deliberate
@@ -3846,7 +3847,7 @@ class GitHubSource:
         # `Parked` option falls through to exactly the historical column.
         if not self._set_board_status(goal, self.col["parked"], warn=False):
             self._set_board_status(goal, self.col["blocked"])
-        return bool(landed)
+        return "diverted" if diverted else bool(landed)
 
     def _park_labels_rest(self, goal):
         """#1303: the park's label change over REST when the GraphQL swap failed (GraphQL exhaustion

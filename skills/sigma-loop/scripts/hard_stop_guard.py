@@ -195,8 +195,13 @@ def park_issue(source, issue, verdict):
     _IN_GUARD.append(1)
     try:
         # #2063: a typed park that asks its question. Untyped, it read as `unknown` and stopped the whole drain.
-        source.park(issue, "%s. A person must decide whether Sigma may write to this issue; answer with "
-                           "/sigma-unpark.\n%s" % (verdict.reason, _qkind_line()))
+        landed = source.park(issue, "%s. A person must decide whether Sigma may write to this issue; answer with "
+                                    "/sigma-unpark.\n%s" % (verdict.reason, _qkind_line()))
+        if landed is not False:                             # #2484
+            spec = importlib.util.spec_from_file_location("gate_hold", _HERE / "gate_hold.py")
+            holds = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(holds)
+            holds._log_park(source, issue, verdict.reason, HARD_STOP_QKIND)
     except Exception:
         pass
     finally:

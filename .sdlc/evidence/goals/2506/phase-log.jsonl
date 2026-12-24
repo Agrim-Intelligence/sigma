@@ -29,3 +29,8 @@
 {"actor": "loop", "agent_id": "a52792fbd62868c23", "cost": "unavailable", "goal": "2506", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-24T07:55:11.806Z", "verified": "transcript"}
 {"actor": "loop", "exit": "1", "goal": "2506", "kind": "verify_run", "ms": "5436359", "ok": "False", "thread": "main", "ts": "2026-12-24T09:25:07.425Z"}
 {"actor": "loop", "exit": "0", "goal": "2506", "kind": "verify_run", "ms": "5084972", "ok": "True", "thread": "main", "ts": "2026-12-24T10:50:32.881Z"}
+{"actor": "loop", "exit": "0", "goal": "2506", "kind": "verify_run", "ms": "5607143", "ok": "True", "thread": "main", "ts": "2026-12-24T12:27:21.899Z"}
+{"actor": "agent", "goal": "2506", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "review", "thread": "main", "ts": "2026-12-24T12:27:36.902Z"}
+{"actor": "agent", "goal": "2506", "kind": "agent_done", "phase": "review", "result": "approve", "role": "review", "thread": "main", "ts": "2026-12-24T13:54:49.259Z"}
+{"actor": "loop", "gate": "post_review", "goal": "2506", "kind": "gate", "thread": "main", "ts": "2026-12-24T13:54:51.369Z", "verdict": "pass"}
+{"actor": "loop", "detail": "PR #2528 approved by independent review on head 70a809681d61, full verify green; not merged: the supervisor merges under the owner's ruling", "goal": "2506", "kind": "recorded", "result": "review", "thread": "main", "ts": "2026-12-24T13:54:55.826Z"}

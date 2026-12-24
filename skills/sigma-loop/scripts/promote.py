@@ -688,6 +688,10 @@ def promote(sdlc_dir, config, numbers, source=None, run=None, apply=True, demote
                     source._issue_comment(num, body)
                 err = dr.write_all(sdlc_dir, rec, config, source, text=audit, poster=_post)["error"]
                 detail += "; " + err if err else ""
+            else:                                       # #2484: records closed, the local log only
+                err = dr.log(sdlc_dir, "demote" if demote else "promote", n, verb, kind="needs_decision",
+                             area=dr.area_of(names), report=False)["error"]
+                detail += "; " + err if err else ""
         except Exception as exc:                        # noqa: BLE001 - never break the gesture
             detail += "; decision record failed: %s" % exc
         if not tried:

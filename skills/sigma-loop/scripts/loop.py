@@ -5695,6 +5695,12 @@ def _reconcile_one(sdlc_dir, config, source, goal, run, now, results):
     results.append((goal, outcome, pr))
 
 
+def _log_decision(sdlc_dir, gesture, goal, choice, reason, kind=None):
+    """#2484: the local decision log. `decision_record.log` never raises and says what it could not write."""
+    ref = pathlib.Path(str(goal)).stem if str(goal).endswith(".md") else goal
+    _load("decision_record").log(sdlc_dir, gesture, ref, choice, reason, kind=kind or "unknown")
+
+
 def _record(sdlc_dir, source, goal, result, detail="", retro_grade=None, transition="park",
             merged_pr=False, retry_close=False, housekeeping=True, qkind=None, config=None,
             park_failed=None):
@@ -5742,8 +5748,9 @@ def _record(sdlc_dir, source, goal, result, detail="", retro_grade=None, transit
     reason_class = None
     tier = None
     landed = True
+    effective = True                             # #2484: False = the choice did not take effect here
     if result == "failed" and hasattr(source, "fail"):
-        source.fail(goal, detail or result)      # hasattr: a source without fail() parks instead
+        effective = source.fail(goal, detail or result) not in (False, "diverted")   # hasattr: else parks
     elif result != "done" and transition == "blocked" and hasattr(source, "mark_blocked"):
         # #1394: the goal is blocked on MACHINE-resolvable work, not on a person. `mark_blocked`
         # keeps membership and adds the `sdlc:blocked` overlay, so the goal stays visible to every
@@ -5761,7 +5768,7 @@ def _record(sdlc_dir, source, goal, result, detail="", retro_grade=None, transit
         source.mark_blocked(goal)
         if detail and hasattr(source, "note"):
             try:
-                source.note(goal, "Blocked — " + detail)
+                effective = source.note(goal, "Blocked — " + detail) is not False
             except Exception:                     # noqa: BLE001 - audit trail is best-effort
                 pass
     elif result != "done":                        # parked (or failed on a fail-less source), OR
@@ -5806,6 +5813,7 @@ def _record(sdlc_dir, source, goal, result, detail="", retro_grade=None, transit
             landed = source.park(goal, park_text, tier=tier)
         else:
             landed = source.park(goal, park_text)
+        effective = landed not in (False, "diverted")   # a diverted park is the guard's one record
         if landed is False and park_failed is not None:
             park_failed.append(goal)
         if qkind is not None and config is not None:   # #1178: the ask opens after the park landed
@@ -5828,6 +5836,8 @@ def _record(sdlc_dir, source, goal, result, detail="", retro_grade=None, transit
     # process's own terminal entry apart from a stale one written by a different concurrent
     # process of the same actor.
     ledger.safe_append(sdlc_dir, outcome, goal, why=detail or None, run_id=state.run_identity())
+    if outcome in ("parked", "failed") and effective:      # #2484
+        _log_decision(sdlc_dir, "failed" if outcome == "failed" else "park", goal, outcome, detail, qkind)
     _mark_publish(sdlc_dir, f"{outcome} of {goal}")
     # #255 (3)/(5): the `awaiting_merge` flag ends HERE, right after the terminal ledger entry and
     # before the slow tail below (unit-completion signal, checkout release, KG hops) -- so a pass
@@ -9295,6 +9305,7 @@ def _dispatch(argv):
         except ValueError as exc:
             print(f"loop.py waive-phases: {exc}", file=sys.stderr)
             return 2
+        _log_decision(argv[2], "waive", argv[3], "waived phases: " + ", ".join(done_), flags.get("reason", ""))
         print(f"loop: WAIVED phases {', '.join(done_)} for {argv[3]} -- reason: {flags.get('reason')} "
               "(recorded in the action log; plan, plan-review, implement and review are never waivable)",
               file=sys.stderr)

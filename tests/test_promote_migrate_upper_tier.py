@@ -1,6 +1,7 @@
 """#1517: the confirmation migration never arms an upper-tier item; `promote.py apply` refuses one.
 
 In-memory fake source, no network: the real verb is driven through `promote.main`."""
+import pytest
 import importlib.util
 import pathlib
 
@@ -10,6 +11,12 @@ promote = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(promote)
 PROPOSED, GOAL, PARKED = "sdlc:needs-confirmation", "sdlc:goal", "sdlc:parked"
 REASON = "upper tier: label removed, not armed"
+
+
+@pytest.fixture(autouse=True)
+def _own_cwd(tmp_path, monkeypatch):
+    """These tests pass a relative ".sdlc"; from the repository it is the real one (#2484)."""
+    monkeypatch.chdir(tmp_path)
 
 
 class FakeSource:

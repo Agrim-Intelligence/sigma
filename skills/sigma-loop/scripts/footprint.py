@@ -803,6 +803,8 @@ def allow(sdlc, goal, other, reason):
     rec.setdefault("allow", {})[_stem(other).lstrip("#")] = reason
     rec.pop("held", None)
     save_record(sdlc, goal, rec)
+    _load("decision_record").log(sdlc, "footprint-allow", _stem(goal).lstrip("#"),
+                                 "proceed beside #%s" % _stem(other).lstrip("#"), reason)
 
 
 def baseline(sdlc, since=None):

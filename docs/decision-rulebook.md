@@ -121,6 +121,28 @@ Nothing below is needed for the rest of Sigma. Do the steps in order and stop wh
 - It never changes a label, parks, or blocks on the drift judge's verdict. That judge is shadow-only.
 - It never rewrites an approved rule. A rule edited by hand after approval stops counting.
 
+## Local decision log
+
+On by default (`decision_log.enabled`, [configuration](configuration.md)), separate from the records part below. With
+no setting, a choice made while a goal runs, by an agent or a person, is written as one file to
+`.sdlc/state/decision-outbox/<id>.json` of the **main** checkout, so removing a goal worktree loses nothing. It posts
+no comment, commits nothing and **sends nothing**; secret shapes are scrubbed, but the text is not reduced to keys for
+a public repository. Every file carries `learn: false`: the store's two readers drop such a record, so it never
+counts toward a level even if it is later moved into the store.
+
+- Logged: unpark and keep-parked (and the typed answers of one whose label write failed), promote, demote, ack, label
+  answers, the sweep's unpark, park and failed, waived phases, chain answer, approve, arm, resume and stop, quality
+  waiver, inline-review acceptance, rule approve, auto-approve, retire and reject, feature-landing and spend approval,
+  a footprint `allow`, and what an agent records with `decisions.py record <goal> --choice "<text>" [--reason "<text>"]`.
+- With `rulebook.records` on, the gestures that already write a store record are unchanged and leave no second copy.
+- The switch governs this local record only, not `rulebook.records`. An absent config, block or key records; an
+  unparseable config or any value other than `true` writes nothing.
+- A failed write is reported and the gesture still happens. A linked worktree whose main checkout cannot be told
+  (git failed, a bare or separate git directory) records nothing and says so.
+- Label and chain answers may be logged again when the same answers file is run again.
+- Nothing prunes the folder (about one small file per choice). `/sigma-doctor` shows the unsent count and the oldest
+  age and warns above 5,000 files.
+
 ## Decision records
 
 A record is one file `<store_dir>/<id>.json` (default folder `.sdlc/decisions`), created exclusively, so parallel

@@ -61,6 +61,13 @@ At `scope: full` the **code** is graphed too; at `scope: research` the code is s
 6. **Validate a system graph fragment** (read-only, no network): `python3 "${CLAUDE_SKILL_DIR}/scripts/sysgraph.py" validate <file>`.
    The format and its evidence rules are in `docs/system-graph.md`.
 
+7. **Ask the local graph a narrow question** (no model, no network):
+   `python3 "${CLAUDE_SKILL_DIR}/scripts/sysgraph.py" query --seeds <term>` for a cited JSON subgraph, or
+   `python3 "${CLAUDE_SKILL_DIR}/scripts/graph.py" find|who|why|history <term>` for text (`why` and `history`
+   say they cannot answer yet). Run the printed `check:` command before trusting an absence: calls are not
+   recorded. When no term matches, each is logged as a gap; the answer says what
+   the graph did not read. Details: `docs/knowledge-graph.md`.
+
 ## Web-capture retention (`web_retention_enabled`, opt-in)
 
 `research/web/` gains a file per `WebSearch`/`WebFetch` and nothing pruned it — one machine measured

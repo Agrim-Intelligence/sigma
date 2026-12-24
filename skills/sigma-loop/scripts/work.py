@@ -10078,6 +10078,7 @@ def quality_waive(sdlc_dir, goal, metric, reason, run=None):
     _load("actionlog").safe_append(sdlc_dir, goal, "gate", gate="merge", verdict="warn",
                                    why=f"quality ratchet waiver recorded: metric={metric} head={head} "
                                        f"reason={text}")
+    _load("decision_record").log(sdlc_dir, "quality-waive", stem(goal), f"waive {metric} at {head}", text)
     return data
 
 
