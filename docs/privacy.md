@@ -19,6 +19,7 @@ The checked-in evidence records scripted local and GitHub-mode onboarding captur
 
 - `.sdlc/`, its action log, timing store, and phase transcripts.
 - `phase_report.py` reads `~/.claude/projects` and `~/.codex/sessions` locally when measuring phase context.
+- `evals/chars_per_token.py`, run by hand, reads the session records under `~/.claude/projects` (every project on the machine) and prints figures only: model ids, ratios, sample counts and dates. It writes and sends nothing.
 
 ## Capture limits
 

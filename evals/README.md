@@ -225,6 +225,21 @@ current measurement.  That makes prompt reductions easy to ratchet into the reco
 to silently absorb later growth.  The test suite deliberately appends 500 words to
 `sigma-loop/references/running.md` and runs the documented command to prove that this gate fails.
 
+Two roles are sessions that run a goal. `land-session` is `/sigma-goal <N> --land`; `goal-slot` is a loop
+slot. Each counts the files its procedure says to read on every run. A reference read only sometimes is
+listed under the role's `conditional` entry with its condition and is not counted; a test derives that
+every reference mentioned by a counted file is in one of the two. The interactive `/sigma-goal` session
+has no role, and `sigma-goal/references/selection.md` is counted in none.
+
+The table and `--json` carry a second estimate, `measured-tokens`, at the lowest Claude ratio in
+`token_ratios.json` (`unmeasured` without one). It is advisory: ceilings stay on `words` and
+`est_tokens` (characters / 4). `skill_structure.py` likewise prints which skills and gates would be past
+the 5,000-token cap at that ratio, without changing its exit code.
+
+`python3 evals/chars_per_token.py` measures the ratios from the session records on this machine and
+prints JSON; it edits nothing. Its docstring states the method and what it rejects. To change a ratio,
+run it and edit `token_ratios.json`, keeping the sample count, dates and where the samples came from.
+
 It asserts three things:
 
 1. **Nothing important falls off the compaction cliff.** Claude Code re-attaches only the **first

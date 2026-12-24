@@ -31,8 +31,28 @@ BUDGET_FILE = HERE / "phase_context_budget.json"
 HELLO = ROOT / "examples" / "hello-sdlc"
 MAX_HEADROOM = 0.05
 
-# Each entry lists the skill and reference files its own procedure directs this agent to load.  The
-# review phases additionally render the pack that `sigma-review` directs a fresh reviewer to read.
+# Each entry lists the skill and reference files its own procedure directs this agent to load ON EVERY
+# RUN.  A reference a counted file names but a run reads only sometimes is listed under "conditional" with
+# that condition, and is not counted (tests/test_phase_context_budget.py derives that every mention is in
+# one list or the other).  The review phases additionally render the pack that `sigma-review` directs a
+# fresh reviewer to read.
+#
+# The interactive `/sigma-goal` session has NO role here, and `sigma-goal/references/selection.md` is in
+# no role's counted files (#2521).
+_LOOP = "skills/sigma-loop/"
+_LOOP_REFS = tuple(_LOOP + "references/%s.md" % name
+                   for name in ("picking", "running", "progress", "filing", "landing"))
+
+#: Named by files both session roles count, and read only when the condition holds.
+_SESSION_CONDITIONAL = {
+    _LOOP + "references/verify-hold.md": "only when a verify holds (exit 5, RESOURCE-HOLD)",
+    _LOOP + "references/control-level.md":
+        "only when a control level is set: --autonomy, or an autonomy level in the project config",
+    _LOOP + "references/killed-merge.md": "only after a merge runner was killed mid-merge",
+    _LOOP + "references/selection.md": "skill selection, before the run",
+    "skills/sigma-orchestrate/references/follow-ups.md": "only when the run has found work to route as a follow-up",
+}
+
 PHASES = {
     "orchestrator": {
         "files": (
@@ -46,12 +66,24 @@ PHASES = {
             "skills/sigma-loop/references/stopping.md",
         ),
     },
+    # `/sigma-goal <N> --land`: land.md, then steps 3 to 6 of /sigma-loop.
+    "land-session": {
+        "files": ("skills/sigma-goal/SKILL.md", "skills/sigma-goal/references/land.md",
+                  _LOOP + "SKILL.md") + _LOOP_REFS,
+        "conditional": {
+            **_SESSION_CONDITIONAL,
+            "skills/sigma-goal/references/selection.md": "skill selection, before the run",
+            "skills/sigma-goal/references/cloud-burst.md": "only before a cloud launch",
+            _LOOP + "references/stopping.md": "a --land session never takes step 7",
+        },
+    },
+    # A loop slot is told to run steps 2 to 7.  Nothing in sigma-loop tells it to read sigma-goal/SKILL.md.
     "goal-slot": {
-        "files": (
-            "skills/sigma-goal/SKILL.md",
-            "skills/sigma-goal/references/selection.md",
-            "skills/sigma-loop/references/running.md",
-        ),
+        "files": (_LOOP + "SKILL.md",) + _LOOP_REFS + (_LOOP + "references/stopping.md",),
+        "conditional": {
+            **_SESSION_CONDITIONAL,
+            "skills/sigma-goal/references/land.md": "only on --land",
+        },
     },
     "research": {"files": ("skills/sigma-research/SKILL.md", "skills/sigma-research/references/selection.md")},
     "plan": {"files": ("skills/sigma-plan/SKILL.md", "skills/sigma-plan/references/selection.md")},
@@ -131,15 +163,25 @@ def measure_phase(name: str, root: pathlib.Path = ROOT) -> dict:
         labels.append("rendered:review_context.py --for %s (examples/hello-sdlc/)" % phase)
     text = "\n\n".join(payloads)
     skill_structure = _load_module("phase_context_skill_structure", root / "evals/skill_structure.py")
+    ratio = skill_structure.measured_ratio(root)
     return {
         "files": labels,
         "words": _word_count(text),
         "est_tokens": skill_structure.estimate_tokens(text),
+        # Advisory: ceilings stay on `words` and `est_tokens`.
+        "est_tokens_measured": (skill_structure.estimate_tokens(text, ratio["chars_per_token"])
+                                if ratio else "unmeasured"),
     }
 
 
 def measure_all(root: pathlib.Path = ROOT) -> dict:
     return {name: measure_phase(name, root) for name in PHASES}
+
+
+def _measured_ratio(root: pathlib.Path):
+    skill_structure = _load_module("phase_context_skill_structure", root / "evals/skill_structure.py")
+    ratio = skill_structure.measured_ratio(root)
+    return ratio, (skill_structure.ratio_label(ratio) if ratio else "unmeasured")
 
 
 def load_budget(path: pathlib.Path = BUDGET_FILE) -> dict:
@@ -186,9 +228,11 @@ def render_table(measured: dict, budget: dict | None) -> str:
     lines = ["phase context budget", "measurement date: %s" % date,
              "measurement commit: %s" % commit,
              "current commit: %s" % _commit(ROOT),
-             "", "phase              words  approx-tokens  files"]
+             "measured-tokens (advisory, not a ceiling): %s" % _measured_ratio(ROOT)[1],
+             "", "phase              words  approx-tokens  measured-tokens  files"]
     for name, row in measured.items():
-        lines.append("%-18s %6d %14d  %d" % (name, row["words"], row["est_tokens"], len(row["files"])))
+        lines.append("%-18s %6d %14d %16s  %d" % (name, row["words"], row["est_tokens"],
+                                                   row["est_tokens_measured"], len(row["files"])))
     return "\n".join(lines)
 
 
@@ -205,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     if args.json:
         print(json.dumps({"measured_at": dt.date.today().isoformat(), "commit": _commit(ROOT),
-                          "phases": measured}, indent=2, sort_keys=True))
+                          "measured_ratio": _measured_ratio(ROOT)[0], "phases": measured}, indent=2, sort_keys=True))
         return 0
     print(render_table(measured, budget))
     if args.table:
