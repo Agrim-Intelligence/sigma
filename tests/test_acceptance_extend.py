@@ -92,7 +92,7 @@ def test_acceptance_extend_leaves_original_block_byte_identical(rec):
     extend(sdlc)
     after = file.read_text()
     assert after.startswith(before.rstrip('\n'))
-    assert acc.read(sdlc, '42')['criteria'] == ['First works.', 'Second refuses bad input.', 'Third recovers.']
+    assert acc.read(sdlc, '42')['criteria'] == ['AC-1: First works.', 'AC-2: Second refuses bad input.', 'AC-3: Third recovers.']
     assert acc.read(sdlc, '42')['criteria_sha256'] == acc.criteria_hash(acc.read(sdlc, '42')['criteria'])
 
 

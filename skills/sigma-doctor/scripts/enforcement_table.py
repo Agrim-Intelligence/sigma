@@ -155,6 +155,14 @@ EXTERNAL_CONTROLS = (
                   "upkeep project door, with the merge pinned to the head that was rehearsed. Landing is deliberately "
                   "not in `gates.irreversible_actions`: it has its own gate and an explicit yes in `sigma-rebase`",
      "condition": "closed refuses before any read; the chat door and a hosted ruleset were not covered by the hosted run"},
+    {"control": "Acceptance criteria are EARS or tagged", "kind": "python-gate", "hosts": "all",
+     "enabled_by": (), "settings": (),
+     "mechanism": "`acceptance.py record` stores each criterion with an `AC-<n>:` id and, on a feature or bug goal, exits 2 "
+                  "(nothing written or posted) naming each one that is neither EARS nor `MEASURED:`/`DOC:`/`PROCESS:` "
+                  "tagged; mixed, duplicate or malformed ids are refused for every goal type",
+     "condition": "only at first record; the goal type is read once; `extend` lines are not checked; an untyped or "
+                  "docs/chore goal only warns; a hand-written record bypasses it; a suggested rewrite pasted with its "
+                  "`<placeholders>` passes"},
     {"control": "Irreversible actions park", "kind": "advice", "hosts": "all",
      "enabled_by": ("rulebook.hard_stops.enabled",), "settings": ("gates.irreversible_actions", "gates.on_block"),
      "mechanism": "the loop's instructions ask the agent to park rather than run a "

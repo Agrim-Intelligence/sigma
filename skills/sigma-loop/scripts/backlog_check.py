@@ -128,7 +128,8 @@ _TEMPLATE_STRIP_PATTERNS = (
                r"proceed\."),
     # #2222: the `## Done when` section `handoff` renders through `issue_body.render` -- the heading and its six
     # possible fixed criteria (blocking and non-blocking variants), nothing variable in any of them.
-    re.compile(r"## Done when\n(?:- \[ \] (?:The need described above is delivered\.|"
+    # #535: each may carry `PROCESS: `; older issues carry it bare, so the tag stays optional.
+    re.compile(r"## Done when\n(?:- \[ \] (?:PROCESS: )?(?:The need described above is delivered\.|"
                r"The delivery is verified against the owning area's own checks\.|"
                r"The blocked goal can proceed\.|The work described above is done\.|"
                r"It is verified against the owning area's own checks\.|"

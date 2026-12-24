@@ -778,7 +778,12 @@ class LocalSource:
         except OSError:
             return {"title": "", "body": ""}
         title = frontmatter.get(text, "title") or path.stem
-        return {"title": title, "body": frontmatter.strip(text)}
+        out = {"title": title, "body": frontmatter.strip(text)}
+        for key in ("labels", "type"):          # #535: the goal type; only when present
+            value = frontmatter.get(text, key)
+            if value:
+                out[key] = value
+        return out
 
 
 def _run_gh(args, binary="gh"):
@@ -3949,9 +3954,10 @@ class GitHubSource:
         requests — never `_owner_name()`'s own GraphQL `gh repo view`, which would silently reopen
         the exact quota this fix exists to route around.
 
-        Returns `{"title": str, "body": str}`; a malformed/empty/non-object response degrades to
-        `""` for either half rather than raising — unchanged from before this fix, and the reason
-        every existing caller (all fail-open by their own design) needed no changes here."""
+        Returns `{"title": str, "body": str}`, plus `"labels": [names]` when the issue has any; a
+        malformed/empty/non-object response degrades to `""` for either half rather than raising —
+        unchanged from before this fix, and the reason every existing caller (all fail-open by their
+        own design) needed no changes here."""
         endpoint = ("repos/%s/issues/%s" % (self.repo, goal) if self.repo
                     else "repos/{owner}/{repo}/issues/%s" % goal)
         raw = self._run(["api", endpoint])
@@ -3961,7 +3967,11 @@ class GitHubSource:
             data = {}
         if not isinstance(data, dict):
             data = {}
-        return {"title": data.get("title") or "", "body": data.get("body") or ""}
+        out = {"title": data.get("title") or "", "body": data.get("body") or ""}
+        labels = [x["name"] for x in data.get("labels") or [] if isinstance(x, dict) and x.get("name")]
+        if labels:                              # #535: the goal type, from the same response
+            out["labels"] = labels
+        return out
 
     def fetch_issue_for_approval(self, goal):
         """#722 (`spend_approval.check`): body + author + `updated_at` from ONE REST read, so the

@@ -63,14 +63,11 @@ counterpart to the autonomous `/sigma-loop`).
 
    **Before Research or code, capture P1 acceptance for every goal:** run
    `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/acceptance.py" record .sdlc "<goal>"`.
-   This records the issue/local `## Done when` section (3–7 checkable statements).
-   If absent, draft that section in a file and rerun with `--draft <file>`; capture posts
-   drafted GitHub criteria back as a comment. Add `--verify-command '<command>'` when a
-   focused proving command is known (local frontmatter is inherited). Never include secrets.
-   Keep the resulting `.sdlc/acceptance/<goal-stem>.md` unchanged through implementation;
-   copy it into the goal worktree and commit it with plan/research. If existing criteria
-   are malformed, repair the source before capture; do not silently drop criteria.
-   Refusal stops P1 until repaired.
+   It takes 3–7 `## Done when` lines, each EARS or `MEASURED:`/`DOC:`/`PROCESS:`; if absent, draft them and add
+   `--draft <file>` (posted to the issue). `--verify-command` is optional; no secrets. A refusal stops P1. Never reword
+   a criterion's meaning (your own draft may be fixed) and do not silently drop criteria: unattended, run the printed
+   park command; attended, edit `## Done when` with the person. Keep `.sdlc/acceptance/<goal-stem>.md` unchanged;
+   copy it into the goal worktree and commit it with plan/research.
    **After Research, route the rest by the lane it measured** — `python3
    "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/discovery.py" lane "<goal-path>"` in local mode, or read it
    from Research's note on the issue timeline in github mode — see *Lane routing* below.
