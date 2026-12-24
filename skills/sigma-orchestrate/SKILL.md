@@ -67,11 +67,10 @@ machine's memory and disk are the limit there, not GitHub. Say so on the go-ahea
   the project forbids; put a client string or a secret anywhere.
 - **GitHub is the record.** Cloud sessions never report back. Read every goal's state from GitHub (labels,
   PRs, comments, commits) and the tracker, never only from session messages.
-- **REST for every GitHub read and write** (`gh api ...`): it works on every host, including cloud sessions,
-  where GraphQL is unavailable, so the issue and pull-request list and view subcommands of `gh` do not work.
-- **Writes wait for the go-ahead.** Steps 1-5 only read GitHub and the repository; their working files go in a
-  scratch directory. `--dry-run` stops at step 5. "Read-only" does not cover the kit's own call counter: the
-  scripts still append to `.sdlc/state/gh-calls.jsonl` (git-ignored local state) for each GitHub call they make.
+- **REST for every GitHub read and write** (`gh api ...`): cloud sessions have no GraphQL, so
+  `gh`'s issue and pull-request list and view subcommands fail there.
+- **Writes wait for the go-ahead.** Steps 1-5 only read GitHub and the repository. `--dry-run` stops
+  at step 5. "Read-only" excludes the kit's call counter: scripts still log each GitHub call to `.sdlc/state/gh-calls.jsonl` (git-ignored).
 - **Talk to the person the way their instructions say** (plain words, outcome first). The tables below are
   for your tracker; the person gets the short version.
 
@@ -104,7 +103,7 @@ Stop with one plain sentence when any of these fails:
 4. The GitHub account the sessions will run as (`gh api user --jq .login`) is the goals' assignee /
    `discovery.github.assignee`. A goal assigned to someone else is refused at pick ("not taken").
 5. A session launcher exists for `--where` ([launch § launchers](references/launch.md#launchers)); with none, the
-   person starts the sessions by hand from a printed list, which is a supported mode.
+   person starts the sessions by hand from a printed list (a supported mode).
 
 Report, without stopping (they become go-ahead warnings): the four readiness checks in
 [sigma-goal/cloud-burst.md](../sigma-goal/references/cloud-burst.md) (dependency bot while CI is paused, services the suite
@@ -183,7 +182,7 @@ it refuses, naming each goal, when the goal file's blockers differ from the pars
 batch blockers are in earlier waves and no two share a claim. Held goals (outside
 blocker, cycle, your reason) are listed with why, as is every goal waiting on one.
 `cross_base` lists dependencies between goals on different bases: the dependent cannot start until the
-blocker's merge reaches its own base, which this skill does not do (landing or catching up a unit is separate). Record each goal's planned wave in `goals.json` as `"wave"`.
+blocker's merge reaches its own base, which this skill does not do. Record each goal's planned wave in `goals.json` as `"wave"`.
 
 ## 5. The go-ahead
 
