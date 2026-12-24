@@ -830,6 +830,8 @@ def tick(sdlc_dir, config, now, source=None, run=None, apply_actions=True, comme
             if source is None and actions:    # #1392: one source per tick; a refusal fails each ask once, unretried
                 try:
                     source = _load("sources").GitHubSource(config, run=run)
+                    if apply_actions:
+                        source.record_dir = sdlc_dir     # #2484: used only to record a park
                 except Exception:
                     refused = True
             for a, key, text in zip(actions, eligible, loud):
@@ -883,6 +885,7 @@ def apply(action, sdlc_dir, config, now, source=None, run=None, clock=None):
         if action["kind"] == "veto":
             if source is None:
                 source = _load("sources").GitHubSource(config, run=run)
+                source.record_dir = sdlc_dir             # #2484: used only to record a park
             if not ask.get("reparked") and ask.get("gesture") != "keep-parked":
                 # An applied unpark that is vetoed must not leave the work running: park it again.
                 add, remove = [source.parked_label], [source.goal_label, source.in_progress_label]
@@ -912,6 +915,7 @@ def apply(action, sdlc_dir, config, now, source=None, run=None, clock=None):
             return "skipped"
         if source is None:
             source = _load("sources").GitHubSource(config, run=run)
+            source.record_dir = sdlc_dir                 # #2484: used only to record a park
         issue = action["issue"]
         if action["kind"] == "arm":                 # #1499 M-03: the window starts now, and one notice says so
             if ask.get("armed_at") is not None:

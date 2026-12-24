@@ -988,6 +988,8 @@ def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_p
         return {"apply": True, "checked": 0, "eligible": 0, "actions": [], "unparked": [],
                 "skipped": "interval"}
     source = sources.GitHubSource(config, run=run)
+    if apply:
+        source.record_dir = sdlc_dir           # #2484: used only to record a park
     issues, complete = _fetch_parked_issues_status(source)
     open_cache = {}
     reads = _CommentReads(sdlc_dir, persist=True)
@@ -1048,7 +1050,10 @@ def sweep_unpark(sdlc_dir, config, apply=False, run=None, force=False, session_p
                     posted.append(num)                  # a record failure after this must not re-post
                 try:
                     dr = _load("decision_record")
-                    if dr.enabled(config):              # slice 8: autonomous record + same-id comment
+                    if not dr.enabled(config):          # #2484: records closed, the local log only
+                        dr.log(sdlc_dir, "sweep", n, "unpark", "blocker(s) closed: " + ", ".join(
+                            f"#{r}" for r in refs), kind="dependency", area=dr.area_of(areas.get(n)))
+                    else:                               # slice 8: autonomous record + same-id comment
                         dr.write_all(sdlc_dir, dr.build("sweep", n, "dependency", "unpark",
                                                         "blocker(s) closed: " + ", ".join(
                                                             f"#{r}" for r in refs),

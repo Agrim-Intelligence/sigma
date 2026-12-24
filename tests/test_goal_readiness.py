@@ -249,10 +249,16 @@ def _cfg(mode=None):
 
 
 def _promote(mode, body, fail_read=False):
+    """'.sdlc' is relative: the autouse `_own_cwd` keeps it off the real one (#2484)."""
     p = tp._mod('promote')
     views = {'5': tp._view('sdlc:needs-confirmation', body=body)}
     run = tp._runner(views=views, fail_on=('issues/5',) if fail_read else ())
     return p.promote('.sdlc', _cfg(mode), ['5'], run=run), run
+
+
+@pytest.fixture(autouse=True)
+def _own_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
 
 
 def test_goal_readiness_promote_warn_promotes_and_prints_message():
