@@ -623,7 +623,7 @@ def test_check_terms_keep_file_names_and_strip_what_a_search_cannot_match():
 def test_why_and_history_refuse_and_log_nothing(tmp_path):
     root = repo(tmp_path, {"a.py": "x = 1\n"}, ignore=IGNORE)
     out = verb(root, "why", NONSENSE, code=5)
-    assert "not answerable: the graph has no decision records (#2490)" in out and "check: git -C " in out
+    assert "not answerable: `why` does not read the graph's decision records yet" in out and "check: git -C " in out
     out = verb(root, "history", NONSENSE, code=5)
     assert "not answerable: `history` does not read `changed` edges yet" in out and "`who`" in out
     assert gaps(root) == [] and not (root / ".sdlc").exists()          # nothing is built either
