@@ -162,7 +162,7 @@ ENFORCEMENT_GATES = (
      "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
                   "`system_root` is read from the local config; a repository-URL `system_root` is not checked and "
                   "says so; the default-branch copy is as fresh as the last fetch"},
-    {"control": "A branch may not break a decision record's links", "function": "_decision_link_refusal",
+    {"control": "A decision record a branch adds or changes must pass the link check", "function": "_decision_link_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
      "settings": ("architecture.system_root", "product.decisions_dir"),
      "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) when a decision record the branch added or changed "
@@ -5745,6 +5745,22 @@ def _adr_record_refusal(sdlc_dir, rec, run):
             f"opens that PR, not `work.py pr`{tail}")
 
 
+def _as_record_paths(path, folders, names):
+    """The diff `names` that change a record folder, each spelled under the folder's configured name. git names the
+    real folder behind a symlinked one, and a changed link (the folder or a parent) is named by the link alone."""
+    top, found = os.path.realpath(path), []
+    for folder in folders:
+        real = pathlib.Path(os.path.relpath(os.path.realpath(os.path.join(path, folder)), top)).as_posix()
+        for name in names:
+            if name.startswith(f"{folder}/"):
+                found.append(name)
+            elif name.startswith(f"{real}/"):
+                found.append(folder + name[len(real):])
+            elif name == folder or folder.startswith(f"{name}/"):
+                found.append(name)
+    return found
+
+
 def _decision_link_refusal(sdlc_dir, rec, run):
     """#2490: None or the refusal for a branch that breaks a decision link: a fault (`decisions.link_report`) naming a
     record the branch touched, or a supersession fault (clause 4) that the merge base does not have. Every other fault
@@ -5769,8 +5785,7 @@ def _decision_link_refusal(sdlc_dir, rec, run):
         if not folders:                       # both folders must still be named to know what "touched" means
             url, adr = decisions.records_folder(sdlc_dir, path)
             folders = [decisions.pdr_folder(sdlc_dir)] + ([] if url else [adr])
-        touched = [name for name in _branch_paths(path, remote, base, run)
-                   if name.startswith(tuple(f"{folder}/" for folder in folders))]
+        touched = _as_record_paths(path, folders, _branch_paths(path, remote, base, run))
     except Exception as exc:                  # noqa: BLE001
         return unknown(cannot or exc)
     blocking, warnings = [], []
@@ -5780,7 +5795,8 @@ def _decision_link_refusal(sdlc_dir, rec, run):
         if any("\ufffd" in name for name in touched):        # it cannot be matched against a record's path
             raise decisions.CannotTell("a file name in a record folder is not UTF-8")
         faults = decisions.link_report(path, sdlc_dir).faults
-        mine = [any(name == p or name.startswith(p + "/") for p in f.paths for name in touched) for f in faults]
+        mine = [any(name == p or name.startswith(p + "/") or p.startswith(name + "/")
+                    for p in f.paths for name in touched) for f in faults]
         before = set()
         if touched and any(f.clause == 4 and not hit for f, hit in zip(faults, mine)):
             merge_base = run(path, ["git", "merge-base", f"{remote}/{base}", "HEAD"])
@@ -5795,7 +5811,7 @@ def _decision_link_refusal(sdlc_dir, rec, run):
         print(f"work: pr: warning: cannot tell, so decision links were not checked: "
               f"{decisions.escaped(str(exc))}", file=sys.stderr)
     for line in warnings:
-        print(f"work: pr: warning, not from this branch: {line}", file=sys.stderr)
+        print(f"work: pr: warning, on a record this branch did not change: {line}", file=sys.stderr)
     if not blocking:
         return None
     return f"REFUSED: this branch breaks a decision link: {'; '.join(blocking)}{tail}"

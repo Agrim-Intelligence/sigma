@@ -500,7 +500,8 @@ def test_unplaced_decision_is_kept_marked_and_listed_by_status(tmp_path):
         before = tree()
         code, out, err = cli(root, "status")
         assert code == 0 and tree() == before, (out, err)
-        assert "state: %s" % store in out and "decision files: 21  nodes: 21" in out.splitlines(), out
+        assert "state: %s" % store in out and "decision files: 21" in out.splitlines(), out
+        assert "  nodes: " not in out, "status builds no graph, so it counts none"
         listed = [ln for ln in out.splitlines() if ln.startswith("unplaced: ")]
         assert len(listed) == 21 and listed[0] == "unplaced: ADR %s (clause 3)" % adr("2026-01-01-x"), out
         _, frag = built(root, tmp_path, store + ".json")
@@ -597,6 +598,34 @@ def test_no_records_add_no_node_or_edge(tmp_path):
     text, frag = built(repo(tmp_path, {}), tmp_path)
     assert not nodes(frag, "ADR", "PDR", "Repo", "Feature") and not links(frag, "governs")
     assert "decision files: 0  nodes: 0" in text.splitlines(), text
+
+
+@posix_only
+def test_build_counts_the_decision_nodes_the_graph_holds(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, {adr(ONE): rec(), adr(TWO): rec()})
+    real = G.Graph.assemble
+
+    def drop_one(self, *args):
+        fragment = real(self, *args)
+        fragment["nodes"] = [n for n in fragment["nodes"] if n["id"] != "ADR:proj/" + ONE]
+        fragment["edges"] = [e for e in fragment["edges"] if e["from"] != "ADR:proj/" + ONE]
+        return fragment
+
+    monkeypatch.setattr(G.Graph, "assemble", drop_one)
+    code, out, _ = _inproc(capsys, "build", str(root))
+    assert code == 0 and "decision files: 2  nodes: 1" in out.splitlines(), out
+
+
+@posix_only
+def test_a_build_with_no_graph_claims_no_decision_node(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, {adr(ONE): rec()})
+
+    def over(self, *args):
+        raise G._OverBudget()
+
+    monkeypatch.setattr(G.Graph, "assemble", over)
+    code, out, _ = _inproc(capsys, "build", str(root))
+    assert code == 3 and "decision files: 1  nodes: none (the graph was not built)" in out.splitlines(), out
 
 
 @posix_only

@@ -360,14 +360,19 @@ def decision_id(repo, record):
     return "%s:%s" % (record["kind"], rest)
 
 
-def _decision_lines(repo, report, why):
-    """What `build` and `status` print: the count, then every unplaced record (never truncated)."""
+def _decision_lines(report, why, built=None):
+    """What `build` and `status` print: the count, then every unplaced record (never truncated). `built` is `build`'s
+    fragment, or False where it has none; the node count is read from it. `status` builds no graph and passes None."""
     if report is None:
         return ["decisions: cannot tell: %s" % why]
     escaped = _load("decisions").escaped
     lines = ["decisions: %s" % escaped(report.note)] if report.note else []
-    lines.append("decision files: %d  nodes: %d"
-                 % (len(report.records), len({decision_id(repo, one) for one in report.records})))
+    count = "decision files: %d" % len(report.records)
+    if built is False:
+        count += "  nodes: none (the graph was not built)"
+    elif built is not None:
+        count += "  nodes: %d" % sum(node["type"] in ("ADR", "PDR") for node in built["nodes"])
+    lines.append(count)
     clauses = {}
     for fault in report.faults:
         if fault.clause < 4:
@@ -909,7 +914,8 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
     if rejected:
         extra.append("rejected loader names: %d" % rejected)
     extra += ["peak memory: %d MiB  budget: %d MiB" % (peak() >> 20, budget >> 20), store_line]
-    print("\n".join(_summary(fragment, counts, extra) + _decision_lines(checkout.repo, decided, why_not)))
+    print("\n".join(_summary(fragment, counts, extra) + _decision_lines(decided, why_not,
+                                                                       False if fragment is None else fragment)))
     if partial:
         if not parsed_all:
             why = " (memory budget)"
@@ -936,7 +942,7 @@ def status(start, runner=subprocess.run):
     _require_fcntl()
     import sqlite3
     checkout = Checkout(start, runner)
-    print("\n".join(_decision_lines(checkout.repo, *_decision_report(checkout))))
+    print("\n".join(_decision_lines(*_decision_report(checkout))))
     stores = _store()
     store_dir = checkout.main / stores.STORE_REL
     path = store_dir / stores.STORE_FILES[0]

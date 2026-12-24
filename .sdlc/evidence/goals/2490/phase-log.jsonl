@@ -27,3 +27,12 @@
 {"actor": "agent", "goal": "2490", "kind": "agent_done", "phase": "implement", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-24T07:20:12.631Z"}
 {"actor": "loop", "agent_id": "addb7e93f0a2fe235", "cost": "unavailable", "goal": "2490", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T07:20:12.811Z", "verified": "transcript"}
 {"actor": "loop", "agent_id": "a30bc0e69319f4d54", "goal": "2490", "host": "claude", "kind": "verdict", "phase": "plan_review", "plan_hash": "d7cc84c36338bac2216250a15a41f35ae3e553f51882b950a53aaf307c459a09", "route": "subagent", "thread": "main", "ts": "2026-12-24T07:21:04.962Z", "verdict": "pass", "verified": "transcript"}
+{"actor": "loop", "goal": "2490", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-24T07:21:16.347Z"}
+{"actor": "agent", "goal": "2490", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-24T07:21:17.068Z"}
+{"actor": "loop", "agent_id": "aed095cca1e7b36f5", "goal": "2490", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T07:29:32.193Z", "verdict": "send-back", "verified": "transcript"}
+{"actor": "agent", "goal": "2490", "kind": "agent_done", "phase": "review", "result": "send-back", "role": "phase", "thread": "main", "ts": "2026-12-24T07:29:32.344Z"}
+{"actor": "loop", "agent_id": "aed095cca1e7b36f5", "cost": "unavailable", "goal": "2490", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T07:29:32.518Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2490", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-24T07:29:33.677Z"}
+{"actor": "agent", "goal": "2490", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T07:29:33.846Z"}
+{"actor": "agent", "goal": "2490", "kind": "agent_done", "phase": "implement", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-24T07:39:29.282Z"}
+{"actor": "loop", "agent_id": "ad909c7aac45758e1", "cost": "unavailable", "goal": "2490", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T07:39:29.457Z", "verified": "transcript"}

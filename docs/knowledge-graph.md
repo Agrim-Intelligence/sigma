@@ -139,7 +139,8 @@ to the only file of that name. A call that cannot be resolved is counted, not gu
 ### Decision records in the graph
 
 Every non-dot file but `README.md` in the two record folders ([format](architecture-doc.md#decision-records)) is
-one `ADR` or `PDR` node, tracked or not, readable or not; `build` and `status` print `decision files: N  nodes: M`.
+one `ADR` or `PDR` node, tracked or not, readable or not. `build` prints `decision files: N  nodes: M`, `M` counted in
+the graph it built; `status` builds no graph and prints `decision files: N`.
 Its `governs` edges come from `applies_to`: `everything`, `contract:<name>` and a bare component name go to the
 `Repo` node (the last two are counted under `unresolved`), `path:<glob>` to each matching tracked file that has a
 `File` node, `feature:<name>` to that unit in the main checkout's `.sdlc/features/` (to `Repo`, not judged, where
@@ -164,6 +165,13 @@ leaves the checkout, git failing). `work.py pr` refuses only what the branch bro
 Limits. A bare component name and `contract:` are never judged. A `feature:` unit that exists only on a goal
 branch, or that the main checkout has not pulled, reads as missing. A hand-opened pull request is not checked.
 Edges grow as records times matched files.
+
+A broad glob on many records is the costly case, and edges are not capped. Measured on 2026-12-24 (Linux container,
+4 cores, 15 GiB, Python 3.13.18), 20,000 files and 40 records each with `path:src/**`: `build` made 800,000 `governs`
+edges in 13.6 to 13.8 s with a 1.46 GiB peak (two runs); `check` on the same tree took 0.1 s and 35 MiB, since it
+builds no edges. Ten times the files or records means about ten times the edges and was not run. `build` stops at its
+memory budget (half of what is available) with `partial` and exit 3; narrow the globs, or use `everything`, which
+is one edge per record.
 
 Cost is records times `applies_to` items times tracked files, and nothing is cached. Measured on 2026-12-24
 (Linux container, 4 cores, 15 GiB, Python 3.13.18), 100 records of three items each (two `path:` globs that match,

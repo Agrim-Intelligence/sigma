@@ -62,7 +62,56 @@ def test_a_branch_renaming_a_governed_file_warns_and_pushes(tmp_path, capsys):
     capsys.readouterr()
     pushed(root, sdlc)
     err = capsys.readouterr().err
-    assert "clause 3: ADR " + ONE in err, err
+    assert "warning, on a record this branch did not change: clause 3: ADR " + ONE in err, err
+    assert "not from this branch" not in err, err
+
+
+def _main_link(root, wt, at, target, files):
+    """Commit `files` and the link `at` -> `target` on origin/main, and bring the goal branch up to it."""
+    (root / at).parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(target, root / at)
+    F._apply(root, files, "link")
+    F._git(root, "push", "-q", "origin", "HEAD:main")
+    F._git(root, "fetch", "-q", "origin")
+    F._git(wt, "reset", "-q", "--hard", "origin/main")
+
+
+def test_a_record_added_in_the_real_folder_behind_a_symlinked_folder_is_refused(tmp_path):
+    root, sdlc, wt = F._world(tmp_path, main=SRC)
+    _main_link(root, wt, ADR, "../adr", {"docs/adr/README.md": "x\n"})
+    F._apply(wt, {"docs/adr/2026-01-01-a.md": DEAD}, "record")
+    refused_and_not_pushed(root, sdlc, "clause 3: ADR " + ONE)
+
+
+@pytest.mark.parametrize("at,old,new,inner", [
+    (ADR, "../adr", "../other", ""),
+    ("docs/architecture", "adr", "other", "/decisions"),
+], ids=["the-folder", "a-parent"])
+def test_pointing_a_symlinked_record_folder_elsewhere_is_refused(tmp_path, at, old, new, inner):
+    root, sdlc, wt = F._world(tmp_path, main=SRC)
+    _main_link(root, wt, at, old, {"docs/adr%s/2026-01-01-a.md" % inner: rec(),
+                                   "docs/other%s/2026-01-01-a.md" % inner: DEAD})
+    assert gate(sdlc) is None
+    (wt / at).unlink()
+    os.symlink(new, wt / at)
+    F._apply(wt, {}, "retarget")
+    refused_and_not_pushed(root, sdlc, "clause 3: ADR " + ONE)
+
+
+def test_a_touched_name_that_only_begins_like_a_record_does_not_touch_it(tmp_path, capsys):
+    root, sdlc, wt = F._world(tmp_path, main={ONE: DEAD, ONE + ".bak": "x\n"})
+    F._apply(wt, {ONE + ".bak": None}, "tidy")
+    capsys.readouterr()
+    pushed(root, sdlc)
+    assert "clause 3: ADR " + ONE in capsys.readouterr().err
+
+
+def test_a_second_missing_target_of_an_untouched_declarer_is_refused(tmp_path):
+    two = rec(status="deprecated", extra="supersedes: [2020-01-01-gone, 2026-01-01-a]\n")
+    root, sdlc, wt = F._world(tmp_path, main={ONE: OLD, TWO: two})
+    assert gate(sdlc) is None
+    F._apply(wt, {ONE: None}, "delete")
+    refused_and_not_pushed(root, sdlc, "there is no ADR record 2026-01-01-a")
 
 
 def test_an_unrelated_goal_passes_with_an_old_broken_link(tmp_path, capsys):
