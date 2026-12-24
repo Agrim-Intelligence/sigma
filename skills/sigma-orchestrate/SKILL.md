@@ -190,29 +190,26 @@ separate work). Record each goal's planned wave in `goals.json` as `"wave"`.
 
 Show the person, briefly:
 
-- the batch name and label; the acknowledged count, in scope, excluded (one line each);
-- the waves table, and one line: **"Waves are the plan; launches roll — a goal starts as soon as its
+- batch name and label; acknowledged, in-scope and excluded counts (one line each);
+- the waves table, and: **"Waves are the plan; launches roll — a goal starts as soon as its
   blockers have merged into its base and a seat is free."**;
-- held, cross-base and needs-you items, each with what would release it;
-- seats (the limit, or "no limit"), where, models (how many on Opus and why — or "the cloud environment's
-  model" where the launcher cannot choose), merging on or off, and a cost line from
-  `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/goal_cost.py" report "$S"`, keeping only the rows of
-  this batch's goals: when it has none for them (it also prints unrelated goals, or "not measured"), the line says
-  "no data for these goals";
-- the follow-up rule in one line — "follow-up work stays in its goal as a slice (`work.py add-slice`); it is
-  filed separately only for another feature or past the slice cap" — and the project's `followups.mode`;
-- the readiness warnings from step 1;
-- at every control level: show the `goal environment:` line that
-  `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S"` prints (every cloud launch passes it,
-  [launch § launchers](references/launch.md#launchers));
+- held, cross-base and needs-you items, each with its release;
+- seats (the limit, or "no limit"), where, models (how many on Opus and why; "the cloud environment's
+  model" where the launcher cannot choose), merging on or off, a cost line from
+  `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/goal_cost.py" report "$S"`, keeping only
+  this batch's rows: with none (it also prints unrelated goals, or "not measured"), say "no data for these goals";
+- the follow-up rule — "follow-up work stays in its goal as a slice (`work.py add-slice`); it is
+  filed separately only for another feature or past the slice cap" — and `followups.mode`;
+- step 1's readiness warnings;
+- at every control level: show the `goal environment:` line of
+  `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S"` ([launch § launchers](references/launch.md#launchers));
 - at `unattended`: `python3 "${CLAUDE_SKILL_DIR}/scripts/launchers.py" report "$S" --supervisor <local-desktop|cloud|cli|unknown> --tools <the wake and start tools this host has> --level unattended`
-  prints supervisor placement, the wake-up tool, which launchers are enabled and whether the host session-start tool has
+  prints supervisor placement, the wake-up tool, enabled launchers and whether the host session-start tool has
   refused unattended starts. A local desktop supervisor gets the warning and the cloud-supervisor recommendation; no wake-up
   tool or no way to start sessions unattended is said plainly ("unattended mode is not possible here") and the batch runs
   at `checkpoint` instead. With the background launcher enabled, print `launchers.first_use_line` once per project.
 
-`--dry-run`: stop here. Otherwise ask once and wait for a clear yes, unless `--yes`. A no ends the run with
-nothing written.
+`--dry-run`: stop here. Otherwise ask once for a clear yes, unless `--yes`. A no ends the run, nothing written.
 
 ## 6. Start (writes begin)
 
