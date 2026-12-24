@@ -196,7 +196,7 @@ def test_git_helper_pins_environment_and_argv(tmp_path, capsys, monkeypatch):
         assert argv[4] == "-C"
         assert env["GIT_NO_LAZY_FETCH"] == "1", argv
         assert not location & set(env), argv
-    assert {argv[6] for argv, _env in calls} == {"rev-parse", "ls-files", "cat-file", "check-ignore"}
+    assert {argv[6] for argv, _env in calls} == {"rev-parse", "ls-files", "cat-file", "check-ignore", "log"}
     assert [argv[7:] for argv, _env in calls if argv[6] == "cat-file"] == [["commit", "HEAD"]]
     assert os.environ["GIT_DIR"], "the process environment must be restored after project_root"
 
@@ -1480,3 +1480,373 @@ def test_an_unreadable_file_keeps_its_node_and_is_counted_once(tmp_path, capsys,
         assert "the store failed" in run.line("store"), run.out
         assert run.counts("skipped") == expected and run.line("not read") == "a.py", run.out
         assert not edges(json.loads(out.read_bytes()), "contains"), fail_from
+
+
+# --------------------------------------------------------------------------- goals and changes (#2491)
+
+def _collect_tests():
+    spec = importlib.util.spec_from_file_location("sigma_dag_collect_helpers", ROOT / "tests" / "test_dag_collect.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+D = _collect_tests()
+NOW = D.NOW
+PLANTED = D.PLANTED
+SHALLOW_LINE = "change history is partial (shallow clone)"
+
+
+def map_on(root):
+    write(root, {".sdlc/config.json": json.dumps(D.CONFIG)})
+
+
+def refreshed(root, run, now=NOW):
+    """Publish the map and the goal facts the way a real refresh does."""
+    map_on(root)
+    return D.dc.refresh(pathlib.Path(root) / ".sdlc", D.CONFIG, run, now)
+
+
+def sidecar(root, text):
+    write(root, {".sdlc/state/dag-goals.json": text})
+
+
+def stored(entries, schema="dag-goals/1", **top):
+    return json.dumps({"schema": schema, "repo": D.REPO, "read_at": "2026-12-01T00:00:00Z", "goals": entries, **top})
+
+
+def node(frag, node_id):
+    found = [n for n in frag["nodes"] if n["id"] == node_id]
+    assert len(found) == 1, (node_id, found)
+    return found[0]
+
+
+def touch(root, subject, *names):
+    for name in names:
+        path = pathlib.Path(root) / name
+        write(root, {name: (path.read_text() if path.is_file() else "") + "# " + subject + "\n"})
+    commit(root, subject)
+
+
+def changed(frag):
+    return edges(frag, "changed")
+
+
+def head(root):
+    return git(root, "rev-parse", "HEAD").strip()
+
+
+@posix_only
+def test_goal_facts_reach_the_graph_offline(tmp_path):
+    """controls (each alone): no title on the node; goals added before the file loop; state defaults to
+    closed; no `part_of`; `blocked_by` reversed."""
+    root = repo(tmp_path, {**SIMPLE, ".sdlc/plans/1.md": "# plan\n"})
+    run = D.Fake([D._titled(1, "Build the thing", "Part of epic #40.\nFeature: graph\nBlocked by: #2\nBlocked by: #3"),
+                  D._titled(2, "Second", "Part of epic #2."), D._issue(3, state="closed")])
+    assert refreshed(root, run)["status"] == "saved"
+    guard = tmp_path / "guard"
+    write(guard, {"sitecustomize.py": (
+        "import os, socket\n"
+        "def _deny(*a, **k):\n"
+        "    open(os.environ['GUARD_MARK'], 'a').write('attempt\\n')\n"
+        "    raise OSError('network blocked')\n"
+        "socket.socket = socket.create_connection = socket.getaddrinfo = _deny\n"
+        "open(os.environ['GUARD_LOADED'], 'w').write('yes')\n"),
+        "bin/gh": "#!/bin/sh\necho called >> \"$GUARD_MARK\"\n"})
+    (guard / "bin" / "gh").chmod(0o755)
+    env = {"PYTHONPATH": str(guard), "GUARD_MARK": str(tmp_path / "mark"), "GUARD_LOADED": str(tmp_path / "loaded"),
+           "GIT_ALLOW_PROTOCOL": "none-such", "PATH": str(guard / "bin") + os.pathsep + os.environ["PATH"]}
+    out = tmp_path / "f.json"
+    done = cli(root, "build", "--out", str(out), env=env)
+    assert done.code == 0, done.out + done.err
+    assert (tmp_path / "loaded").exists(), "the socket guard did not load"
+    assert not (tmp_path / "mark").exists(), (tmp_path / "mark").read_text()
+    frag = json.loads(out.read_bytes())
+    assert node(frag, "Goal:proj#1") == {"id": "Goal:proj#1", "type": "Goal", "name": "Build the thing",
+                                         "state": "open"}
+    assert node(frag, "Goal:proj#3")["state"] == "closed"
+    assert node(frag, "Goal:proj#40") == {"id": "Goal:proj#40", "type": "Goal", "name": "40"}
+    assert node(frag, "Feature:proj#graph")["name"] == "graph"
+    assert edges(frag, "part_of") == {("proj#1", "proj#40"), ("proj#1", "proj#graph")}
+    assert edges(frag, "blocked_by") == {("proj#1", "proj#2"), ("proj#1", "proj#3")}
+    entry = [e for e in frag["edges"] if e["type"] == "blocked_by"][0]["evidence"]
+    assert entry == [{"source": "human", "url": "https://github.com/%s/issues/1" % D.REPO,
+                      "version": "2026-10-01T00:00:00Z", "extracted_at": EPOCH, "confidence": "resolved"}]
+    assert done.line("goals").startswith("3, read ")
+    sysgraph = G._load("sysgraph", G.SCRIPTS)
+    assert sysgraph.validate(frag, sysgraph.load_schema(1)) == []
+    assert json.loads(out.read_bytes()) == fragment(root, tmp_path, "again.json")[1]
+
+
+@posix_only
+def test_last_known_goals_are_shown_with_their_age(tmp_path, capsys):
+    """controls (each alone): the age comes from HEAD's time; no age line."""
+    root = repo(tmp_path, SIMPLE)
+    assert refreshed(root, D.Fake([D._titled(1, "Known title")]))["status"] == "saved"
+
+    def down(args):
+        raise RuntimeError("network down")
+    assert refreshed(root, D.Fake([], fail=down), NOW + 999)["status"] == "kept"
+    out = tmp_path / "f.json"
+    run = inproc(capsys, root, out=str(out), now=lambda: NOW + 3 * 3600 + 60)
+    assert run.code == 0, run.out
+    assert run.line("goals") == "1, read 3h ago"
+    assert node(json.loads(out.read_bytes()), "Goal:proj#1")["name"] == "Known title"
+
+
+GOOD_ENTRY = {"title": "Stored title", "epic": None, "feature": None, "url": "https://github.com/o/r/issues/1",
+              "updated_at": "2026-10-01T00:00:00Z", "read_at": "2026-12-01T00:00:00Z"}
+
+
+@posix_only
+@pytest.mark.parametrize("text", [
+    "{not json",
+    stored({"1": GOOD_ENTRY}, schema="dag-goals/9"),
+    stored({"1": GOOD_ENTRY}) + " " * (16 * 1024 * 1024),
+    stored(["1"]),
+    "[1]",
+    stored({"1": GOOD_ENTRY}, read_at="2026-13-45T99:00:00Z"),
+], ids=["bad-json", "schema", "oversized", "goals-list", "not-object", "impossible-date"])
+def test_damaged_goal_sidecar_reads_as_none_known(tmp_path, text):
+    """controls (each alone): no size limit; no schema check; bad JSON raises."""
+    root = repo(tmp_path, SIMPLE)
+    sidecar(root, text)
+    run, frag = fragment(root, tmp_path)
+    assert run.line("goals") == "none known"
+    assert not [n for n in frag["nodes"] if n["type"] == "Goal"]
+
+
+@posix_only
+def test_hostile_sidecar_is_cleaned_before_the_graph(tmp_path):
+    """controls (each alone): no re-clean of the title on load; no url check; no scrub check on the slug."""
+    root = repo(tmp_path, SIMPLE)
+    sidecar(root, stored({
+        "1": {**GOOD_ENTRY, "title": "bad\x1b\u202etitle " + PLANTED, "epic": 40, "feature": PLANTED,
+              "body": "BODY-SENTINEL"},
+        "2": {**GOOD_ENTRY, "url": "https://user:pw@example.com/x", "epic": 41},
+        "3": {**GOOD_ENTRY, "url": "javascript:alert(1)", "epic": 42, "title": 5},
+        "5": {**GOOD_ENTRY, "epic": "43"},
+        "x9": GOOD_ENTRY, "4": "not an entry"}))
+    run, frag = fragment(root, tmp_path)
+    text = json.dumps(frag)
+    assert "ghp_" not in text and "SENTINEL" not in text and "pw@" not in text and "javascript" not in text
+    assert node(frag, "Goal:proj#1")["name"] == "bad title [REDACTED:gh-token]"
+    assert node(frag, "Goal:proj#3")["name"] == "3"
+    assert "state" not in node(frag, "Goal:proj#1")                 # no map: the state is not guessed
+    assert {n["id"] for n in frag["nodes"] if n["type"] == "Goal"} == {"Goal:proj#%d" % n for n in (1, 2, 3, 5, 40)}
+    assert edges(frag, "part_of") == {("proj#1", "proj#40")}
+    assert run.counts("unresolved") == {"goal_no_anchor": 2}
+
+
+@posix_only
+def test_commit_links_goal_not_pull_request(tmp_path):
+    """controls (each alone): rule (b) takes the last number; no rule (a)."""
+    root = repo(tmp_path, {**SIMPLE, "c.py": "", "d.py": ""})
+    touch(root, "feat: squash (#5) (#6)", "a.py")
+    squash = head(root)
+    git(root, "checkout", "-qb", "side")
+    touch(root, "wip (#70) (#71)", "b.py")
+    git(root, "checkout", "-q", "-")
+    git(root, "merge", "--no-ff", "-qm", "Merge pull request #8 from owner/sdlc/7", "side")
+    touch(root, "feat: two goals (#9) (#10) (#11)", "c.py")
+    touch(root, "feat: ten refs " + " ".join("(#%d)" % n for n in range(101, 111)), "d.py")
+    newest = []
+    for _ in range(9):
+        touch(root, "again (#20) (#21)", "c.py")
+        newest.insert(0, head(root))
+    _run, frag = fragment(root, tmp_path)
+    assert changed(frag) == {("proj#5", "proj/a.py"), ("proj#7", "proj/b.py"),
+                             ("proj#9", "proj/c.py"), ("proj#10", "proj/c.py"), ("proj#20", "proj/c.py"),
+                             *(("proj#%d" % n, "proj/d.py") for n in range(101, 109))}
+    many = [e for e in frag["edges"] if e["type"] == "changed" and e["from"] == "Goal:proj#20"][0]
+    assert [e["commit"] for e in many["evidence"]] == newest[:8]
+    edge = [e for e in frag["edges"] if e["type"] == "changed" and e["from"] == "Goal:proj#5"][0]
+    assert edge["evidence"] == [{"source": "human", "commit": squash, "extracted_at": EPOCH,
+                                 "confidence": "resolved"}]
+
+
+@posix_only
+def test_unattributable_commits_are_counted_not_linked(tmp_path):
+    """controls (each alone): a single unknown number is accepted; numbers need not trail; a pull request
+    the map knows is kept; a path outside the view gets an edge."""
+    root = repo(tmp_path, {**SIMPLE, "c.py": "", "gone.py": "", ".sdlc/acceptance/3.md": "x\n",
+                           ".sdlc/evidence/goals/4/e.txt": "x\n", ".sdlc/plans/8.md": "x\n", "d.py": ""})
+    assert refreshed(root, D.Fake([D._issue(1, ["sdlc:goal"], "Blocked by: #6"), D._issue(6, pr=True)],
+                                  prs={6: {"state": "open", "merged": False}}))["status"] == "saved"
+    touch(root, "release: 1.0 (#2480)", "a.py")
+    touch(root, "fix (#1) more words", "a.py")
+    touch(root, "feat: only a pull request named twice (#6) (#2)", "a.py")
+    touch(root, "acceptance names it (#3)", "b.py")
+    touch(root, "evidence names it (#4)", "c.py")
+    touch(root, "a plan names it (#8)", "d.py")
+    git(root, "rm", "-q", "gone.py")
+    commit(root, "drop (#1) (#2)")
+    run, frag = fragment(root, tmp_path)
+    assert changed(frag) == {("proj#3", "proj/b.py"), ("proj#4", "proj/c.py"), ("proj#8", "proj/d.py")}
+    assert edges(frag, "blocked_by") == set() and "Goal:proj#6" not in {n["id"] for n in frag["nodes"]}
+    ids = {n["id"] for n in frag["nodes"]}
+    assert all(e["from"] in ids and e["to"] in ids for e in frag["edges"] if e["type"] == "changed")
+    assert "history: 8 commits, 4 linked, 4 unattributed, 1 paths not in this view" in run.out
+    # A goal the stored map alone knows (no goal facts file) is linked too.
+    (root / ".sdlc" / "state" / "dag-goals.json").unlink()
+    touch(root, "the map alone knows it (#1)", "a.py")
+    _run, frag = fragment(root, tmp_path, "g.json")
+    assert ("proj#1", "proj/a.py") in changed(frag)
+
+
+@posix_only
+def test_only_default_branch_history_is_linked(tmp_path):
+    """controls (each alone): HEAD is walked despite a default branch; no `--first-parent`; a failed
+    merge-base walks HEAD."""
+    root = repo(tmp_path, {**SIMPLE, "c.py": ""})
+    touch(root, "landed (#1) (#2)", "a.py")
+    run, frag = fragment(root, tmp_path)
+    assert "history: walked from HEAD (no origin default branch); unmerged commits may count" in run.out
+    assert changed(frag) == {("proj#1", "proj/a.py")}
+
+    git(root, "checkout", "-qb", "side")
+    touch(root, "on the side (#30) (#31)", "c.py")
+    git(root, "checkout", "-q", "-")
+    git(root, "merge", "--no-ff", "-qm", "merge the side", "side")
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    touch(root, "not merged (#5) (#6)", "b.py")
+    run, frag = fragment(root, tmp_path, "g.json")
+    assert changed(frag) == {("proj#1", "proj/a.py")}
+    assert "walked from HEAD" not in run.out
+
+    empty = subprocess.run(["git", "-C", str(root), "mktree"], input="", check=True, capture_output=True,
+                           text=True).stdout.strip()
+    orphan = git(root, "commit-tree", empty, "-m", "unrelated").strip()
+    git(root, "update-ref", "refs/remotes/origin/main", orphan)
+    run, frag = fragment(root, tmp_path, "h.json")
+    assert "history: not read (no common history with origin/main)" in run.out
+    assert changed(frag) == set()
+
+
+@posix_only
+def test_history_runs_no_configured_program(tmp_path):
+    """control: no `--no-show-signature`."""
+    root = repo(tmp_path, SIMPLE)
+    touch(root, "signed (#5) (#6)", "a.py")
+    raw = git(root, "cat-file", "commit", "HEAD")
+    headers, _, message = raw.partition("\n\n")
+    kept, skipping = [], False                      # a signature the host's own config added is removed
+    for line in headers.split("\n"):
+        skipping = line.startswith("gpgsig") or (skipping and line.startswith(" "))
+        if not skipping:
+            kept.append(line)
+    headers = "\n".join(kept)
+    signed = (headers + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\n" + message)
+    oid = subprocess.run(["git", "-C", str(root), "hash-object", "-t", "commit", "-w", "--stdin"], input=signed,
+                         check=True, capture_output=True, text=True).stdout.strip()
+    git(root, "update-ref", "HEAD", oid)
+    mark = tmp_path / "ran"
+    program = tmp_path / "gpg.sh"
+    program.write_text("#!/bin/sh\necho ran >> '%s'\nexit 1\n" % mark)
+    program.chmod(0o755)
+    git(root, "config", "log.showSignature", "true")
+    git(root, "config", "gpg.program", str(program))
+    git(root, "log", "-1")
+    assert mark.exists(), "the fixture cannot run the program"
+    mark.unlink()
+    _run, frag = fragment(root, tmp_path)
+    assert not mark.exists()
+    assert changed(frag) == {("proj#5", "proj/a.py")}
+
+
+@posix_only
+def test_history_is_capped_and_says_so(tmp_path, capsys, monkeypatch):
+    """controls (each alone): no `--max-count`; no cap line."""
+    root = repo(tmp_path, {**SIMPLE, "c.py": ""})
+    for n, name in enumerate(("a.py", "b.py", "c.py"), 1):
+        touch(root, "c (#%d) (#9%d)" % (n, n), name)
+    monkeypatch.setattr(G._load("graph_goals", G.SCRIPTS), "HISTORY_MAX", 2)
+    out = tmp_path / "f.json"
+    run = inproc(capsys, root, out=str(out))
+    assert run.code == 0, run.out
+    assert "history: newest 2 commits only" in run.out
+    assert changed(json.loads(out.read_bytes())) == {("proj#2", "proj/b.py"), ("proj#3", "proj/c.py")}
+
+
+@posix_only
+def test_sha256_repository_links_a_commit(tmp_path):
+    """control: `_COMMIT_RE` accepts 40 hex only."""
+    root = repo(tmp_path, SIMPLE, init=("--object-format=sha256",))
+    touch(root, "c (#1) (#2)", "a.py")
+    _run, frag = fragment(root, tmp_path)
+    assert changed(frag) == {("proj#1", "proj/a.py")}
+    edge = [e for e in frag["edges"] if e["type"] == "changed"][0]
+    assert edge["evidence"][0]["commit"] == head(root) and len(head(root)) == 64
+
+
+@posix_only
+def test_shallow_clone_says_history_is_partial(tmp_path, capsys):
+    """controls (each alone): a boundary commit is linked; no line from `build`; none from `status`."""
+    origin = repo(tmp_path, {**SIMPLE, "c.py": ""}, name="origin")
+    touch(origin, "one (#1) (#11)", "a.py")
+    touch(origin, "two (#2) (#12)", "b.py")
+    touch(origin, "three (#3) (#13)", "c.py")
+    clones = {}
+    for name, depth in (("shallow", ["--depth", "2"]), ("full", [])):
+        subprocess.run(["git", "clone", "-q", *depth, "file://%s" % origin, str(tmp_path / name)], check=True,
+                       capture_output=True)
+        clones[name] = tmp_path / name
+    before = cli(clones["shallow"], "status")                       # no store yet
+    assert before.line("state") == "absent" and SHALLOW_LINE in before.out.splitlines()
+    run, frag = fragment(clones["shallow"], tmp_path)
+    assert SHALLOW_LINE in run.out.splitlines()
+    assert changed(frag) == {("shallow#3", "shallow/c.py")}          # the boundary commit (#2) adds nothing
+    assert SHALLOW_LINE in cli(clones["shallow"], "status").out.splitlines()
+    partial = inproc(capsys, clones["shallow"], peak=lambda: 1 << 62)
+    assert partial.code == 3 and SHALLOW_LINE in partial.out.splitlines()
+    run, frag = fragment(clones["full"], tmp_path, "g.json")
+    assert SHALLOW_LINE not in run.out and SHALLOW_LINE not in cli(clones["full"], "status").out
+    assert len(changed(frag)) == 3
+
+
+def put_map(root, nodes, edges_=(), repo_name=None):
+    map_on(root)
+    saved = D.ds.save(pathlib.Path(root) / ".sdlc", {"header": {"repo": repo_name or D.REPO}, "nodes": nodes,
+                                                    "edges": list(edges_)}, D.CONFIG)
+    assert saved == (True, "ok")
+
+
+@posix_only
+def test_only_stated_map_facts_reach_the_graph(tmp_path):
+    """controls (each alone): any mapped state is copied; a number of unknown state counts as known; a goal
+    may block itself; an edge needs no `updated_at`."""
+    root = repo(tmp_path, SIMPLE)
+    put_map(root, [{"number": 1, "kind": "issue", "state": "open"}, {"number": 9, "kind": "issue", "state": "unknown"}],
+            [{"blocker": 1, "blocked": 1, "source": "body"}])
+    sidecar(root, stored({"1": GOOD_ENTRY, "2": {**GOOD_ENTRY, "updated_at": None, "epic": 40}}))
+    touch(root, "only the map names it, state unread (#9)", "a.py")
+    run, frag = fragment(root, tmp_path)
+    assert node(frag, "Goal:proj#1")["state"] == "open" and "state" not in node(frag, "Goal:proj#9")
+    assert changed(frag) == set() and edges(frag, "blocked_by") == set() and edges(frag, "part_of") == set()
+    assert run.counts("unresolved") == {"goal_no_anchor": 1}
+
+
+@posix_only
+def test_goals_of_another_repository_are_not_attached(tmp_path):
+    """controls (each alone): no repository check on the goal facts; none on the map; the comparison is case
+    sensitive; a file that names no repository is compared."""
+    root = repo(tmp_path, SIMPLE)
+    put_map(root, [{"number": 1, "kind": "issue", "state": "open"}, {"number": 2, "kind": "issue", "state": "open"}],
+            [{"blocker": 2, "blocked": 1, "source": "body"}], repo_name="old/repo")
+    sidecar(root, stored({"3": GOOD_ENTRY}, repo="old/repo"))
+    run, frag = fragment(root, tmp_path)
+    assert run.line("goals") == "none known"
+    assert not [n for n in frag["nodes"] if n["type"] == "Goal"]
+    for n, same in enumerate((D.REPO.upper(), None)):
+        sidecar(root, stored({"3": GOOD_ENTRY}, repo=same))
+        run, frag = fragment(root, tmp_path, "same%d.json" % n)
+        assert node(frag, "Goal:proj#3")["name"] == "Stored title", same
+
+
+def test_a_failing_history_call_reads_nothing():
+    """control: no return code check on `git log`."""
+    def failing(args):
+        return subprocess.CompletedProcess(args, 1, b"", b"")
+    lines = G._load("graph_goals", G.SCRIPTS).changes(None, failing, {"sidecar": None, "map": None}, False)
+    assert lines == ["history: walked from HEAD (no origin default branch); unmerged commits may count",
+                     "history: not read"]

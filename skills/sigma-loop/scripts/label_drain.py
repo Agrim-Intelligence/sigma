@@ -1189,6 +1189,8 @@ def answer(sdlc_dir, label, answers, dry_run=False, config=None, run=None):
     if errors:
         return out                                      # refused whole, nothing written
     source = sources.GitHubSource(config, run=base)
+    if not dry_run:
+        source.record_dir = sdlc_dir                    # #2484: used only to record a park
     rows = {r["number"]: r for r in p["members"] + p["outside"]}
     order = [q["id"] for q in p["questions"]]
     done_before = _recorded(sdlc_dir, config, label)
@@ -1203,9 +1205,9 @@ def answer(sdlc_dir, label, answers, dry_run=False, config=None, run=None):
             nums = [r["number"] for r in p["members"] if str(r.get("number", "")).isdigit()]
             mine = [n for n in ids if n in nums]
             goal = min(mine) if mine else (min(nums) if nums else None)
-        if not dr.enabled(config):
-            return []
         if dry_run:
+            if not dr.enabled(config):
+                return []
             return ["would record the decision (%s: %s) and post one comment on #%s" % (q["id"], choice, goal)]
         if kind == "label_set":                         # #1581: a counted answer (an `ack` never counts toward a level)
             gesture = "unpark" if str(choice).startswith("arm") else "keep-parked"
@@ -1216,6 +1218,11 @@ def answer(sdlc_dir, label, answers, dry_run=False, config=None, run=None):
         if kind == "label_set" and shown:               # #1581: the person saw a rule's suggestion
             rec["rule_id"], rec["shown"] = str(shown["rule_id"]), True
             rec["accepted"] = dr.key_of(rec) == shown["option"]
+        if not dr.enabled(config):                      # #2484: records closed, the local log only
+            err = dr.note(sdlc_dir, rec)["error"]
+            if err:
+                print(err, file=sys.stderr)
+            return []
         res = dr.write_all(sdlc_dir, rec, config, source,
                            text="Run label %s: answered %r." % ("(name withheld)" if _public(config) else label,
                                                                 choice),

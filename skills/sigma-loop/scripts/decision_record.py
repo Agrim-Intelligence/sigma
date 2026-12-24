@@ -11,7 +11,10 @@ removes, so free text such as "waiting on the sign-off, see an issue number" pla
 Posting goes through the source's own comment method (the existing gh helper path), so this module
 adds no direct gh call site. A store failure never blocks the comment: the error is reported back.
 """
+import datetime
 import importlib.util
+import json
+import os
 import pathlib
 import sys
 
@@ -28,9 +31,16 @@ blocker_scan = _load("blocker_scan")
 qkind = _load("qkind")
 ledger_pointer = _load("ledger_pointer")
 
-#: gesture -> how. The sweep and the rulebook's auto approval (#1555) are the autonomous writers.
+#: gesture -> how. The sweep, the rulebook's auto approval (#1555), a park and what an agent records are
+#: the autonomous writers. The kinds after `approve` (#2484) are only ever written by `note`.
 GESTURES = {"unpark": "human", "keep-parked": "human", "promote": "human", "demote": "human",
             "ack": "human", "sweep": "autonomous", "approve": "autonomous"}
+_LOG_ONLY = {"park": "autonomous", "failed": "autonomous", "waive": "autonomous", "agent": "autonomous",
+             "rule-auto-approve": "autonomous"}
+_LOG_ONLY.update(dict.fromkeys(("chain-answer", "chain-approve", "chain-arm", "chain-resume", "chain-stop",
+                                "quality-waive", "accept-inline", "rule-approve", "rule-retire", "rule-reject",
+                                "land-approve", "spend-approve", "footprint-allow"), "human"))
+GESTURES.update(_LOG_ONLY)
 
 
 def enabled(config):
@@ -133,7 +143,7 @@ def visibility(config):
 
 #: Gestures that are not an answer to a park question: they never feed a pair's answers, its
 #: majority, its draft or its level (F-10 by gesture; ack records are written as kind `unknown`).
-NOT_PARK_ANSWERS = ("promote", "demote", "ack", "approve")
+NOT_PARK_ANSWERS = ("promote", "demote", "ack", "approve") + tuple(_LOG_ONLY)
 
 #: Keys that are never a prediction and never agreement (M-06): a non-bank answer, an unclassified kind.
 UNLEARNABLE_KEYS = ("free", "unknown")
@@ -275,3 +285,94 @@ def write_all(sdlc_dir, record, config, source, text="", poster=None):
     except Exception as exc:                            # noqa: BLE001 - audit trail is best-effort
         out["error"] = (out["error"] + "; " if out["error"] else "") + "comment not posted: %s" % exc
     return out
+
+
+# --- #2484: the local record of every choice -----------------------------------------------------
+# One exclusive file per choice under the MAIN checkout's ignored `state/`, marked `learn: false`.
+# No comment, commit, ledger pointer, lock, network or `gh`. Its switch is `decision_log.enabled`,
+# read here from that checkout's own config.json so no caller can override it; on when absent.
+
+OUTBOX = ("state", "decision-outbox")
+
+
+def _primary(sdlc_dir):
+    """The `.sdlc` of the main checkout for `sdlc_dir`. Raises when a worktree's owner cannot be told:
+    unlike `decisions.owning_sdlc` it never falls back to the worktree, which is removed with its records."""
+    sdlc = os.path.abspath(str(sdlc_dir))               # also drops a trailing slash
+    parent = os.path.dirname(sdlc)
+    dotgit = os.path.join(parent, ".git")
+    if os.path.basename(sdlc) != ".sdlc" or not os.path.lexists(dotgit) or os.path.isdir(dotgit):
+        return sdlc
+    out = _load("decisions")._git(parent, ["rev-parse", "--git-dir", "--git-common-dir"])
+    git_dir, common = (os.path.realpath(os.path.join(parent, line))
+                       for line in out.decode("utf-8", "replace").splitlines())
+    if git_dir == common:                               # submodule or separate git dir: its own checkout
+        return sdlc
+    if os.path.basename(common) != ".git":
+        raise ValueError("the main checkout of %s cannot be told (its git directory is %s)" % (parent, common))
+    return os.path.join(os.path.dirname(common), ".sdlc")
+
+
+def _log_on(primary):
+    """`decision_log.enabled`: an absent file, key or block records; anything unreadable or odd does not."""
+    path = os.path.join(primary, "config.json")
+    if not os.path.lexists(path):
+        return True
+    try:
+        config = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(config, dict):
+        return False
+    block = config.get("decision_log", {})
+    return isinstance(block, dict) and block.get("enabled", True) is True
+
+
+def note(sdlc_dir, record):
+    """Write `record` to the outbox. -> `{"id", "error"}`; both None when nothing is to be written.
+    Never raises: a choice that cannot be logged is reported and the gesture stands."""
+    try:
+        primary = _primary(sdlc_dir)
+        if not os.path.isdir(primary) or not _log_on(primary):
+            return {"id": None, "error": None}          # never create `.sdlc` in an uninitialised folder
+        folder = os.path.join(primary, *OUTBOX)
+        if os.path.islink(os.path.join(primary, OUTBOX[0])) or os.path.islink(folder):
+            raise ValueError("%s is behind a symbolic link" % folder)
+        problems = decision_store.validate(record)
+        if problems:
+            raise ValueError("; ".join(problems))
+        body = decision_store.scrub_record(record)[0]
+        if isinstance(body.get("issue"), str):          # `scrub_record` skips this key
+            body["issue"] = _scrubbed(body["issue"])
+        rid = decision_store.new_id()
+        body.update(id=rid, time=datetime.datetime.now(datetime.timezone.utc).isoformat(), learn=False)
+        decision_store.write_new(folder, rid, body)
+        return {"id": rid, "error": None}
+    except Exception as exc:                            # noqa: BLE001 - reported, never raised
+        return {"id": None, "error": "decision not logged: %s" % exc}
+
+
+def log(sdlc_dir, gesture, goal, choice, reason="", kind="unknown", area=None, report=True):
+    """`build` then `note` for one gesture. With `report` the error goes to stderr. Never raises."""
+    try:
+        out = note(sdlc_dir, build(gesture, goal, kind, choice, reason, how_for(gesture), area=area))
+    except Exception as exc:                            # noqa: BLE001 - reported, never raised
+        out = {"id": None, "error": "decision not logged: %s" % exc}
+    if report and out["error"]:
+        print(out["error"], file=sys.stderr)
+    return out
+
+
+def outbox_status(sdlc_dir):
+    """`(switch on, unsent count, age of the oldest in days or None)`. Lists the folder once."""
+    try:
+        primary = _primary(sdlc_dir)
+    except Exception:                                   # noqa: BLE001 - cannot tell: report nothing on
+        return False, 0, None
+    try:
+        names = [n for n in os.listdir(os.path.join(primary, *OUTBOX)) if n.endswith(".json")]
+    except OSError:
+        names = []
+    times = [t for t in (decision_store._id_time(n) for n in names) if t]
+    oldest = (datetime.datetime.now(datetime.timezone.utc) - min(times)).total_seconds() / 86400 if times else None
+    return _log_on(primary), len(names), oldest

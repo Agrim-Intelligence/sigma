@@ -254,10 +254,11 @@ def _read(name):
     return (SKILLS / "sigma-loop" / "scripts" / name).read_text(encoding="utf-8")
 
 
-def test_promote_unpark_no_false_board_failed_warning(monkeypatch):
+def test_promote_unpark_no_false_board_failed_warning(tmp_path, monkeypatch):
     """Red-before-change. Board off for GraphQL reasons (config intent still on): promote must not
     print the false 'board card did not move' hint, and unpark/auto_unpark must ask `board_active`."""
     import test_promote as tp
+    monkeypatch.chdir(tmp_path)     # #2484: the relative ".sdlc" below is the real one from the repository
     monkeypatch.setenv("CLAUDE_CODE_REMOTE", "1")
     p = tp._mod("promote")
     run = tp._runner(views={"5": tp._view("sdlc:needs-confirmation")})

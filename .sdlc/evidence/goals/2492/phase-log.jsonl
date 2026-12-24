@@ -43,3 +43,6 @@
 {"actor": "loop", "agent_id": "aab38b29fe1016476", "cost": "unavailable", "goal": "2492", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T15:01:23.587Z", "verified": "transcript"}
 {"actor": "loop", "agent_id": "aab38b29fe1016476", "goal": "2492", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T15:01:23.799Z", "verdict": "approve", "verified": "transcript"}
 {"actor": "agent", "goal": "2492", "kind": "agent_done", "phase": "review", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T15:01:23.973Z"}
+{"actor": "loop", "exit": "4", "goal": "2492", "kind": "verify_run", "thread": "main", "ts": "2026-12-24T15:01:52.948Z"}
+{"actor": "agent", "goal": "2492", "kind": "agent_dispatch", "model": "off", "phase": "retro", "role": "phase", "thread": "main", "ts": "2026-12-24T15:02:51.327Z"}
+{"actor": "loop", "goal": "2492", "kind": "phase", "phase": "retro", "state": "start", "thread": "main", "ts": "2026-12-24T15:02:51.512Z"}
