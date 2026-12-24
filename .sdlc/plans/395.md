@@ -418,7 +418,7 @@ Contract and ratchet files run unchanged: `tests/test_enforcement_table.py`, `te
 - Unpriced or unfed phases never count, so neither gate trips on a host that reports no tokens.
 - Open PRs #2528 (loop.py, docs) and #2534 (docs, CHANGELOG) may conflict; rebase before merge.
 - No added line contains the old name for the journal; shipped text says "the predecessor"; nothing from
-  `insight`, `control_plane`, `collector`; no new `gh` call site.
+  the private-side folders; no new `gh` call site.
 
 ## Definition of done
 

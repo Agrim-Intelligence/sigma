@@ -73,3 +73,10 @@
 {"actor": "loop", "agent_id": "ae45bd6ee1a486f9e", "goal": "395", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T21:12:54.709Z", "verdict": "approve", "verified": "transcript"}
 {"actor": "loop", "agent_id": "ae45bd6ee1a486f9e", "cost": "unavailable", "goal": "395", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T21:12:54.908Z", "verified": "transcript"}
 {"actor": "agent", "goal": "395", "kind": "agent_done", "phase": "review", "result": "approve", "role": "phase", "thread": "main", "ts": "2026-12-24T21:12:55.157Z"}
+{"actor": "loop", "goal": "395", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-24T21:15:01.860Z"}
+{"actor": "agent", "goal": "395", "kind": "agent_dispatch", "model": "sonnet", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-24T21:15:02.714Z"}
+{"actor": "loop", "agent_id": "aa40f5e5ae39d5823", "goal": "395", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T21:15:23.633Z", "verdict": "approve", "verified": "transcript"}
+{"actor": "loop", "agent_id": "aa40f5e5ae39d5823", "cost": "unavailable", "goal": "395", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T21:15:23.820Z", "verified": "transcript"}
+{"actor": "agent", "goal": "395", "kind": "agent_done", "phase": "review", "result": "approve", "role": "phase", "thread": "main", "ts": "2026-12-24T21:15:24.046Z"}
+{"actor": "loop", "exit": "1", "goal": "395", "kind": "verify_run", "ms": "5614343", "ok": "False", "thread": "main", "ts": "2026-12-24T22:48:44.885Z"}
+{"actor": "loop", "agent_id": "ac31cfa6304da716c", "goal": "395", "host": "claude", "kind": "verdict", "phase": "plan_review", "plan_hash": "b600680e524548d6901d76bc25223e3557f591617b3be36ecca271a83579d081", "route": "subagent", "thread": "main", "ts": "2026-12-24T22:50:08.083Z", "verdict": "pass", "verified": "transcript"}
