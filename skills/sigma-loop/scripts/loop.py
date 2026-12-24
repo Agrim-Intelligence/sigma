@@ -340,6 +340,11 @@ ENFORCEMENT_GATES = (
                   "single local goal also holds), instead of claiming it and parking",
      "condition": "any `mode` other than `off` reads as on, including an absent key or a typo "
                   "(`_dependency_gate_mode`)"},
+    {"control": "No-progress park", "function": "_park_no_progress", "kind": "python-gate", "hosts": "all",
+     "enabled_by": (), "settings": (),
+     "mechanism": "`loop.py verify` parks the goal itself and exits 7 on the third consecutive red run with the same "
+                  "failure signature and nothing changed between the runs; a pass or any terminal record drops the "
+                  "count, and a run that did not finish (timeout, signal, 126 or 127) neither counts nor drops it"},
     {"control": "Overlap hold: pick and start plan", "function": "_contention_pick_hold",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("contention.mode",),
      "settings": ("contention.share", "contention.shared_files"),
@@ -4901,6 +4906,9 @@ def _autowatch_setup_warnings(config):
 # create-seam detail below (both map to the same class, so the overlap is harmless) — the ordering
 # is otherwise defensive rather than load-bearing.
 _REASON_CLASS_RULES = (
+    # #2509: verify's own park, FIRST: its text quotes test names ("rate limit", "irreversible") that must not
+    # reclassify it. `no_progress.OPENING`, lowercased.
+    ("no progress: three identical verify failures", "failing_check"),
     # #1637: work.py's quality ratchet park texts, FIRST: "could not measure" is no_evidence, and the
     # worse-metric park's own opening is failing_check, so a reason they quote ("rate limit",
     # "irreversible") can never reclassify either. The needles are the gate's exact openings, not the
@@ -5732,6 +5740,7 @@ def _record(sdlc_dir, source, goal, result, detail="", retro_grade=None, transit
                 qkind = "quota" if _reason_class(detail) == "quota" else "needs_decision"
     reason_class = None
     tier = None
+    landed = True
     if result == "failed" and hasattr(source, "fail"):
         source.fail(goal, detail or result)      # hasattr: a source without fail() parks instead
     elif result != "done" and transition == "blocked" and hasattr(source, "mark_blocked"):
@@ -5810,6 +5819,8 @@ def _record(sdlc_dir, source, goal, result, detail="", retro_grade=None, transit
     # Single atomic patch (#531) -- the old load_cursor-then-save_cursor pair spanned two calls,
     # so two concurrent _record()s could each read the same pre-increment cursor and lose one.
     state.advance_cursor(sdlc_dir, f"last: {pathlib.Path(goal).name} -> {result}")
+    if landed is not False:                  # #2509: a park that did not land keeps the streak
+        _end_no_progress_streak(sdlc_dir, source, goal)
     # The outcome, once, on the single chokepoint both the CLI and run_loop paths pass through.
     outcome = result if result in ("done", "failed") else "parked"
     # #1121: same run_id attribution as the claim above -- lets `ledger._held()` tell THIS
@@ -7068,11 +7079,96 @@ class _CallGuard:
 def _verify_result(code, sdlc_dir, goal, hold=False):
     if hold:    # exit 5 is shared: RESOURCE-HOLD ran nothing and wrote no evidence
         return f"RESOURCE-HOLD exit={code}"
-    word = {0: "VERIFIED", 1: "FAILED", 2: "REFUSED", 4: "STALE", 5: "UNVERIFIED"}.get(code, "EXIT")
+    word = {0: "VERIFIED", 1: "FAILED", 2: "REFUSED", 4: "STALE", 5: "UNVERIFIED", 7: "PARKED"}.get(code, "EXIT")
     text = f"{word} exit={code}"
-    if code in (0, 1, 5):
+    if code in (0, 1, 5, 7):
         text += f" evidence={_evidence_path(sdlc_dir, goal)}"
+    if code == 7:                        # #2509: a `wait-call` caller reads only this line
+        text += " -- " + _PARKED_NEXT
     return text[:500]
+
+
+_PARKED_NEXT = "already recorded as parked; do NOT run loop.py record for this goal; take the next goal"
+
+
+def _local_goal_file(source, goal):
+    """The goal file a LocalSource goal names (a path, a file name, a stem or a number), else None."""
+    goals = pathlib.Path(source.goals_dir)
+    for candidate in (pathlib.Path(goal), goals / str(goal), goals / f"{goal}.md", source._resolve_ref(goal)):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _terminal_status(source, ref):
+    """The status that makes a second park wrong (a goal already done, parked, failed or closed), else None. An
+    unreadable issue reads as not terminal: the park itself then succeeds or fails loudly."""
+    if getattr(source, "goals_dir", None):
+        status = _load("frontmatter").get(pathlib.Path(ref).read_text(encoding="utf-8"), "status")
+        return status if status in state._TERMINAL_STATUSES else None
+    if not hasattr(source, "_read_issue"):
+        return None
+    try:
+        info = source._read_issue(ref, ["state", "labels"])
+        if (info.get("state") or "").upper() == "CLOSED":
+            return "closed"
+        names = {(l.get("name") or "") for l in (info.get("labels") or [])}
+        return "parked" if source.parked_label in names else None
+    except Exception:                        # noqa: BLE001 - see the docstring
+        return None
+
+
+def _park_no_progress(sdlc_dir, config, goal, block, evidence):
+    """#2509: park a goal whose verify failed the same way `no_progress.THRESHOLD` times with nothing changed.
+    -> ("parked", None), ("terminal", status) or ("failed", why, text). Never raises; everything it prints goes to
+    stderr, because verify's stdout is a contract."""
+    text = ""
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            named = pathlib.Path(sdlc_dir).resolve().name + "/" + evidence.relative_to(sdlc_dir).as_posix()
+            text = _load("no_progress").detail(block, named, sources._MARKER_TOKEN_RE)
+            source = sources.get_source(sdlc_dir, config)
+            ref = goal
+            if getattr(source, "goals_dir", None):
+                found = _local_goal_file(source, goal)
+                if found is None:
+                    return ("failed", sources.local_goal_missing(sdlc_dir, config, goal)
+                            or f"no goal file for {goal}", text)
+                ref = str(found)
+            status = _terminal_status(source, ref)
+            if status:
+                return ("terminal", status)
+            failed = []
+            _record(sdlc_dir, source, ref, "parked", text, qkind="failing_check", config=config,
+                    park_failed=failed)
+            if failed:
+                return ("failed", "the park label write did not land", text)
+        return ("parked", None)
+    except Exception as exc:                 # noqa: BLE001 - a park that fails must not lose the verify result
+        return ("failed", f"{type(exc).__name__}: {exc}", text)
+
+
+def _end_no_progress_streak(sdlc_dir, source, goal):
+    """#2509: a terminal record ends the streak, under every name the goal's evidence may be filed by."""
+    keys = {str(goal)}
+    try:
+        if getattr(source, "goals_dir", None):
+            found = _local_goal_file(source, goal)
+            if found is not None:
+                lead = found.stem.split("-", 1)[0]
+                keys.update({found.stem, str(found)})
+                if lead.isdigit():
+                    keys.update({lead, str(int(lead))})
+    except Exception:                        # noqa: BLE001 - bookkeeping never costs a terminal record
+        pass
+    for key in keys:
+        try:
+            path = _evidence_path(sdlc_dir, key)
+            data = json.loads(path.read_text())
+            if isinstance(data, dict) and data.pop("repeat", None) is not None:
+                state.atomic_write_text(path, json.dumps(data, indent=2))
+        except (OSError, ValueError):
+            pass
 
 
 def _resource_verify_on(config):
@@ -7225,7 +7321,8 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     3 no command declared (honest absence) · 4 worktree behind its base and the auto-rebase could
     not apply cleanly (refused before running anything -- #1890) · 4 also: `verify.enforce` on and no
     acceptance record (refused before running anything -- #1338) · 5 the suite passed but is flaky ·
-    6 a verify for this goal is already running (#1650; returned by `verify_goal`, refused before anything ran)."""
+    6 a verify for this goal is already running (#1650; returned by `verify_goal`, refused before anything ran) ·
+    7 the third identical failure with an unchanged diff: this verify parked the goal itself (#2509)."""
     import hashlib, json as _json, subprocess
     # Checked FIRST, before the subprocess even runs — not just left to _evidence_path()'s own
     # guard further down, which would let an unsafe goal's proving command execute for nothing
@@ -7346,6 +7443,9 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     _base_ref = (f"{_wrec['remote']}/{_wrec['base']}"
                  if _wrec.get("remote") and _wrec.get("base") else None)
     content_before = state.content_fingerprint(root, _base_ref, pathlib.Path(sdlc_dir).name)
+    # #2509: with no base ref the change is measured against HEAD (the diff key then carries the head too).
+    head_before = (None if _base_ref
+                   else state.content_fingerprint(root, "HEAD", pathlib.Path(sdlc_dir).name))
     selection = _affected_selection(config, commands, plan, root, sdlc_dir, _wrec, _base_ref, trust.source, final=True)
     affected_run = bool(selection and not selection["full"])
     run_commands = [selection["command"]] if affected_run else list(commands)
@@ -7387,6 +7487,7 @@ def _verify_goal_body(sdlc_dir, goal, guard):
     # read must not stop a verify), so it is fully guarded; we still write OUR own correctly-
     # attributed evidence below, which is what actually protects the sibling (its `record done` will
     # see our run-id, mismatch, and be refused by state.done_refusal — the warning is only a heads-up).
+    prev = None
     if ev.exists():
         try:
             prev = _json.loads(ev.read_text())
@@ -7443,7 +7544,34 @@ def _verify_goal_body(sdlc_dir, goal, guard):
         sdlc_dir, config, root, _wrec.get("base"), proc.returncode, test_first,
         "\n".join(outputs), content_before, content_after, _python, ran=len(outputs), declared=len(commands))
     affected_note = _affected_report(selection, ms, root, sdlc_dir, goal, proc.returncode == 0)
-    ev.write_text(_json.dumps({"command": cmd, "exit": proc.returncode,
+    # #2509: the no-progress streak (`no_progress.py` holds the rules). A pass drops it, a run that did not finish
+    # carries it, an unreadable failure or diff drops it.
+    np = _load("no_progress")
+    repeat, due = prev.get("repeat") if isinstance(prev, dict) else None, False
+    if (proc.returncode == 0 or (known and known.get("accepted")) or flake["verdict"] == "unverified"):
+        repeat = None
+    else:
+        if _base_ref:
+            key_before = np.diff_key(content_before.get("files"))
+            key_after = np.diff_key(content_after.get("files"))
+        else:
+            head_after = _verified_tree(sdlc_dir, goal, config)[1]
+            now = state.content_fingerprint(root, "HEAD", pathlib.Path(sdlc_dir).name)
+            key_before = np.diff_key(head_before.get("files"), head) if head else None
+            key_after = np.diff_key(now.get("files"), head_after) if head_after else None
+        if _load("before_run").unfinished(proc.returncode, guarded):
+            repeat = np.carry(repeat, key_before, key_after)
+        else:
+            sig = np.signature("\n".join(outputs), proc.returncode, root, test_first.get("error"))
+            if sig[0] is None or key_before is None or key_after is None:
+                repeat = None
+                print("loop.py verify: no-progress count dropped: this failure's "
+                      + ("output" if sig[0] is None else "diff") + " could not be read", file=sys.stderr)
+            else:
+                repeat, due = np.advance(repeat, sig, key_before, key_after,
+                                         {"at": time.time(), "head": head, "diff": key_before,
+                                          "exit": proc.returncode})
+    record = {"command": cmd, "exit": proc.returncode,
                                "acceptance_sha256": acceptance_hash,
                                "verify_state": (known_flakes.STATE if known and known.get("accepted")
                                                 else "pass" if proc.returncode == 0 else "fail"),
@@ -7459,7 +7587,10 @@ def _verify_goal_body(sdlc_dir, goal, guard):
                                            "unverified": seen_red["unverified"],
                                            "detail": seen_red["detail"]},
                                "diff_revert": revert,
-                               "tail": tail}, indent=2))
+                               "tail": tail}
+    if repeat:
+        record["repeat"] = repeat
+    ev.write_text(_json.dumps(record, indent=2))
     # `cmd` is externally-derived (goal frontmatter or config) and `.encode()`/`hashlib.sha256`
     # are evaluated as call ARGUMENTS in THIS frame, not inside `safe_append`'s own try/except — a
     # raise there would take down verify_goal itself unless guarded here too, not just at the
@@ -7508,6 +7639,22 @@ def _verify_goal_body(sdlc_dir, goal, guard):
         return 0
     if known and known.get("reason") and known.get("attempted"):
         print("loop.py verify: known-flake exception not applied: " + known["reason"], file=sys.stderr)
+    if due:
+        outcome = _park_no_progress(sdlc_dir, config, goal, repeat, ev)
+        if outcome[0] == "parked":
+            record["repeat"] = dict(repeat, parked=True)      # after an unpark the next attempt starts at 1
+            ev.write_text(_json.dumps(record, indent=2))
+            print(f"PARKED exit=7 evidence={ev}")
+            print(f"loop.py verify: {repeat['count']} identical failures with an unchanged diff -- "
+                  f"{_PARKED_NEXT}", file=sys.stderr)
+            return 7
+        if outcome[0] == "terminal":
+            print(f"loop.py verify: {repeat['count']} identical failures, but the goal is already {outcome[1]}; "
+                  "not parking it again; do not record it again; take the next goal", file=sys.stderr)
+        else:
+            print(f"loop.py verify: {repeat['count']} identical failures, but the park did not land "
+                  f"({outcome[1]}); record it by hand: loop.py record {sdlc_dir} {goal} parked "
+                  f"\"{np.OPENING}\" --qkind failing_check", file=sys.stderr)
     print(f"{'VERIFIED' if proc.returncode == 0 else 'FAILED'} exit={proc.returncode} evidence={ev}")
     if proc.returncode != 0:
         # D7: stdout above is a contract (`FAILED exit=N evidence=...`); the way forward rides stderr.
