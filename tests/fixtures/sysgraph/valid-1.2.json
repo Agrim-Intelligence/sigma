@@ -1,0 +1,31 @@
+{
+  "sysgraph_version": "1.2",
+  "repo": "github.com/acme/billing",
+  "nodes": [
+    {"id": "ADR:billing/2026-12-24-retry-policy", "type": "ADR", "name": "billing/2026-12-24-retry-policy"},
+    {"id": "Requirement:billing#12/FR-1", "type": "Requirement", "name": "billing#12/FR-1", "statement": "WHEN delivery fails, THE billing service SHALL retry it."},
+    {"id": "QualityAttribute:reliability", "type": "QualityAttribute", "name": "reliability"},
+    {"id": "QualityAttribute:performance_efficiency", "type": "QualityAttribute", "name": "performance_efficiency"},
+    {"id": "QualityScenario:billing#12/retry-recovers", "type": "QualityScenario", "name": "billing#12/retry-recovers", "source": "The payment gateway", "stimulus": "A request times out", "environment": "Normal load", "response": "The invoice is delivered on a retry", "response_measure": "p95 recovery under 30 s"},
+    {"id": "QualityScenario:billing#12/send-latency", "type": "QualityScenario", "name": "billing#12/send-latency", "response_measure": "test:test_retry_recovers"},
+    {"id": "Service:billing", "type": "Service", "name": "billing"},
+    {"id": "Endpoint:billing:POST /v1/invoices", "type": "Endpoint", "name": "billing:POST /v1/invoices"},
+    {"id": "Datastore:billing/invoices", "type": "Datastore", "name": "billing/invoices"},
+    {"id": "Topic:invoices", "type": "Topic", "name": "invoices"},
+    {"id": "Feature:invoicing", "type": "Feature", "name": "invoicing"},
+    {"id": "Function:billing/client.retry", "type": "Function", "name": "billing/client.retry"}
+  ],
+  "edges": [
+    {"type": "addresses", "from": "ADR:billing/2026-12-24-retry-policy", "to": "QualityScenario:billing#12/retry-recovers", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "addresses", "from": "ADR:billing/2026-12-24-retry-policy", "to": "Requirement:billing#12/FR-1", "evidence": [{"source": "doc", "file": "docs/decisions/2026-12-24-retry-policy.md", "line": 3, "commit": "0123456789abcdef0123456789abcdef01234567", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "constrains", "from": "QualityScenario:billing#12/retry-recovers", "to": "Service:billing", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "constrains", "from": "QualityScenario:billing#12/retry-recovers", "to": "Endpoint:billing:POST /v1/invoices", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "constrains", "from": "QualityScenario:billing#12/send-latency", "to": "Datastore:billing/invoices", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "constrains", "from": "QualityScenario:billing#12/send-latency", "to": "Topic:invoices", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "refines", "from": "QualityScenario:billing#12/retry-recovers", "to": "QualityAttribute:reliability", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "refines", "from": "QualityScenario:billing#12/send-latency", "to": "QualityAttribute:performance_efficiency", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "governs", "from": "ADR:billing/2026-12-24-retry-policy", "to": "Service:billing", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "realised_by", "from": "Requirement:billing#12/FR-1", "to": "Feature:invoicing", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]},
+    {"type": "enforced_in", "from": "QualityScenario:billing#12/retry-recovers", "to": "Function:billing/client.retry", "evidence": [{"source": "human", "url": "https://wiki.example.com/billing/decisions", "version": "v1", "extracted_at": "2026-12-24T09:30:00Z", "confidence": "exact"}]}
+  ]
+}
