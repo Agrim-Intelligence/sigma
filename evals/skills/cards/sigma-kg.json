@@ -10,6 +10,10 @@
       "role": "gesture"
     },
     {
+      "path": "skills/sigma-kg/scripts/graph_query.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-kg/scripts/graph_store.py",
       "role": "library"
     },
