@@ -65,7 +65,7 @@ def test_record_is_immutable_and_short(tmp_path):
     source.body = 'Changed issue without criteria'
     a.record(sdlc, '42', source=source, config={})
     assert (sdlc / 'acceptance/42.md').read_bytes() == before
-    assert a.read(sdlc, '42')['criteria'] == ['First works.', 'Second refuses bad input.', 'Third recovers.']
+    assert a.read(sdlc, '42')['criteria'] == ['AC-1: First works.', 'AC-2: Second refuses bad input.', 'AC-3: Third recovers.']
     assert source.posts == 0
 
 
@@ -263,7 +263,7 @@ def test_a_valid_draft_is_recorded_when_the_body_list_is_invalid(tmp_path):
     draft = tmp_path / 'draft.md'
     draft.write_text(CRITERIA)
     a.record(tmp_path, '42', source=source, config={}, draft=draft)
-    assert a.read(tmp_path, '42')['criteria'] == ['First works.', 'Second refuses bad input.', 'Third recovers.']
+    assert a.read(tmp_path, '42')['criteria'] == ['AC-1: First works.', 'AC-2: Second refuses bad input.', 'AC-3: Third recovers.']
     assert source.posts == 1
 
 

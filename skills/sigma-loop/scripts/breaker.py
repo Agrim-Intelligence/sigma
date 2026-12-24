@@ -97,6 +97,8 @@ _BULLET_ANY = re.compile(r"^[ \t]*[-*][ \t]+(?:\[[ xX]?\][ \t]*)?(.+?)[ \t]*$", 
 #: Derived caps for `validate_output`: a derivation, not a measurement.
 _MAX_CRITERIA = _load("acceptance").MAX_CRITERIA  # the ORIGINAL block cap; added criteria never raise it (#2222)
 _MAX_BLOCKS = 2 * _MAX_CRITERIA
+#: An `AC-<n>:` id is not an observable: its digit matched `_CONCRETE` and hid a vague opening (#535).
+_strip_id = _load("ears_patterns").strip_id
 _MAX_BLOCK_BYTES = 32768   # same order as the acceptance record's own 32 KiB limit
 _MAX_TOTAL_BYTES = _MAX_BLOCKS * _MAX_BLOCK_BYTES
 
@@ -181,7 +183,7 @@ def actionable(items):
     one sentence of clarification, and only the second is cheap to recover from."""
     if not items:
         return (False, "no done_when/judged_when list at all -- nothing for a breaker to attack")
-    unattackable = [i for i in items if _VAGUE.match(i) or not _CONCRETE.search(i)]
+    unattackable = [i for i in items if _VAGUE.match(_strip_id(i)) or not _CONCRETE.search(_strip_id(i))]
     if len(unattackable) == len(items):
         return (False, "no criterion names anything observable (e.g. %r) -- the goal was never "
                        "testable, and this is a PLAN-phase defect against the goal, not a test "
@@ -200,7 +202,7 @@ def criterion_verdicts(items):
         text = scrub(item).strip()
         if not text:
             reason = "criterion scrubbed to empty: it quotes implementation, a path or a diff"
-        elif _VAGUE.match(text) or not _CONCRETE.search(text):
+        elif _VAGUE.match(_strip_id(text)) or not _CONCRETE.search(_strip_id(text)):
             reason = "names nothing observable (e.g. %r)" % text[:60]
         else:
             reason = ""

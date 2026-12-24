@@ -20,6 +20,7 @@ def load(name):
 
 
 ITEMS = ['First works.', 'Second refuses bad input.', 'Third recovers.']
+STORED = ['AC-%d: %s' % (i, s) for i, s in enumerate(ITEMS, 1)]  # as `record` stores them (#535)
 CANON = '## Done when\n' + ''.join('- [ ] %s\n' % i for i in ITEMS)
 ALIAS = '## Acceptance criteria\n' + ''.join('- [ ] %s\n' % i for i in ITEMS)
 
@@ -50,7 +51,7 @@ def test_acceptance_alias_heading_recorded_as_done_when(tmp_path):
     a, sdlc, file = record(tmp_path, ALIAS)
     text = file.read_text()
     assert '## Done when\n' in text and 'Acceptance criteria' not in text
-    assert a.read(sdlc, '42')['criteria'] == ITEMS
+    assert a.read(sdlc, '42')['criteria'] == STORED
 
 
 def test_acceptance_body_with_neither_heading_still_refused(tmp_path):
@@ -61,18 +62,18 @@ def test_acceptance_body_with_neither_heading_still_refused(tmp_path):
 def test_acceptance_both_headings_canonical_wins(tmp_path):
     other = '## Acceptance criteria\n- [ ] A.\n- [ ] B.\n- [ ] C.\n'
     a, sdlc, _ = record(tmp_path, CANON + '\n' + other)
-    assert a.read(sdlc, '42')['criteria'] == ITEMS
+    assert a.read(sdlc, '42')['criteria'] == STORED
 
 
 def test_acceptance_alias_before_canonical_canonical_still_wins(tmp_path):
     other = '## Acceptance criteria\n- [ ] A.\n- [ ] B.\n- [ ] C.\n\n'
     a, sdlc, _ = record(tmp_path, other + CANON)
-    assert a.read(sdlc, '42')['criteria'] == ITEMS
+    assert a.read(sdlc, '42')['criteria'] == STORED
 
 
 def test_acceptance_record_stores_criteria_sha256(tmp_path):
     a, sdlc, _ = record(tmp_path, CANON)
-    want = a.criteria_hash(ITEMS)
+    want = a.criteria_hash(STORED)
     assert a.read(sdlc, '42')['criteria_sha256'] == want
     assert re.fullmatch(r'[0-9a-f]{64}', want)
 
