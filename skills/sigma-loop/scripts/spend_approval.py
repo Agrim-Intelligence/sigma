@@ -363,6 +363,7 @@ def _check(sdlc_dir, goal, action, config, source, hardstop_class=None):
                                f"{_sanitise_action(action)}")
     except Exception:                                             # noqa: BLE001 - best effort
         pass
+    _load("decision_record").log(sdlc_dir, "spend-approve", goal, f"APPROVED {label}", _sanitise_action(action))
     return f"APPROVED {label}"
 
 

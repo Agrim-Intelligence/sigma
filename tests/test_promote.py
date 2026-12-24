@@ -4,11 +4,18 @@ These drive a REAL `sources.GitHubSource` through an injectable runner (no netwo
 the atomic-swap transport is genuinely exercised rather than stubbed -- `gqlfake.swap` answers the
 three GraphQL shapes `_swap_labels` issues and models GitHub's own behaviour on top of them.
 """
+import pytest
 import json, pathlib, importlib.util
 
 import gqlfake
 
 S = pathlib.Path(__file__).resolve().parent.parent / "skills" / "sigma-loop" / "scripts"
+
+
+@pytest.fixture(autouse=True)
+def _own_cwd(tmp_path, monkeypatch):
+    """These tests pass a relative ".sdlc"; from the repository it is the real one (#2484)."""
+    monkeypatch.chdir(tmp_path)
 
 
 def _mod(name):

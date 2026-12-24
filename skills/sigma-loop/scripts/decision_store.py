@@ -168,11 +168,21 @@ def append(sdlc_dir, record, config, now=None):
     store = _store(sdlc_dir, config)
     if os.path.islink(store):
         raise ValueError("records folder is a symbolic link")
-    os.makedirs(store, exist_ok=True)
-    fd = os.open(os.path.join(store, rid + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    write_new(store, rid, body)
+    return rid
+
+
+def write_new(folder, rid, body):
+    """Create `<folder>/<rid>.json` exclusively (never an overwrite)."""
+    os.makedirs(folder, exist_ok=True)
+    fd = os.open(os.path.join(folder, rid + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(json.dumps(body, sort_keys=True, indent=1) + "\n")
-    return rid
+
+
+def _teaches(record):
+    """#2484: a record carrying `learn` counts only when it is the boolean true; one without the key counts."""
+    return not ("learn" in record and record["learn"] is not True)
 
 
 def _read(path):
@@ -219,11 +229,11 @@ def get(sdlc_dir, rid, config):
     store = _store(sdlc_dir, config)
     rec = _read(os.path.join(store, rid + ".json"))
     if rec is not None:
-        return rec
+        return rec if _teaches(rec) else None
     for n in _archives(store):
         for r in (_read(os.path.join(store, n)) or {}).get("records", []):
             if isinstance(r, dict) and r.get("id") == rid:
-                return r
+                return r if _teaches(r) else None
     return None
 
 
@@ -240,7 +250,7 @@ def list_by(sdlc_dir, config, qkind=None, area=None):
             recs = idx["entries"]
     if recs is None:
         recs = _all(sdlc_dir, config)
-    return [r for r in recs if (qkind is None or r.get("qkind") == qkind)
+    return [r for r in recs if _teaches(r) and (qkind is None or r.get("qkind") == qkind)
             and (area is None or r.get("area") == area)]
 
 

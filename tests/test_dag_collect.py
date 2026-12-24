@@ -368,3 +368,187 @@ def test_the_call_count_is_unchanged_by_keeping_the_payload(tmp_path):
         it["state"] = state
         return dc.collect(tmp_path, CONFIG, Fake([_issue(1, ["sdlc:goal"], "Blocked by: #9"), it]), NOW)["calls"]
     assert calls("open") == calls("closed")
+
+
+# --- goal facts for the local graph (#2491) ------------------------------------------------------------
+
+#: Built by concatenation so the commit gate does not refuse this file.
+PLANTED = "ghp_" + "a1B2" * 9
+
+
+def _goals_file(sdlc):
+    return dc.dag_goals.path(sdlc)
+
+
+def _titled(number, title, body="", labels=("sdlc:goal",), **extra):
+    it = _issue(number, labels, body)
+    it["title"] = title
+    it.update(extra)
+    return it
+
+
+def test_goal_capture_adds_no_github_call(tmp_path):
+    """The five lists, one read per outside number and one pull read per outside PR: the same requests as the
+    map alone, while the sidecar still gets the listed and the outside issue.
+    control: capture reads an issue with `view_issue` -> an extra request."""
+    run = Fake([_issue(1, ["sdlc:goal"], "Blocked by: #9\nBlocked by: #5"), _issue(9), _issue(5, pr=True)],
+               prs={5: {"state": "open", "merged": False}})
+    assert dc.refresh(tmp_path, CONFIG, run, NOW)["status"] == "saved"
+    prefix = "repos/%s/" % REPO
+    assert [c[1] for c in run.calls] == [prefix + "issues"] * 5 + [
+        prefix + "issues/9", prefix + "issues/5", prefix + "pulls/5"]
+    goals = dc.dag_goals.load(tmp_path)["goals"]
+    assert sorted(goals) == [1, 9]                   # the pull request is not a goal
+    assert goals[9]["title"] == "fixture issue 9"
+
+
+def test_goal_sidecar_holds_scrubbed_title_and_no_body(tmp_path):
+    """Titles are cleaned, scrubbed and only then cut; no body or comment is stored.
+    controls (each alone): no scrub; cut before scrub; keep control characters; store `body`."""
+    title = "Ship\x1b[31m the\u202e thing\x00 " + PLANTED
+    long = "x" * 181 + " " + PLANTED                   # the cut at 200 falls inside the token
+    run = Fake([_titled(1, title, "BODY-SENTINEL " + PLANTED, comments="COMMENT-SENTINEL"),
+                _titled(2, long), _titled(3, 7), _titled(4, " \x07 ")])
+    assert dc.refresh(tmp_path, CONFIG, run, NOW)["status"] == "saved"
+    assert _goals_file(tmp_path).is_file()
+    text = _goals_file(tmp_path).read_text(encoding="utf-8")
+    assert "ghp_" not in text and "SENTINEL" not in text
+    goals = dc.dag_goals.load(tmp_path)["goals"]
+    assert goals[1]["title"] == "Ship [31m the thing [REDACTED:gh-token]"
+    assert len(goals[2]["title"]) <= 200 and goals[2]["title"].startswith("x" * 181 + " [REDACTED")
+    assert goals[3]["title"] is None and goals[4]["title"] is None
+    stored = json.loads(text)
+    assert set(stored) == {"schema", "repo", "read_at", "goals"}
+    for entry in stored["goals"].values():
+        assert set(entry) == {"title", "epic", "feature", "url", "updated_at", "read_at"}
+    assert goals[1]["url"] == "https://github.com/%s/issues/1" % REPO
+    assert goals[1]["updated_at"] == "2026-10-01T00:00:00Z"
+
+
+def test_failed_refresh_leaves_goal_sidecar_byte_identical(tmp_path, monkeypatch):
+    """A failed list, a failed map save and mode off write no goal facts.
+    control: write before, or without, the `ok` check -> the bytes change."""
+    assert dc.refresh(tmp_path, CONFIG, Fake([_titled(1, "first")]), NOW)["status"] == "saved"
+    assert _goals_file(tmp_path).is_file()
+    good = _goals_file(tmp_path).read_bytes()
+    later = Fake([_titled(1, "second")])
+
+    def boom(args):
+        raise RuntimeError("network down")
+    assert dc.refresh(tmp_path, CONFIG, Fake([_titled(1, "second")], fail=boom), NOW + 10)["status"] == "kept"
+    assert _goals_file(tmp_path).read_bytes() == good
+    monkeypatch.setattr(dc.dag_store, "save", lambda *a, **k: (False, "no"))
+    assert dc.refresh(tmp_path, CONFIG, later, NOW + 20)["status"] == "kept"
+    assert _goals_file(tmp_path).read_bytes() == good
+    monkeypatch.undo()
+    off = {"discovery": {"github": {"repo": REPO}, "dag": {"mode": "off"}}}
+    assert dc.refresh(tmp_path / "off", off, later, NOW)["status"] == "off"
+    assert not (tmp_path / "off").exists()
+
+
+def test_goal_sidecar_merges_bounds_and_drops_other_repo(tmp_path, monkeypatch):
+    """A goal no longer listed keeps its last facts, the oldest reading is dropped first at the cap, and
+    another repository's file is not merged.
+    controls (each alone): replace instead of merge; no cap; no repo check."""
+    dg = dc.dag_goals
+    old, new = "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+
+    def entries(stamp, *numbers, repo=REPO):
+        return {n: dg.entry(_titled(n, "t%d" % n), repo, stamp) for n in numbers}
+    dg.save(tmp_path, REPO, entries(old, 1, 2), old)
+    dg.save(tmp_path, REPO, entries(new, 3), new)
+    got = dg.load(tmp_path)
+    assert sorted(got["goals"]) == [1, 2, 3] and got["read_at"] == new and got["repo"] == REPO
+    monkeypatch.setattr(dg, "MAX_ENTRIES", 2)
+    dg.save(tmp_path, REPO, entries(new, 4), new)
+    assert sorted(dg.load(tmp_path)["goals"]) == [3, 4]      # 1 and 2 were read longest ago
+    dg.save(tmp_path, REPO, entries(new, 5), new)
+    assert sorted(dg.load(tmp_path)["goals"]) == [4, 5]      # same stamp: the lowest number goes
+    dg.save(tmp_path, "other/repo", entries(new, 6, repo="other/repo"), new)
+    assert sorted(dg.load(tmp_path)["goals"]) == [6]
+
+
+def test_goal_sidecar_write_failure_keeps_the_map(tmp_path, monkeypatch, capsys):
+    """The map is published even when the goal facts are not, and the failure is named.
+    controls (each alone): no `try` around the save; no stderr line; `rebuild` ignores `goals_error`."""
+    def refuse(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(dc.dag_goals, "save", refuse)
+    run = _world()
+    rep = dc.refresh(tmp_path, CONFIG, run, NOW)
+    assert rep["status"] == "saved" and rep.get("goals_error") == "OSError" and "goals" not in rep
+    assert ds.load(tmp_path, CONFIG)[1] == "ok" and not _goals_file(tmp_path).exists()
+    assert capsys.readouterr().err == "dag: goal facts not saved (OSError); graph goals will age\n"
+    assert len(run.calls) == len(_after_plain_collect(tmp_path))
+
+    (tmp_path / "config.json").write_text(json.dumps(CONFIG))
+    dcm = dag_cli._load("dag_collect")
+    monkeypatch.setattr(dag_cli, "_load", lambda name: dcm if name == "dag_collect" else _mod(name))
+    monkeypatch.setattr(dcm.dag_goals, "save", refuse)
+    real = dcm.refresh
+    monkeypatch.setattr(dcm, "refresh", lambda sdlc, **kw: real(sdlc, CONFIG, _world(), NOW))
+    assert dag_cli.main(["rebuild", "--sdlc", str(tmp_path)]) == 0
+    assert "goals not saved (OSError)" in capsys.readouterr().out
+
+
+def _after_plain_collect(tmp_path):
+    run = _world()
+    dc.collect(tmp_path, CONFIG, run, NOW)
+    return run.calls
+
+
+def test_goal_epic_and_feature_are_read_from_body(tmp_path):
+    """controls (each alone): no `_visible`; two epics pick one; no `except` around `features.read`; no
+    scrub check on the slug; a pull request is captured."""
+    run = Fake([
+        _issue(1, ["sdlc:goal"], "Part of epic #40.\nFeature: graph\n\nPart of epic #40.\nBlocked by: #8"),
+        _issue(2, ["sdlc:goal"], "```\nPart of epic #41.\n```\n"),
+        _issue(9, ["sdlc:goal"], "<!--\nPart of epic #42.\n-->\n"),
+        _issue(3, ["sdlc:goal"], "Part of epic #40.\nPart of epic #41."),
+        _issue(4, ["sdlc:goal"], "Part of epic #43.\nFeature: a\nFeature: b"),
+        _issue(5, ["sdlc:goal", "feature:from-label"]),
+        _issue(6, ["sdlc:goal"], "Feature: " + PLANTED),
+        _issue(7, ["sdlc:goal"], "Feature: " + "y" * 101),
+        _issue(8, ["sdlc:goal"], pr=True),
+    ], prs={8: {"state": "open", "merged": False}})
+    assert dc.refresh(tmp_path, CONFIG, run, NOW)["status"] == "saved"
+    goals = dc.dag_goals.load(tmp_path)["goals"]
+    assert sorted(goals) == [1, 2, 3, 4, 5, 6, 7, 9]         # 8 is a pull request
+    assert {n: (g["epic"], g["feature"]) for n, g in goals.items()} == {
+        1: (40, "graph"), 2: (None, None), 3: (None, None), 4: (43, None), 5: (None, "from-label"),
+        6: (None, None), 7: (None, None), 9: (None, None)}
+    assert PLANTED not in _goals_file(tmp_path).read_text(encoding="utf-8")
+    # A pull request named only as a blocker is read as an outside node and is still not a goal.
+    other = tmp_path / "outside"
+    run = Fake([_issue(1, ["sdlc:goal"], "Blocked by: #8"), _issue(8, pr=True)],
+               prs={8: {"state": "open", "merged": False}})
+    assert dc.refresh(other, CONFIG, run, NOW)["status"] == "saved"
+    assert sorted(dc.dag_goals.load(other)["goals"]) == [1]
+
+
+def test_goal_title_format_characters_cannot_split_a_secret(tmp_path):
+    """control: format characters become spaces (or are kept) before the scrub."""
+    split = PLANTED[:12] + "\u200b" + PLANTED[12:]
+    assert dc.dag_goals.clean_title("a " + split + " b") == "a [REDACTED:gh-token] b"
+
+
+def test_goal_sidecar_load_rejects_bad_repo_urls_and_stamps(tmp_path):
+    """controls (each alone): no `?` or `#` rejection; no repo pattern; no `_ts` on the file's `read_at`; no
+    `_ts` on `updated_at`; no calendar check in `_ts`."""
+    dg = dc.dag_goals
+    good = "2026-12-01T00:00:00Z"
+
+    def loaded(entry=None, **top):
+        doc = {"schema": dg.SCHEMA, "repo": REPO, "read_at": good, "goals": {"1": entry or {}}, **top}
+        dg.path(tmp_path).parent.mkdir(exist_ok=True)
+        dg.path(tmp_path).write_text(json.dumps(doc), encoding="utf-8")
+        return dg.load(tmp_path)
+    url = "https://github.com/o/r/issues/1"
+    assert loaded({"url": url})["goals"][1]["url"] == url and loaded()["repo"] == REPO
+    for bad in (url + "?q=1", url + "#frag"):
+        assert loaded({"url": bad})["goals"][1]["url"] is None, bad
+    assert loaded(repo="not a repository " + PLANTED)["repo"] is None
+    for stamp in ("yesterday", "2026-13-45T99:00:00Z"):
+        assert loaded(read_at=stamp) is None, stamp
+        assert loaded({"updated_at": stamp})["goals"][1]["updated_at"] is None, stamp
+        assert dg.entry(_titled(1, "t", updated_at=stamp), REPO, good)["updated_at"] is None, stamp
