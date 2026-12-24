@@ -524,3 +524,31 @@ def test_goal_epic_and_feature_are_read_from_body(tmp_path):
                prs={8: {"state": "open", "merged": False}})
     assert dc.refresh(other, CONFIG, run, NOW)["status"] == "saved"
     assert sorted(dc.dag_goals.load(other)["goals"]) == [1]
+
+
+def test_goal_title_format_characters_cannot_split_a_secret(tmp_path):
+    """control: format characters become spaces (or are kept) before the scrub."""
+    split = PLANTED[:12] + "\u200b" + PLANTED[12:]
+    assert dc.dag_goals.clean_title("a " + split + " b") == "a [REDACTED:gh-token] b"
+
+
+def test_goal_sidecar_load_rejects_bad_repo_urls_and_stamps(tmp_path):
+    """controls (each alone): no `?` or `#` rejection; no repo pattern; no `_ts` on the file's `read_at`; no
+    `_ts` on `updated_at`; no calendar check in `_ts`."""
+    dg = dc.dag_goals
+    good = "2026-12-01T00:00:00Z"
+
+    def loaded(entry=None, **top):
+        doc = {"schema": dg.SCHEMA, "repo": REPO, "read_at": good, "goals": {"1": entry or {}}, **top}
+        dg.path(tmp_path).parent.mkdir(exist_ok=True)
+        dg.path(tmp_path).write_text(json.dumps(doc), encoding="utf-8")
+        return dg.load(tmp_path)
+    url = "https://github.com/o/r/issues/1"
+    assert loaded({"url": url})["goals"][1]["url"] == url and loaded()["repo"] == REPO
+    for bad in (url + "?q=1", url + "#frag"):
+        assert loaded({"url": bad})["goals"][1]["url"] is None, bad
+    assert loaded(repo="not a repository " + PLANTED)["repo"] is None
+    for stamp in ("yesterday", "2026-13-45T99:00:00Z"):
+        assert loaded(read_at=stamp) is None, stamp
+        assert loaded({"updated_at": stamp})["goals"][1]["updated_at"] is None, stamp
+        assert dg.entry(_titled(1, "t", updated_at=stamp), REPO, good)["updated_at"] is None, stamp

@@ -1493,7 +1493,7 @@ def _collect_tests():
 
 D = _collect_tests()
 NOW = D.NOW
-TOKEN = D.TOKEN
+PLANTED = D.PLANTED
 SHALLOW_LINE = "change history is partial (shallow clone)"
 
 
@@ -1605,7 +1605,8 @@ GOOD_ENTRY = {"title": "Stored title", "epic": None, "feature": None, "url": "ht
     stored({"1": GOOD_ENTRY}) + " " * (16 * 1024 * 1024),
     stored(["1"]),
     "[1]",
-], ids=["bad-json", "schema", "oversized", "goals-list", "not-object"])
+    stored({"1": GOOD_ENTRY}, read_at="2026-13-45T99:00:00Z"),
+], ids=["bad-json", "schema", "oversized", "goals-list", "not-object", "impossible-date"])
 def test_damaged_goal_sidecar_reads_as_none_known(tmp_path, text):
     """controls (each alone): no size limit; no schema check; bad JSON raises."""
     root = repo(tmp_path, SIMPLE)
@@ -1620,7 +1621,7 @@ def test_hostile_sidecar_is_cleaned_before_the_graph(tmp_path):
     """controls (each alone): no re-clean of the title on load; no url check; no scrub check on the slug."""
     root = repo(tmp_path, SIMPLE)
     sidecar(root, stored({
-        "1": {**GOOD_ENTRY, "title": "bad\x1b\u202etitle " + TOKEN, "epic": 40, "feature": TOKEN,
+        "1": {**GOOD_ENTRY, "title": "bad\x1b\u202etitle " + PLANTED, "epic": 40, "feature": PLANTED,
               "body": "BODY-SENTINEL"},
         "2": {**GOOD_ENTRY, "url": "https://user:pw@example.com/x", "epic": 41},
         "3": {**GOOD_ENTRY, "url": "javascript:alert(1)", "epic": 42, "title": 5},
@@ -1801,3 +1802,51 @@ def test_shallow_clone_says_history_is_partial(tmp_path, capsys):
     run, frag = fragment(clones["full"], tmp_path, "g.json")
     assert SHALLOW_LINE not in run.out and SHALLOW_LINE not in cli(clones["full"], "status").out
     assert len(changed(frag)) == 3
+
+
+def put_map(root, nodes, edges_=(), repo_name=None):
+    map_on(root)
+    saved = D.ds.save(pathlib.Path(root) / ".sdlc", {"header": {"repo": repo_name or D.REPO}, "nodes": nodes,
+                                                    "edges": list(edges_)}, D.CONFIG)
+    assert saved == (True, "ok")
+
+
+@posix_only
+def test_only_stated_map_facts_reach_the_graph(tmp_path):
+    """controls (each alone): any mapped state is copied; a number of unknown state counts as known; a goal
+    may block itself; an edge needs no `updated_at`."""
+    root = repo(tmp_path, SIMPLE)
+    put_map(root, [{"number": 1, "kind": "issue", "state": "open"}, {"number": 9, "kind": "issue", "state": "unknown"}],
+            [{"blocker": 1, "blocked": 1, "source": "body"}])
+    sidecar(root, stored({"1": GOOD_ENTRY, "2": {**GOOD_ENTRY, "updated_at": None, "epic": 40}}))
+    touch(root, "only the map names it, state unread (#9)", "a.py")
+    run, frag = fragment(root, tmp_path)
+    assert node(frag, "Goal:proj#1")["state"] == "open" and "state" not in node(frag, "Goal:proj#9")
+    assert changed(frag) == set() and edges(frag, "blocked_by") == set() and edges(frag, "part_of") == set()
+    assert run.counts("unresolved") == {"goal_no_anchor": 1}
+
+
+@posix_only
+def test_goals_of_another_repository_are_not_attached(tmp_path):
+    """controls (each alone): no repository check on the goal facts; none on the map; the comparison is case
+    sensitive; a file that names no repository is compared."""
+    root = repo(tmp_path, SIMPLE)
+    put_map(root, [{"number": 1, "kind": "issue", "state": "open"}, {"number": 2, "kind": "issue", "state": "open"}],
+            [{"blocker": 2, "blocked": 1, "source": "body"}], repo_name="old/repo")
+    sidecar(root, stored({"3": GOOD_ENTRY}, repo="old/repo"))
+    run, frag = fragment(root, tmp_path)
+    assert run.line("goals") == "none known"
+    assert not [n for n in frag["nodes"] if n["type"] == "Goal"]
+    for n, same in enumerate((D.REPO.upper(), None)):
+        sidecar(root, stored({"3": GOOD_ENTRY}, repo=same))
+        run, frag = fragment(root, tmp_path, "same%d.json" % n)
+        assert node(frag, "Goal:proj#3")["name"] == "Stored title", same
+
+
+def test_a_failing_history_call_reads_nothing():
+    """control: no return code check on `git log`."""
+    def failing(args):
+        return subprocess.CompletedProcess(args, 1, b"", b"")
+    lines = G._load("graph_goals", G.SCRIPTS).changes(None, failing, {"sidecar": None, "map": None}, False)
+    assert lines == ["history: walked from HEAD (no origin default branch); unmerged commits may count",
+                     "history: not read"]

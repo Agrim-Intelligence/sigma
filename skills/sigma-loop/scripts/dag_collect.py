@@ -36,6 +36,7 @@ at the hard cap. Outside numbers cost one read each: at 10x (250) a rebuild make
 the periodic refresh stays at 25 at any size. The list pages dominate nothing there: about 20 per list at the cap.
 Not measured against a real repository here; that run is owner-gated.
 """
+import functools
 import importlib.util
 import pathlib
 import re
@@ -270,12 +271,11 @@ def collect(sdlc, config, run=None, now=None, previous=None, cap=LIST_CAP, outsi
         return rep
     nodes, edges, goals, stamp = {}, [], {}, _iso(now)
 
-    def remember(item):                                 # never a pull request: the lists drop them
-        if isinstance(item.get("number"), int):
-            goals[item["number"]] = dag_goals.entry(item, repo or None, stamp)
+    def remember(number, item):                         # never a pull request: the lists drop them
+        goals[number] = dag_goals.entry(item, repo or None, stamp)
 
     for num, it in sorted(items.items()):
-        remember(it)
+        remember(num, it)
         names = _names(it)
         node = {"number": num, "kind": "issue", "state": "open",
                 "life": _life(names, labels, in_progress), "prio": _prio(names, prefix, aliases),
@@ -299,7 +299,8 @@ def collect(sdlc, config, run=None, now=None, previous=None, cap=LIST_CAP, outsi
             nodes[num] = known[num]
         elif reads < limit:
             reads += 1
-            nodes[num], _ok = _outside(counted, repo, num, now, (labels, in_progress, prefix, aliases), remember)
+            nodes[num], _ok = _outside(counted, repo, num, now, (labels, in_progress, prefix, aliases),
+                                       functools.partial(remember, num))
         else:
             rep["unread"].append(num)
             nodes[num] = {"number": num, "kind": "issue", "state": "unknown", "life": "none",

@@ -10,6 +10,7 @@ Cost and scale: the whole file is read and rewritten on each saved refresh, at m
 (oldest reading dropped first), so it stops growing there. Entries for closed goals keep their last title
 until they are dropped. Stdlib only.
 """
+import datetime
 import importlib.util
 import json
 import pathlib
@@ -49,7 +50,9 @@ def clean_title(value):
     first could leave half a secret that no pattern matches."""
     if not isinstance(value, str):
         return None
-    text = "".join(" " if unicodedata.category(c).startswith("C") else c for c in value)
+    # Format characters are removed, not spaced: a zero-width space would split a secret past the patterns.
+    text = "".join(" " if unicodedata.category(c).startswith("C") else c
+                   for c in value if unicodedata.category(c) != "Cf")
     return scrub.scrub(" ".join(text.split()))[:MAX_TITLE] or None
 
 
@@ -58,7 +61,14 @@ def _number(value):
 
 
 def _ts(value):
-    return value if isinstance(value, str) and _TS.match(value) else None
+    """A stamp of that shape that is also a real date and time, else None."""
+    if not isinstance(value, str) or not _TS.match(value):
+        return None
+    try:
+        datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return value
 
 
 def _slug(value):

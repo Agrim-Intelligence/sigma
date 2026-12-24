@@ -139,7 +139,8 @@ counted `goal_no_anchor`.
 Limits: titles exist only with the map on and a GitHub source; a goal never listed while open has no title; a
 goal gone from the open lists has no `state`; a machine that takes the map from the ledger snapshot gets no
 titles; only a full refresh updates them, so the printed age is the file's own. The file keeps at most 5,000
-goals, the longest unread dropped first. A failed refresh leaves it as it was; a failed write of it prints
+goals, the longest unread dropped first. A file or map written for another repository than the configured
+one is ignored. A failed refresh leaves it as it was; a failed write of it prints
 `dag: goal facts not saved` and keeps the map. A missing, damaged or over 16 MiB file reads as `none known`.
 
 **`changed` edges** (Goal to File) come from first-parent history up to the merge base with `origin/HEAD`,

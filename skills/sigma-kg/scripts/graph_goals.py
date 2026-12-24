@@ -43,11 +43,29 @@ _TRACKED = re.compile(r"\.sdlc/(?:acceptance/([0-9]{1,9})\.md|evidence/goals/([0
 
 # ------------------------------------------------------------------------------------------------ goals
 
+def _configured_repo(sdlc):
+    try:
+        return dag_store._cfg(sdlc, None)["discovery"]["github"]["repo"]
+    except Exception:                                   # noqa: BLE001 - none configured
+        return None
+
+
+def _other_repo(configured, stated):
+    """True when both name a repository and they differ. GitHub names ignore case."""
+    return isinstance(configured, str) and isinstance(stated, str) and configured.lower() != stated.lower()
+
+
 def read(checkout, now):
-    """`{sidecar, map, age}` from the main checkout's files. A missing or damaged file is None."""
+    """`{sidecar, map, age}` from the main checkout's files. A missing or damaged file is None, and so is one
+    written for another repository than the configured one: its numbers name other issues."""
     sdlc = checkout.main / ".sdlc"
     sidecar = dag_goals.load(sdlc)
     found, _why = dag_store.load(sdlc)
+    configured = _configured_repo(sdlc)
+    if sidecar and _other_repo(configured, sidecar["repo"]):
+        sidecar = None
+    if found and _other_repo(configured, found["header"].get("repo")):
+        found = None
     age = None
     if sidecar:
         age = max(0, int(now - dag_store.parse_ts(sidecar["read_at"])))
