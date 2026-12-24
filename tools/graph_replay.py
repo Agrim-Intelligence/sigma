@@ -951,7 +951,7 @@ def cmd_control(args):
 
         def untracked():
             _prepare(clone, base)
-            _write(".sdlc/plans/answers.md")
+            _write(str(pathlib.Path(".sdlc", "plans", "answers.md")))
             return base
 
         def after():

@@ -184,7 +184,7 @@ python3 tools/graph_replay.py run      --source FULL --tip TIP --snapshot SNAP -
 
 `FULL` is a full clone made for this (a shallow or partial one is refused). `snapshot` is the only step that
 uses the network (`gh api`, GET); its file holds issue text and stays in a scratch directory. `--out` must be
-outside this repository. Linux or macOS with Python 3.10 or newer.
+outside this repository. POSIX only, Python 3.10 or newer; tried only on Linux with 3.13.
 
 `run` appends each finished goal to `DIR/goals.jsonl`, stops after `--max-seconds` (default 6000, exit 4) and,
 run again with the same `--out`, skips what is finished. A changed rule, tool, loaded script or snapshot is
