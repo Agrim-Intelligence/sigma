@@ -88,7 +88,7 @@ def make_root(tmp_path, mutate=None, name="root"):
         assert text.count(old) == 1, "mutation target not found exactly once: %r" % old
         text = text.replace(old, new)
     (root / "tools" / "graph_replay.py").write_text(text, encoding="utf-8")
-    for part in ("sigma-kg", "sigma-loop"):
+    for part in ("sigma-kg", "sigma-loop", "sigma-init"):     # sigma-init: decisions.py loads architecture_doc.py
         shutil.copytree(ROOT / "skills" / part / "scripts", root / "skills" / part / "scripts",
                         ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(ROOT / "skills" / "sigma-kg" / "schema", root / "skills" / "sigma-kg" / "schema")

@@ -40,3 +40,4 @@
 {"actor": "loop", "exit": "4", "goal": "2489", "kind": "verify_run", "thread": "main", "ts": "2026-12-24T16:56:32.255Z"}
 {"actor": "loop", "gate": "risk_migration", "goal": "2489", "kind": "gate", "thread": "main", "ts": "2026-12-24T16:56:46.263Z", "verdict": "absent", "why": "risk-detect trigger fired (migration); no risk-skill verdict recorded"}
 {"actor": "loop", "exit": "1", "goal": "2489", "kind": "verify_run", "ms": "6114932", "ok": "False", "thread": "main", "ts": "2026-12-24T18:39:52.542Z"}
+{"actor": "loop", "exit": "1", "goal": "2489", "kind": "verify_run", "ms": "5942131", "ok": "False", "thread": "main", "ts": "2026-12-24T21:20:11.019Z"}
