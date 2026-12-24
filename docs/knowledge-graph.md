@@ -122,6 +122,10 @@ in the graph; untracked files are counted and not read. Two builds of the same t
 | 3 | partial, `covered N of M` files: over the memory budget (while parsing, assembling, validating or serialising), or a file too large for it; nothing is written to `--out` |
 | 4 | `--out` could not be written (missing folder, not a regular file, full disk); what was there is left as it was |
 
+Whether the graph should push function candidates at a goal is measured, not assumed:
+[the method and stop rule](graph-measurement.md), written before the first run. No run has been made, so there is
+no verdict.
+
 ### Asking it a narrow question
 
 ```

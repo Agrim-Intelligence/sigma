@@ -3673,6 +3673,46 @@
       "risk": "medium"
     },
     {
+      "path": "tools/graph_replay.py",
+      "function": "_finished",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "run by hand, never by Sigma; explicit run command; goals.jsonl under the caller-supplied --out, refused inside this repository's main working tree",
+      "risk": "medium"
+    },
+    {
+      "path": "tools/graph_replay.py",
+      "function": "_write",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "run by hand, never by Sigma; explicit control command; planted files only inside the private clone the tool made under the system temp directory",
+      "risk": "medium"
+    },
+    {
+      "path": "tools/graph_replay.py",
+      "function": "cmd_run",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "run by hand, never by Sigma; explicit run command, refused unless the rule and code are committed; the caller-supplied --out, refused inside this repository's main working tree",
+      "risk": "medium"
+    },
+    {
+      "path": "tools/graph_replay.py",
+      "function": "cmd_snapshot",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "run by hand, never by Sigma; explicit snapshot command; the caller-supplied --out, refused inside this repository's main working tree",
+      "risk": "medium"
+    },
+    {
+      "path": "tools/graph_replay.py",
+      "function": "scratch_clone",
+      "rule": "fs-rmtree",
+      "count": 1,
+      "gate": "run by hand, never by Sigma; removes only the temporary directory it created with tempfile.mkdtemp()",
+      "risk": "high"
+    },
+    {
       "path": "tools/kg_control.py",
       "function": "_repo",
       "rule": "fs-write",

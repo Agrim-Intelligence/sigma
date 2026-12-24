@@ -372,6 +372,11 @@ LANDING HELPERS (#931): `merge_pr_pinned` and `create_pr_nondraft` are in the sc
 | tools/build_public_tree.py | materialise | fs-write | 2 | ungated | medium |
 | tools/build_public_tree.py | write_report | fs-remove | 1 | ungated | high |
 | tools/goal433_attack.py | main | fs-write | 14 | explicit evidence harness; refuses an output outside the requested repository, writes fixtures only in its TemporaryDirectory, and tests/test_goal433_attack.py verifies the documented invocation | medium |
+| tools/graph_replay.py | _finished | fs-write | 1 | run by hand, never by Sigma; explicit run command; goals.jsonl under the caller-supplied --out, refused inside this repository's main working tree | medium |
+| tools/graph_replay.py | _write | fs-write | 2 | run by hand, never by Sigma; explicit control command; planted files only inside the private clone the tool made under the system temp directory | medium |
+| tools/graph_replay.py | cmd_run | fs-write | 2 | run by hand, never by Sigma; explicit run command, refused unless the rule and code are committed; the caller-supplied --out, refused inside this repository's main working tree | medium |
+| tools/graph_replay.py | cmd_snapshot | fs-write | 2 | run by hand, never by Sigma; explicit snapshot command; the caller-supplied --out, refused inside this repository's main working tree | medium |
+| tools/graph_replay.py | scratch_clone | fs-rmtree | 1 | run by hand, never by Sigma; removes only the temporary directory it created with tempfile.mkdtemp() | high |
 | tools/kg_control.py | _repo | fs-write | 7 | ungated | medium |
 | tools/kg_control.py | _write_builder | fs-write | 2 | ungated | medium |
 | tools/kg_control.py | main | fs-write | 2 | ungated | medium |
