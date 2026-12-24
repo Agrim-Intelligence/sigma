@@ -48,7 +48,7 @@ MAX_EVIDENCE, MAX_CAPABILITIES, MAX_TEXT, MAX_DOC_LINE = 8, 20, 2000, 200
 #: sysgraph's limit for an id's name part. It is below its evidence path limit, so it covers both.
 MAX_ID_REST = 500
 #: An open that failed because the path is no longer what the listing saw.
-CHANGED_ERRNOS = (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.ENXIO)
+CHANGED_ERRNOS = (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.ENXIO, errno.EOPNOTSUPP)
 
 #: Tracked code in a language this has no parser for, counted by extension. Docs and data are not languages.
 LANGUAGES = {".sh": "sh", ".bash": "sh", ".zsh": "sh", ".ps1": "powershell", ".js": "js", ".jsx": "js",
@@ -425,9 +425,9 @@ class Graph:
             self.modules.setdefault("/".join(parts[i:]), []).append(path)
 
     def _at(self, base, parts):
-        """The module `parts` under directory `base`: a .py file, else a package."""
+        """The module `parts` under directory `base`: a package, else a .py file."""
         stem = "/".join([base] * bool(base) + list(parts))
-        names = [stem + ".py", stem + "/__init__.py"] if parts else [posixpath.join(base, "__init__.py")]
+        names = [stem + "/__init__.py", stem + ".py"] if parts else [posixpath.join(base, "__init__.py")]
         return next((name for name in names if name in self.paths), None)
 
     def _absolute(self, directory, parts):
@@ -444,6 +444,13 @@ class Graph:
             return "ambiguous_import", None
         return ("missing_import" if parts[0] in self.local_names else "external"), None
 
+    def _from(self, module, name):
+        """The file `from X import name` reaches when X is the file `module`: `name`'s own module if X is a
+        package that holds it, else X. Nothing outside X is searched."""
+        if name and posixpath.basename(module) == "__init__.py":
+            return self._at(posixpath.dirname(module), [name]) or module
+        return module
+
     def _targets(self, path, imported):
         directory = posixpath.dirname(path)
         parts = imported["module"].split(".") if imported["module"] else []
@@ -454,17 +461,22 @@ class Graph:
                 yield "missing_import", None
                 return
             base = "/".join(up[:len(up) - imported["level"] + 1])
+            own = self._at(base, parts)
             for name in names:
-                found = (name and self._at(base, parts + [name])) or self._at(base, parts)
+                found = self._from(own, name) if own else name and self._at(base, parts + [name])
                 yield ("file", found) if found else ("missing_import", None)
             return
+        own = self._absolute(directory, parts)
         for name in names:
-            if name:
+            if own[0] == "file":
+                yield "file", self._from(own[1], name)
+                continue
+            if name:                            # X is no file here: a folder with no __init__.py
                 outcome = self._absolute(directory, parts + [name])
                 if outcome[0] in ("file", "ambiguous_import"):
                     yield outcome
                     continue
-            yield self._absolute(directory, parts)
+            yield own
 
     def _imports(self, f):
         for imported in f["facts"]["imports"]:

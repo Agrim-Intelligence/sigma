@@ -51,3 +51,12 @@
 {"actor": "loop", "exit": "1", "goal": "2488", "kind": "verify_run", "ms": "4896259", "ok": "False", "thread": "main", "ts": "2026-12-23T20:49:30.847Z"}
 {"actor": "loop", "exit": "0", "goal": "2488", "kind": "verify_run", "ms": "5331737", "ok": "True", "thread": "main", "ts": "2026-12-23T22:44:31.897Z"}
 {"actor": "loop", "exit": "0", "goal": "2488", "kind": "verify_run", "ms": "5177887", "ok": "True", "thread": "main", "ts": "2026-12-24T00:14:26.667Z"}
+{"actor": "loop", "goal": "2488", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-24T00:15:21.748Z"}
+{"actor": "agent", "goal": "2488", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "reviewer", "thread": "main", "ts": "2026-12-24T00:15:21.983Z"}
+{"actor": "loop", "gate": "post_review", "goal": "2488", "kind": "gate", "thread": "main", "ts": "2026-12-24T00:19:07.801Z", "verdict": "block", "why": "Two tests in tests/test_graph.py should fail on macOS (non-UTF-8 file name is rejected by APFS; opening a socket returns EOPNOTSUPP, missing from CHANGED_ERRNOS). Also: from X import name can resolve to an unrelated suffix match when X resolves directly; unparsed-languages docs overstate coverage."}
+{"actor": "agent", "goal": "2488", "kind": "agent_done", "phase": "review", "result": "block", "role": "reviewer", "thread": "main", "ts": "2026-12-24T00:19:08.023Z"}
+{"actor": "loop", "agent_id": "a5cab519f5dc3d29d", "cost": "unavailable", "goal": "2488", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T00:19:08.260Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2488", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-24T00:19:08.559Z"}
+{"actor": "agent", "goal": "2488", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T00:19:08.819Z"}
+{"actor": "agent", "goal": "2488", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T00:24:52.801Z"}
+{"actor": "loop", "agent_id": "a5519404a7a162fff", "cost": "unavailable", "goal": "2488", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T00:24:53.060Z", "verified": "transcript"}

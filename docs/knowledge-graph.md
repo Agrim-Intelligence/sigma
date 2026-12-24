@@ -154,10 +154,14 @@ reports `locked` while a build holds the store exclusively, or holds it without 
 - Memory budget: half of the machine's available memory at start (cgroup limits included). A file whose size
   times 100 does not fit in what is left is skipped. There is no time limit.
 - Assembly is all in memory, and each build reads and hashes every `.py`, plan and research file.
-- Only Python is parsed. Other code is counted by language under `unparsed languages`; other files are `File`
-  nodes only. No `calls` or `tested_by` edges, decisions, issue titles or `changed` edges yet.
+- Only Python is parsed; every other file is a `File` node only. `unparsed languages` counts, by extension, the
+  other code in a fixed table (`LANGUAGES` in `graph.py`): shell, PowerShell, JavaScript, TypeScript, Go, Rust,
+  Java, Kotlin, Scala, Ruby, PHP, C, C++, C#, Swift, Objective-C, Lua, Perl, R, SQL and `.pyi`. A file with any
+  other extension, or none, is not counted there, even if it is code (`.vue`, `.dart` or a script with no
+  extension). No `calls` or `tested_by` edges, decisions, issue titles or `changed` edges yet.
 - Imports are resolved from the source text: beside the file, then the checkout root, then the standard
-  library, then the only path that ends that way. `sys.path` changes are not followed.
+  library, then the only path that ends that way; a package wins over a module of the same name. When `X` in
+  `from X import name` is found, `name` is looked for only inside `X`. `sys.path` changes are not followed.
 - A backticked word in a plan's Files section that has a `/` or an extension is read as a path, so
   `module.function` there is counted under `planned_path`.
 - A file is opened without following any link and read no further than its listed size. One that changed between

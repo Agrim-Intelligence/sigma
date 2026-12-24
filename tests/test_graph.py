@@ -5,6 +5,7 @@ memory reading or a seam call `build` in this process. On a host with no `fcntl`
 refusal instead.
 """
 import contextlib
+import errno
 import functools
 import importlib.util
 import json
@@ -242,8 +243,14 @@ def test_hostile_files_are_counted_not_fatal(tmp_path):
     outside = tmp_path / "outside"
     write(outside, {"inner.py": "def secret():\n    pass\n"})
     (root / "link.py").symlink_to(outside / "inner.py")
-    with open(os.path.join(os.fsencode(str(root)), b"\xff.py"), "wb"):
-        pass
+    not_utf8 = 1                                # APFS rejects the name; `bad_path` is asserted below anyway
+    try:
+        with open(os.path.join(os.fsencode(str(root)), b"\xff.py"), "wb"):
+            pass
+    except OSError as exc:
+        if exc.errno != errno.EILSEQ:
+            raise
+        not_utf8 = 0
     git(root, "add", "link.py", ".")
     git(root, "update-index", "--add", "--cacheinfo", "160000,%s,sub" % git(root, "rev-parse", "HEAD").strip())
     git(root, "commit", "-qm", "hostile")
@@ -255,7 +262,7 @@ def test_hostile_files_are_counted_not_fatal(tmp_path):
     (root / "dir").symlink_to(outside)
 
     run, frag = fragment(root, tmp_path)
-    assert run.counts("skipped") == {"symlink": 1, "submodule": 1, "bad_path": 6, "missing": 1, "not_regular": 1,
+    assert run.counts("skipped") == {"symlink": 1, "submodule": 1, "bad_path": 5 + not_utf8, "missing": 1, "not_regular": 1,
                                      "outside_root": 1, "long_qualname": 1}
     assert run.line("does not parse") == "broken.py, deep.py, nul.py"
     names = [n["name"] for n in frag["nodes"]]
@@ -833,6 +840,40 @@ def test_unresolved_and_unparsed_are_counted(tmp_path):
 
 
 @posix_only
+def test_a_from_import_stays_under_the_module_it_names(tmp_path):
+    """`from X import name`: once X is a file of this tree, `name` is looked for only inside it."""
+    files = {
+        # X is a module: its names are attributes, whatever else ends in X/name.
+        "util.py": "", "helper.py": "", "vendor/util/helper.py": "", "main.py": "from util import helper\n",
+        # X is a package without that submodule, or with it.
+        "pkg/__init__.py": "", "a/pkg/thing.py": "", "pkg/real.py": "",
+        "no_sub.py": "from pkg import thing\n", "has_sub.py": "from pkg import real\n",
+        # X is found only as the one path that ends that way.
+        "src/lone/__init__.py": "", "src/lone/inside.py": "", "b/lone/other.py": "",
+        "suffix_no.py": "from lone import other\n", "suffix_yes.py": "from lone import inside\n",
+        # Relative: the same rule.
+        "r/mod.py": "", "r/mod/leaf.py": "", "r/use.py": "from .mod import leaf\n",
+        # A folder with no __init__.py is still looked in.
+        "ns/m.py": "", "space.py": "from ns import m\n",
+        "r/spc/n.py": "", "r/rel.py": "from .spc import n\n",
+        # A package wins over a module of the same name, as it does in Python.
+        "both.py": "", "both/__init__.py": "", "both/part.py": "",
+        "sub.py": "from both import part\n", "plain.py": "import both\n",
+    }
+    _run, frag = fragment(repo(tmp_path, files), tmp_path)
+    found = {}
+    for source, target in edges(frag, "imports"):
+        found.setdefault(source[len("proj/"):], set()).add(target[len("proj/"):])
+    assert found == {
+        "main.py": {"util.py"},
+        "no_sub.py": {"pkg/__init__.py"}, "has_sub.py": {"pkg/real.py"},
+        "suffix_no.py": {"src/lone/__init__.py"}, "suffix_yes.py": {"src/lone/inside.py"},
+        "r/use.py": {"r/mod.py"},
+        "space.py": {"ns/m.py"}, "r/rel.py": {"r/spc/n.py"},
+        "sub.py": {"both/part.py"}, "plain.py": {"both/__init__.py"}}
+
+
+@posix_only
 def test_declared_loader_names_resolve(tmp_path):
     files = {
         "s/main.py": ('_load("helper")\n_load("only.py")\n_load("dup")\n_load("nothing")\n_load(name)\n'
@@ -1195,6 +1236,22 @@ def test_a_path_swapped_after_listing_is_not_read(tmp_path, capsys, monkeypatch)
         assert run.line("not read") == "d/v.py", name
         names = {n["name"] for n in json.loads(out.read_bytes())["nodes"]}
         assert "d/v.py" in names and "b" in names and not {"v", "s", "grown"} & names, (name, names)
+
+
+@posix_only
+def test_an_open_refused_as_not_supported_is_counted_as_changed(tmp_path, capsys, monkeypatch):
+    """macOS answers EOPNOTSUPP to opening a socket that took a file's place; Linux answers ENXIO."""
+    root = repo(tmp_path, SIMPLE)
+    real = os.open
+
+    def refuse(path, flags, *args, **kwargs):
+        if path == "a.py" and kwargs.get("dir_fd") is not None:
+            raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP))
+        return real(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse)
+    run = inproc(capsys, root)
+    assert run.code == 0 and run.counts("skipped") == {"changed": 1}, run.out
 
 
 @posix_only
