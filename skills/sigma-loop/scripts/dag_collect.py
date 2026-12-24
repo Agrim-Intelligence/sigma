@@ -4,6 +4,10 @@
 `dag_store` schema (nodes, edges, header) and the call counts by class. `refresh(...)` runs it under
 the refresh lock and publishes through `dag_store.save`. `dag.py rebuild` is the command line.
 
+Goal facts (#2491). The stored map holds no titles. From the same payloads, at no extra call, `collect`
+also derives each listed or outside issue's title, epic, feature and URL, and `refresh` writes them to the
+`dag_goals` sidecar after a saved map. A failed sidecar write keeps the map and is named on stderr.
+
 What it reads. Open issues for five label sets (goal, blocked, blocking, parked, follow-up), each its
 own list, through `gh_api.list_issues` (so `sources.fetch_issues_rest`): no assignee argument is ever
 sent, because the map is about structure, not about one owner; each listed issue's own assignees
@@ -32,9 +36,11 @@ at the hard cap. Outside numbers cost one read each: at 10x (250) a rebuild make
 the periodic refresh stays at 25 at any size. The list pages dominate nothing there: about 20 per list at the cap.
 Not measured against a real repository here; that run is owner-gated.
 """
+import functools
 import importlib.util
 import pathlib
 import re
+import sys
 import time
 
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -49,6 +55,7 @@ dag_store = _load("dag_store")
 dag_core = _load("dag_core")
 gh_api = _load("gh_api")
 blockers = _load("blockers")
+dag_goals = _load("dag_goals")
 blocker_scan = dag_core.blocker_scan
 discovery = dag_core.discovery
 
@@ -170,10 +177,11 @@ def keep_open_fields(node, item, ctx):
         node["assignees"] = _assignees(item)
 
 
-def _outside(run, repo, number, now, ctx=None):
+def _outside(run, repo, number, now, ctx=None, sink=None):
     """`(node, ok)` for one number outside the lists. Unreadable is `unknown`, never a guess. `ctx` is the
     `(labels, in_progress, prefix, aliases)` the listed nodes use: an OPEN issue then keeps its assignees,
-    priority and life from the payload already read (#1994); a closed one gains nothing."""
+    priority and life from the payload already read (#1994); a closed one gains nothing. `sink` receives the
+    payload when it is an issue, never a pull request."""
     node = {"number": number, "kind": "issue", "state": "unknown", "life": "none", "prio": None,
             "in_corpus": False, "read_at": _iso(now)}
     try:
@@ -185,6 +193,8 @@ def _outside(run, repo, number, now, ctx=None):
         node["state"] = "closed" if item.get("state") == "closed" else "open"
         if ctx is not None:
             keep_open_fields(node, item, ctx)
+        if sink is not None:
+            sink(item)
         return node, True
     node["kind"] = "pr"
     try:
@@ -259,8 +269,13 @@ def collect(sdlc, config, run=None, now=None, previous=None, cap=LIST_CAP, outsi
     if any(sizes.values()) and (not sizes.get("goal") or not items):   # PROVISIONAL (owner to ratify): goals never empty alone
         rep["last_error"] = "EmptyList"
         return rep
-    nodes, edges = {}, []
+    nodes, edges, goals, stamp = {}, [], {}, _iso(now)
+
+    def remember(number, item):                         # never a pull request: the lists drop them
+        goals[number] = dag_goals.entry(item, repo or None, stamp)
+
     for num, it in sorted(items.items()):
+        remember(num, it)
         names = _names(it)
         node = {"number": num, "kind": "issue", "state": "open",
                 "life": _life(names, labels, in_progress), "prio": _prio(names, prefix, aliases),
@@ -284,13 +299,14 @@ def collect(sdlc, config, run=None, now=None, previous=None, cap=LIST_CAP, outsi
             nodes[num] = known[num]
         elif reads < limit:
             reads += 1
-            nodes[num], _ok = _outside(counted, repo, num, now, (labels, in_progress, prefix, aliases))
+            nodes[num], _ok = _outside(counted, repo, num, now, (labels, in_progress, prefix, aliases),
+                                       functools.partial(remember, num))
         else:
             rep["unread"].append(num)
             nodes[num] = {"number": num, "kind": "issue", "state": "unknown", "life": "none",
                           "prio": None, "in_corpus": False}
-    stamp = _iso(now)
     rep["partial"] = partial
+    rep["goals"] = goals
     rep["map"] = {"header": {"repo": repo or None, "built_at": stamp, "refreshed_at": stamp,
                              "last_ok_at": stamp, "last_error": None, "partial": partial,
                              "cursor": None, "etag": None, "checked_at": None},
@@ -321,6 +337,7 @@ def refresh(sdlc, config=None, run=None, now=None, cap=LIST_CAP, outside_max=Non
                     "last_error": None, "partial": False}
         previous, _why = dag_store.load(sdlc, config)
         rep = collect(sdlc, config, run, now, previous, cap, outside_max)
+        goals = rep.pop("goals", None)
         if rep["map"] is None:
             rep["status"] = "kept"
             return rep
@@ -328,4 +345,10 @@ def refresh(sdlc, config=None, run=None, now=None, cap=LIST_CAP, outside_max=Non
         rep["status"] = "saved" if ok else "kept"
         if not ok:
             rep["last_error"] = "SaveFailed"
+            return rep
+        try:
+            dag_goals.save(sdlc, _gh(config).get("repo") or None, goals or {}, rep["map"]["header"]["built_at"])
+        except Exception as exc:                        # noqa: BLE001 - the map is published; say what is not
+            rep["goals_error"] = type(exc).__name__
+            sys.stderr.write("dag: goal facts not saved (%s); graph goals will age\n" % rep["goals_error"])
         return rep
