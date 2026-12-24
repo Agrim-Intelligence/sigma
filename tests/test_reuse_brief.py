@@ -531,3 +531,15 @@ def test_an_unknown_phase_is_a_usage_error(tmp_path):
     assert m.USAGE.startswith("usage: reuse.py check-research ")
     with pytest.raises(ValueError):
         m.brief(str(sdlc), GOAL, "bogus")
+
+
+def test_research_brief_asks_for_a_candidate_lookup(tmp_path, monkeypatch):
+    sdlc, _, _ = _project_with_head(tmp_path)
+    m = _reuse()
+    _stub(m, monkeypatch)
+    text = _brief(m, sdlc, GOAL, now=NOW)
+    assert 'reuse.py candidates .sdlc "7" "<capability>"' in text
+    assert "use the row's Capability text" in text
+    assert "**Candidates:** RU-<n>: <qualname> (<path>)" in text
+    assert "name `<qualname>` in that row's Reason" in text
+    assert len(text) <= MAX

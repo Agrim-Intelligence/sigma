@@ -104,8 +104,11 @@ functions name, the paths each plan's `## Files` section names (`planned`) and t
 record's reuse table marks `reuse` or `extend` (`reused`), and every ADR and PDR file with what it governs and
 supersedes ([below](#decision-records-in-the-graph)). Those edges cite a file, a line, that file's
 git blob id and HEAD's commit time. It also holds [goals and what they changed](#goals-and-what-they-changed),
-whose edges cite a commit id or an issue URL. Nothing runs it for you, and it does not need
-`knowledge_graph.enabled`.
+whose edges cite a commit id or an issue URL. It does not need
+`knowledge_graph.enabled`. Besides your own commands, `reuse.py candidates`
+and `check-research --at-research` (only for a report with a `new` row) build it, which may update the ignored fact store
+([existing functions before new ones](reuse-and-test-design.md#existing-functions-before-new-ones)).
+
 
 ```
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build

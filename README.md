@@ -345,7 +345,8 @@ different thing: where `verify.enforce` is on, it excuses only the test-first pr
 test cannot see, and it is not a waiver of any phase.
 
 At each phase boundary the loop runs `phase_report.py start` and `phase_report.py end`; `end` prints
-the phase's cost line (or says why the host cannot report one). No cost line means those two commands
+the phase's cost line (or says why the host cannot report one). Totals per merged goal and host come
+from `phase_report.py cost --all` ([Cost per merged goal](docs/running-the-loop.md#cost-per-merged-goal)). No cost line means those two commands
 did not run or the host hid their output; `loop.py phases .sdlc <goal>` shows from the action log
 which phases were recorded. After a merge, `loop.py reconcile-merges .sdlc` prints nothing when there is nothing
 left to record, and that silence is success; a newly merged goal prints exactly one line such as

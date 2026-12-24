@@ -57,6 +57,13 @@ at this boundary)`: 51 characters, most prominent position, no information, fore
 announces a state and carries no measurement; it is an announcement, not an event. `start_lines`
 holds the argument, and the `⚪` stays with it.
 
+`cost --all [sdlc_dir] [--by goal|host|model] [--window N]` (#619) is a read-only report, not a
+phase boundary: cost per merged goal per host from the journal, with the rules in `cost_rollup.py`.
+It needs `journal.enabled`, writes nothing and calls no model or GitHub. The per-goal form
+`cost <dir> <goal>` is not built. Two double counts are known and not reconciled: a hand-reported
+`loop.py spend` that restates a measured attempt, and re-running a markerless `end`, which writes a
+second id-less `phase` + `spend` pair that is summed again.
+
 DO NOT NARRATE THE NOT-KNOWING. That is the rule both halves come from, and it is #2100's `✅`
 finding applied to words: an absence is not a fact worth a clause. `end_facts` therefore names the
 phase the standing SDLC actually puts next rather than declaring an ignorance the same sentence
@@ -1768,7 +1775,7 @@ def step_lines(ref, phase, tier, title, step_num, step_total, brief, host_model=
 
 
 _VALUE_FLAGS = ("--model", "--host-model", "--requested-model", "--agent-id", "--title",
-                "--num", "--total", "--brief", "--pid")
+                "--num", "--total", "--brief", "--pid", "--by", "--window")
 
 
 def _flags(argv):
@@ -2242,6 +2249,12 @@ def mirror_phase_to_board(sdlc_dir, goal, phase, run=None):
         return False
 
 
+def _journal_paths(ledger, sdlc_dir):
+    """Every journal file: `.sdlc/events/`, then the one release of legacy history (#2574)."""
+    return list(ledger.local_events_dir(sdlc_dir).glob("*.jsonl")) \
+        + list(ledger.entries_dir(sdlc_dir, stream=ledger.EVENTS).glob("*.jsonl"))
+
+
 def _recorded_attempt_kinds(ledger, sdlc_dir, attempt_id):
     """Find a retry's durable journal record without loading the whole ledger into memory.
 
@@ -2261,8 +2274,7 @@ def _recorded_attempt_kinds(ledger, sdlc_dir, attempt_id):
         config = _load("state").load_config(sdlc_dir)
         if not ledger.journal_on(sdlc_dir, config):
             return set()
-        paths = list(ledger.local_events_dir(sdlc_dir).glob("*.jsonl")) \
-            + list(ledger.entries_dir(sdlc_dir, stream=ledger.EVENTS).glob("*.jsonl"))
+        paths = _journal_paths(ledger, sdlc_dir)
     except (OSError, ValueError):
         return set()
     found = set()
@@ -2736,8 +2748,83 @@ def cmd_codex_agent_id(argv):
     return 0
 
 
+def _cost_args(rest):
+    """`cost --all [sdlc_dir] [--by ..] [--window N]` -> `((sdlc_dir, by, window), None)` or
+    `(None, reason)`. Positionals skip a value flag's value exactly as `_flags` consumes it."""
+    positionals, names = [], []
+    i = 0
+    while i < len(rest):
+        token = rest[i]
+        if token.startswith("--"):
+            name, eq, _ = token[2:].partition("=")
+            names.append(name)
+            if not eq and f"--{name}" in _VALUE_FLAGS and i + 1 < len(rest):
+                i += 1
+        else:
+            positionals.append(token)
+        i += 1
+    flags = _flags(rest)
+    unknown = [name for name in names if name not in ("all", "by", "window")]
+    if unknown:
+        return None, f"unknown flag --{unknown[0]}"
+    if any(token.startswith("--all=") for token in rest):
+        return None, "--all takes no value"
+    if "all" not in names:
+        if len(positionals) == 2:
+            return None, ("cost needs --all; the per-goal form `cost <dir> <goal>` (issue 395) "
+                          "is not built")
+        return None, "cost needs --all"
+    if len(positionals) > 1:
+        return None, "cost --all takes at most one directory"
+    by, window = flags.get("by"), flags.get("window")
+    if by not in (None, "goal", "host", "model"):
+        return None, "--by must be goal, host or model"
+    if window is not None:
+        if not (re.fullmatch(r"[0-9]{1,5}", window) and 1 <= int(window) <= 36500):
+            return None, "--window must be a number of days from 1 to 36500"
+        window = int(window)
+    return (positionals[0] if positionals else ".sdlc", by, window), None
+
+
+def cmd_cost(rest):
+    """Cost per merged goal per host (#619), read from the journal. Writes nothing."""
+    def refuse(reason):
+        print(f"phase_report.py cost: {reason}\n{USAGE}", file=sys.stderr)
+        return 2
+
+    opts, error = _cost_args(rest)
+    if error:
+        return refuse(error)
+    sdlc_dir, by, window = opts
+    if not pathlib.Path(sdlc_dir).is_dir():
+        return refuse(f"not a directory: {sdlc_dir}")
+    ledger = _load("ledger")
+    try:
+        config = _load("state").load_config(sdlc_dir)
+    except Exception as exc:                        # noqa: BLE001 - refused with its reason
+        return refuse(f"cannot read config.json: {exc}")
+    rows, unreadable = [], 0
+    journal_on = ledger.journal_on(sdlc_dir, config)
+    if journal_on:
+        for path in _journal_paths(ledger, sdlc_dir):
+            try:
+                text = path.read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                unreadable += 1
+                continue
+            rows += ledger.entries_from_text(text)
+    rollup = _load("cost_rollup")
+    report = rollup.aggregate(rows, _load("work").stem,
+                              since=None if window is None else time.time() - window * 86400,
+                              parse_ts=ledger._parse_iso8601)
+    for line in rollup.lines(report, by, ledger.JOURNAL_RETENTION_DAYS, window, unreadable,
+                             journal_on):
+        print(line)
+    return 0
+
+
 USAGE = ("usage: phase_report.py start|end|step <sdlc_dir> <goal> <phase> [flags] "
-         "| codex-agent-id")
+         "| cost --all [sdlc_dir] [--by goal|host|model] [--window N] | codex-agent-id")
 
 
 def main(argv):
@@ -2755,9 +2842,11 @@ def main(argv):
         return cmd_end(rest)
     if verb == "step":
         return cmd_step(rest)
+    if verb == "cost":
+        return cmd_cost(rest)
     if verb == "codex-agent-id":
         return cmd_codex_agent_id(rest)
-    print(f"phase_report.py: unknown verb {verb!r} (expected start, end, step, or codex-agent-id)",
+    print(f"phase_report.py: unknown verb {verb!r} (expected start, end, step, cost, or codex-agent-id)",
           file=sys.stderr)
     return 2
 
