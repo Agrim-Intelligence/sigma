@@ -39,13 +39,29 @@ def _is_damage(exc):
     return type(exc) is sqlite3.DatabaseError
 
 
+#: A schema error that quotes a corrupt, non-UTF-8 name reaches Python as this instead of
+#: `DatabaseError` (`text_factory` does not cover error messages). It is damage.
+UNDECODABLE = UnicodeDecodeError
+
+
+def _foreign_header(path):
+    """True when the header names a file format version that does not exist. SQLite opens such a file
+    read-only, which would otherwise look like a permission problem and never be rebuilt."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(20)
+    except OSError:
+        return False
+    return head[:16] == b"SQLite format 3\0" and len(head) == 20 and not {head[18], head[19]} <= {1, 2}
+
+
 def _state(con):
     """'uninitialised', 'healthy' or 'damaged', for an open connection."""
     version = con.execute("PRAGMA user_version").fetchone()[0]
     tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if version == 0 and not tables:
         return "uninitialised"
-    if con.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+    if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         return "damaged"
     if version != SCHEMA_VERSION:
         return "damaged"
@@ -111,7 +127,7 @@ class Store:
             self.lock = os.open(str(directory / "build.lock"), os.O_RDWR | os.O_CREAT, 0o644)
             self._open()
             self.seq = self._next_seq()
-        except (OSError, sqlite3.Error) as exc:
+        except (OSError, sqlite3.Error, UNDECODABLE) as exc:
             self.close()
             raise _StoreUnusable(str(exc))
         except _StoreUnusable:
@@ -123,10 +139,14 @@ class Store:
         import sqlite3
         if not self.path.exists():
             return "uninitialised", None
+        if _foreign_header(self.path):
+            return "damaged", None
         con = None
         try:
             con = _connect(self.path)
             state = _state(con)
+        except UNDECODABLE:
+            state = "damaged"
         except sqlite3.DatabaseError as exc:
             if not _is_damage(exc):
                 raise
@@ -301,6 +321,9 @@ def peek(store_dir):
             state = "ok"
         rows = con.execute("SELECT count(*) FROM facts").fetchone()[0] if state == "healthy" else 0
         state = "ok" if state == "healthy" else state
+    except UNDECODABLE:
+        state = "damaged"
+        rows = None
     except sqlite3.DatabaseError as exc:
         state = "damaged" if _is_damage(exc) else "unreadable: %s" % exc
         rows = None

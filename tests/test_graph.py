@@ -19,6 +19,8 @@ import threading
 import time
 import types
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "sigma-kg" / "scripts" / "graph.py"
 SUPPORTED = importlib.util.find_spec("fcntl") is not None
@@ -499,7 +501,7 @@ def test_locked_or_read_only_store_is_kept(tmp_path, capsys, monkeypatch):
                   sqlite3.OperationalError("disk I/O error"),
                   sqlite3.IntegrityError("constraint failed"),
                   sqlite3.ProgrammingError("closed")):
-        _raising(monkeypatch, error, "quick_check")
+        _raising(monkeypatch, error, "integrity_check")
         kept(inproc(capsys, root))
 
 
@@ -542,6 +544,31 @@ def test_rebuild_waits_for_other_users(tmp_path, capsys, monkeypatch):
 
 
 @posix_only
+@pytest.mark.parametrize("verb, fragment_of_sql", [
+    ("build", "WHERE key='seq'"),                   # while the store is being opened
+    ("build", "SELECT payload, payload_sha256"),    # part way through a build
+    ("status", "SELECT count(*) FROM facts WHERE"),  # while status looks rows up
+])
+def test_an_undecodable_sqlite_error_never_escapes(tmp_path, capsys, monkeypatch, verb, fragment_of_sql):
+    root = repo(tmp_path, SIMPLE)
+    assert inproc(capsys, root).code == 0
+    real, raised = sqlite3.connect, []
+
+    class Failing(sqlite3.Connection):
+        def execute(self, statement, *args):
+            if fragment_of_sql in statement:
+                raised.append(statement)
+                raise UnicodeDecodeError("utf-8", b"\xfa", 0, 1, "invalid start byte")
+            return super().execute(statement, *args)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: real(*a, factory=Failing, **k))
+    capsys.readouterr()
+    assert getattr(G, verb)(str(root)) == 0 and raised
+    if verb == "build":
+        assert "memory only" in capsys.readouterr().out
+
+
+@posix_only
 def test_damaged_store_is_rebuilt(tmp_path, capsys, monkeypatch):
     root = repo(tmp_path, SIMPLE)
     assert inproc(capsys, root).code == 0
@@ -553,12 +580,37 @@ def test_damaged_store_is_rebuilt(tmp_path, capsys, monkeypatch):
 
     damage = {
         "not a database": lambda: db(root).write_bytes(b"garbage " * 500),
-        "quick_check": lambda: patch(36, b"\0\0\0\5"),          # the header claims five free pages
+        "free page count": lambda: patch(36, b"\0\0\0\5"),          # the header claims five free pages
         "unsupported file format": lambda: patch(44, b"\0\0\0\x63"),
         "version": lambda: sql(root, "PRAGMA user_version=7"),
         "columns": lambda: sql(root, "ALTER TABLE facts ADD COLUMN extra"),
         "table": lambda: sql(root, "DROP TABLE meta"),
     }
+    def undecodable_error():
+        # The schema names a table with a byte that is not UTF-8 and its SQL no longer parses, so
+        # sqlite's own error message cannot be decoded: sqlite3 raises UnicodeDecodeError, not DatabaseError.
+        data = db(root).read_bytes()
+        patch(data.index(b"tablemetameta") + 5, b"\xfa")
+        patch(data.index(b"CREATE TABLE meta"), b"X")
+
+    undecodable_error()
+    status = cli(root, "status")
+    assert status.code == 0 and "damaged" in status.line("state"), status.out
+    assert inproc(capsys, root).code == 0
+    damage["undecodable error message"] = undecodable_error
+
+    def stale_index():
+        # One key in the primary-key index no longer matches its row: quick_check does not look.
+        name = "sqlite_autoindex_facts_1"
+        page = sql(root, "SELECT rootpage FROM sqlite_master WHERE name='%s'" % name)[0][0]
+        size = sql(root, "PRAGMA page_size")[0][0]
+        key = sql(root, "SELECT min(hash) FROM facts")[0][0].encode()
+        patch(db(root).read_bytes().index(key, (page - 1) * size), b"z")
+
+    damage["stale index"] = stale_index
+    # A write version this SQLite does not know: it opens the file read-only, which is not a lock or a permission.
+    damage["write version"] = lambda: patch(18, b"\3")
+
     for name, break_it in damage.items():
         break_it()
         run = inproc(capsys, root)
@@ -571,7 +623,7 @@ def test_damaged_store_is_rebuilt(tmp_path, capsys, monkeypatch):
 
         class Failing(sqlite3.Connection):
             def execute(self, statement, *args):
-                if "quick_check" in statement and state["left"]:
+                if "integrity_check" in statement and state["left"]:
                     state["left"] -= 1
                     raise sqlite3.OperationalError(message)
                 return super().execute(statement, *args)

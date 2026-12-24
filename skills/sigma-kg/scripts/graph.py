@@ -753,7 +753,7 @@ def build(start, out=None, sample=None, peak=_peak_bytes, runner=subprocess.run)
                 store.flush()
                 if complete and not counts["skipped"].get("too_large"):
                     store.prune(counts["used"])
-        except sqlite3.Error as exc:    # a store that fails part way through costs speed, never the build
+        except (sqlite3.Error, _store().UNDECODABLE) as exc:    # a store that fails part way through costs speed
             why = "the store failed: %s" % exc
             store.close()
             store = None
@@ -854,7 +854,7 @@ def status(start, runner=subprocess.run):
             total += 1
             if state != "ok" or con is None:
                 continue
-            with contextlib.suppress(OSError, sqlite3.Error):
+            with contextlib.suppress(OSError, sqlite3.Error, stores.UNDECODABLE):
                 key = _key(blob_id(_read(f["root"], f["path"], f["size"]), algorithm), f["kind"], fingerprint)
                 cached += con.execute("SELECT count(*) FROM facts WHERE hash=? AND kind=? AND fingerprint=? "
                                       "AND python=?", key).fetchone()[0] > 0
