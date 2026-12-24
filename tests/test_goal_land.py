@@ -777,8 +777,8 @@ def _flat(text):
 
 
 def test_land_md_states_the_exclusivity_sentence_and_its_exceptions():
-    """#2075: ONE home. `land.md` is loaded only by a `--land` run, so the contract costs no phase
-    context budget; SKILL.md and picking.md point at it."""
+    """#2075: ONE home. `land.md` is loaded only by a `--land` run, so the contract costs only the
+    `land-session` context budget (#2521); SKILL.md and picking.md point at it."""
     flat = _flat(LAND)
     assert _flat(SENTENCE) in flat, "land.md must state the --land contract sentence verbatim"
     after = flat.split(_flat(SENTENCE), 1)[1][:1200]
@@ -794,8 +794,8 @@ def test_the_fourth_exception_names_what_it_writes_and_stays_limited_to_dependen
     assert "N itself loses `sdlc:blocking`" in after
 
 
-def test_land_prose_stays_out_of_the_budgeted_files():
-    """#2075: #2067 copied the contract into SKILL.md and picking.md, which phases load by default,
+def test_land_prose_stays_out_of_the_files_other_runs_read():
+    """#2075: #2067 copied the contract into SKILL.md and picking.md, which runs without `--land` read,
     and pushed `evals/phase_context_budget.py` over its ceilings. The detail lives in land.md only."""
     for name, text in (("sigma-goal SKILL.md", SKILL), ("sigma-loop picking.md", PICKING)):
         assert _flat(SENTENCE) not in _flat(text), f"{name} carries the contract again; point at land.md"

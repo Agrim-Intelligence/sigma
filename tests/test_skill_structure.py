@@ -790,3 +790,30 @@ def test_a_planted_legit_link_resolves(tmp_path):
     findings, stats = _shipped_path_findings(tmp_path)
     assert findings == [], findings
     assert stats["ok"] >= 2, stats
+
+
+# ---------------------------------------------------------------- the measured-ratio advisory (#2521)
+
+
+def test_the_gate_passes_and_prints_both_advisory_lists_at_the_measured_ratio():
+    """Advisory only: today's tree exits 0 although skills and gates are past the cap at the ratio."""
+    ratio = ss.measured_ratio()
+    r = subprocess.run([sys.executable, str(MODULE)], cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ADVISORY (not part of the verdict)" in r.stdout and ss.ratio_label(ratio) in r.stdout
+    over, gates = ss.advisory(ss.measure_all(), ratio["chars_per_token"])
+    assert over and gates, "nothing to show would make this test vacuous"
+    assert "skills over %d tokens: %s" % (ss.COMPACTION_TOKEN_CAP, ", ".join(over)) in r.stdout
+    assert "gates past token %d: %s" % (ss.COMPACTION_TOKEN_CAP, ", ".join(gates)) in r.stdout
+
+
+def test_the_advisory_lists_divide_by_the_ratio_it_is_given():
+    measured = {"a": {"skill": "a", "chars": 12000, "gate_chars": [100, 11000]},
+                "b": {"skill": "b", "chars": 9000, "gate_chars": [100]}}
+    assert ss.advisory(measured, 4) == ([], [])
+    assert ss.advisory(measured, 2) == (["a (6000)"], ["a (1 of 2)"])
+    assert ss.advisory(measured, 1) == (["a (12000)", "b (9000)"], ["a (1 of 2)"])
+
+
+def test_the_advisory_says_unmeasured_when_no_ratio_is_recorded():
+    assert ss.advisory_text({}, None).endswith("unmeasured")

@@ -6,9 +6,12 @@ fixture.  A clean-report assertion alone would pass if `running.md` were never c
 import importlib.util
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+
+import pytest
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -33,14 +36,13 @@ def test_every_required_phase_has_a_visible_measurement_and_review_briefs_use_he
     budget = _load()
     measured = budget.measure_all(ROOT)
     assert set(measured) == {
-        "orchestrator", "goal-slot", "research", "plan", "plan-review", "implement",
+        "orchestrator", "land-session", "goal-slot", "research", "plan", "plan-review", "implement",
         "review-pre-pr", "review-post-pr", "retro",
     }
     assert all(row["words"] > 0 and row["est_tokens"] > 0 for row in measured.values())
     assert "skills/sigma-loop/references/running.md" in measured["orchestrator"]["files"]
     assert "skills/sigma-loop/references/selection.md" in measured["orchestrator"]["files"]
     assert "skills/sigma-loop/references/running.md" in measured["goal-slot"]["files"]
-    assert "skills/sigma-goal/references/selection.md" in measured["goal-slot"]["files"]
     assert "skills/sigma-review/references/axes.md" in measured["review-pre-pr"]["files"]
     assert "skills/sigma-review/references/axes.md" in measured["review-post-pr"]["files"]
     assert any(path.startswith("rendered:review_context.py --for plan-review")
@@ -122,3 +124,125 @@ def test_documented_gate_turns_red_for_a_planted_500_word_running_reference(tmp_
     assert result.returncode == 1
     assert "orchestrator: measured words" in result.stdout
     assert "goal-slot: measured words" in result.stdout
+    assert "land-session: measured words" in result.stdout
+
+
+LOOP = "skills/sigma-loop/"
+LOOP_REFS = tuple(LOOP + "references/%s.md" % n for n in ("picking", "running", "progress", "filing", "landing"))
+
+
+def test_the_session_roles_count_exactly_these_files():
+    """AC-2 and AC-3. Exact tuples: a file added to or dropped from a role is a reviewed edit here."""
+    budget = _load()
+    assert budget.PHASES["land-session"]["files"] == (
+        "skills/sigma-goal/SKILL.md", "skills/sigma-goal/references/land.md", LOOP + "SKILL.md") + LOOP_REFS
+    assert budget.PHASES["goal-slot"]["files"] == (LOOP + "SKILL.md",) + LOOP_REFS + (LOOP + "references/stopping.md",)
+
+
+#: A markdown link target or a backticked path ending in `.md`.
+_MENTION = re.compile(r"\]\(\s*([^)\s#]+\.md)(?:#[^)\s]*)?\s*\)|`([^`\s]+\.md)`")
+
+
+def _unaccounted_references(root, definition):
+    """[(file, mention, why)] for every `references/` mention in a role's counted files that is neither
+    counted nor on its conditional list, or that resolves nowhere."""
+    listed = set(definition["files"]) | set(definition.get("conditional", {}))
+    out = []
+    for rel in definition["files"]:
+        source = root / rel
+        skill = root.joinpath(*pathlib.PurePosixPath(rel).parts[:2])
+        for match in _MENTION.finditer(source.read_text(encoding="utf-8")):
+            mention = match.group(1) or match.group(2)
+            if "<" in mention or mention.startswith(("http://", "https://")):
+                continue
+            spelled = mention.replace("${CLAUDE_SKILL_DIR}", str(skill))
+            target = next((p.resolve() for p in (source.parent / spelled, skill / spelled, root / spelled)
+                           if p.is_file()), None)
+            if target is None:
+                if "references/" in mention:
+                    out.append((rel, mention, "resolves nowhere"))
+                continue
+            if target.parent.name != "references" and "references" not in target.relative_to(root.resolve()).parts:
+                continue
+            if target.relative_to(root.resolve()).as_posix() not in listed:
+                out.append((rel, mention, "neither counted nor conditional"))
+    return out
+
+
+def test_every_reference_a_session_role_mentions_is_counted_or_conditional_with_a_reason():
+    budget = _load()
+    for role in ("land-session", "goal-slot"):
+        definition = budget.PHASES[role]
+        assert _unaccounted_references(ROOT, definition) == [], role
+        for path, reason in definition["conditional"].items():
+            assert (ROOT / path).is_file(), (role, path)
+            assert reason.strip(), (role, path)
+            assert path not in definition["files"], (role, path)
+
+
+def test_the_reference_check_sees_a_planted_skill_relative_mention_and_a_broken_one(tmp_path):
+    budget = _load()
+    copy = tmp_path / "tree"
+    shutil.copytree(ROOT / "skills", copy / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+    (copy / "skills/sigma-loop/references/planted.md").write_text("planted\n", encoding="utf-8")
+    running = copy / "skills/sigma-loop/references/running.md"
+    running.write_text(running.read_text(encoding="utf-8")
+                       + "\nRead `references/planted.md`, then `references/absent.md`.\n", encoding="utf-8")
+    found = _unaccounted_references(copy, budget.PHASES["goal-slot"])
+    assert [(mention, why) for _, mention, why in found] == [
+        ("references/planted.md", "neither counted nor conditional"),
+        ("references/absent.md", "resolves nowhere")]
+
+
+def test_dropping_landing_from_the_goal_slot_fails_both_the_ratchet_and_the_reference_check(monkeypatch):
+    budget = _load()
+    original = budget.PHASES["goal-slot"]
+    shorter = {**original, "files": tuple(p for p in original["files"] if not p.endswith("landing.md"))}
+    monkeypatch.setitem(budget.PHASES, "goal-slot", shorter)
+    findings = budget.findings(ROOT, BUDGET)
+    assert any("goal-slot: ceiling words" in item and "more than 5%" in item for item in findings), findings
+    assert any(mention.endswith("landing.md") for _, mention, _ in _unaccounted_references(ROOT, shorter))
+
+
+def _ratio_tree(tmp_path, models):
+    tree = tmp_path / "tree"
+    for name in ("skills", "evals", "examples"):
+        shutil.copytree(ROOT / name, tree / name, ignore=shutil.ignore_patterns("__pycache__", "token_ratios.json"))
+    if models is not None:
+        (tree / "evals/token_ratios.json").write_text(json.dumps({"models": models}), encoding="utf-8")
+    return tree
+
+
+def _run(tree, *args):
+    result = subprocess.run([sys.executable, str(tree / "evals/phase_context_budget.py"), *args],
+                            cwd=tree, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+def test_table_and_json_carry_a_second_estimate_from_the_lowest_claude_ratio(tmp_path):
+    tree = _ratio_tree(tmp_path, {
+        "claude-high": {"chars_per_token": 3.0, "samples": 40, "provisional": False},
+        "claude-low": {"chars_per_token": 2.0, "samples": 3, "provisional": True},
+        "claude-none": {"chars_per_token": None, "samples": 0, "provisional": True},
+        "other-lower": {"chars_per_token": 1.0, "samples": 40, "provisional": False},
+    })
+    data = json.loads(_run(tree, "--json"))
+    assert data["measured_ratio"] == {"model": "claude-low", "chars_per_token": 2.0,
+                                      "samples": 3, "provisional": True}
+    for row in data["phases"].values():
+        assert abs(row["est_tokens_measured"] - 2 * row["est_tokens"]) <= 2
+    table = _run(tree, "--table")
+    assert "measured-tokens" in table
+    assert "claude-low" in table and "2.0 chars/token" in table and "3 samples" in table and "provisional" in table
+    assert str(data["phases"]["retro"]["est_tokens_measured"]) in table
+
+
+@pytest.mark.parametrize("models", [None, {}, {"claude-none": {"chars_per_token": None}},
+                                    {"other": {"chars_per_token": 2.0}}])
+def test_the_second_estimate_says_unmeasured_and_never_falls_back_to_four(tmp_path, models):
+    tree = _ratio_tree(tmp_path, models)
+    data = json.loads(_run(tree, "--json"))
+    assert data["measured_ratio"] is None
+    assert {row["est_tokens_measured"] for row in data["phases"].values()} == {"unmeasured"}
+    assert _run(tree, "--table").count("unmeasured") >= len(data["phases"])
