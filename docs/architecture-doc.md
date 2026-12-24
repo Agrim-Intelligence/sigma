@@ -130,6 +130,7 @@ revisit_when: One partition can no longer hold the order stream.
 | `applies_to` | yes | Where the record applies (below): one item, a comma list, `[a, b]`, or a block list of `- a` lines. |
 | `must_not` | ADR no, PDR yes | What the decision rules out, on one line. |
 | `revisit_when` | no | What would reopen the decision, on one line. |
+| `supersedes` | no | The record id or ids (file name without `.md`) this one replaces, of the same kind: one item, a comma list, `[a, b]` or a block list. |
 
 A field that is present may not be empty or a block scalar (`|`, `>`).
 
@@ -178,6 +179,7 @@ empty and a conflict quotes a sentence that is in the record; a model judges whe
 | `phase_report.py end research` | a missing or wrong answer; a `conflicts` answer also parks the goal for its owner |
 | `phase_report.py start plan` / `start implement` | a missing answer or a `conflicts` answer |
 | `work.py record-plan-review` (approving) | the plan or the reviewer omits an id (`--review-output <file>` on subagent and inline routes), any conflict, unreadable records |
+| `work.py pr` (links) | a record the branch adds or changes fails `graph.py check`; a supersession fault the merge base does not have; a branch touching a record folder that cannot be judged |
 | `work.py pr` | an applicable id, diff paths included, answered in neither dossier nor plan; any conflict; with `gates.plan_review`, an id the recorded review did not answer; an unfetchable default branch |
 
 `reuse.py check-plan` names the plan's missing ids earlier. `decisions.py check <goal> [--stage
@@ -234,8 +236,8 @@ top-level path, for example `proj/docs/architecture`. Two limits remain:
 
 **Who accepts.** This holds for both kinds. A goal may draft a `proposed` record. Accepting one, and superseding, deprecating,
 editing, renaming or deleting an accepted one, is a pull request a person opens outside `work.py pr` and merges
-themselves: `work.py pr` and `work.py merge` both refuse such a branch. To supersede, add the new record and set the
-old one's status to `superseded`; keep the old file.
+themselves: `work.py pr` and `work.py merge` both refuse such a branch. To supersede, add the new record with
+`supersedes: <old id>`, set the old one's status to `superseded` and keep the old file.
 
 `merge` checks the head it would merge, whatever `auto_merge` says. It fetches the PR base first (and the default
 branch when a record is touched), retries a failed fetch once after a second, and refuses when it cannot tell. So it
@@ -256,6 +258,10 @@ Not checked:
 - A fetch that asks for credentials has no timeout.
 - A shallow clone with no merge base refuses. A stale tracking ref that blocks the fetch is cleared by
   `git remote prune <remote>`.
+
+**Links.** `graph.py check` ([clauses](knowledge-graph.md#decision-records-in-the-graph)) says which records point
+at nothing. Renaming a governed file makes a `path:` item dead: `work.py pr` warns and pushes, and a person updates
+the record. A record the branch adds or changes must pass the check.
 
 **Where a record lives.** A decision about one service is recorded in that service repository. A
 decision that crosses services is recorded centrally, in the system repository.

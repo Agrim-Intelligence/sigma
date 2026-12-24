@@ -140,7 +140,7 @@ def clean(seed):
 
 def term_of(seed, repo):
     """A cleaned seed without the `Type:repo/` of an id."""
-    found = re.match(r"(?:File|Function|Goal):", seed)
+    found = re.match(r"(?:File|Function|Goal|ADR|PDR|Repo|Feature):", seed)
     if found:
         seed = seed[found.end():]
         if seed.startswith((repo + "/", repo + "#")):
@@ -257,12 +257,18 @@ class Cited:
         self.files = {f["path"]: f for f in made.files}
         self.blobs = {f["path"]: f["blob"] for f in made.files if "blob" in f}
         self.unread = set(made.counts["not_read"])
+        #: decision records read from the working tree though git does not track them
+        self.untracked = {path for node_id, paths in self.graph.records.items() for path in paths
+                          if self.graph.nodes[node_id]["type"] in ("ADR", "PDR")
+                          and not self.graph.nodes[node_id].get("unread") and path not in self.files}
         self.defined = {target: found for (etype, _source, target), found in self.graph.edges.items()
                         if etype == "contains"}
 
     def staleness(self, path):
         if path in self.unread:
             return "unread"
+        if path in self.untracked:
+            return "uncommitted"
         if path not in self.blobs:              # a file with no parser: read it now
             listed = self.files.get(path)
             self.blobs[path] = None
@@ -301,12 +307,16 @@ class Cited:
         elif node["type"] == "Function":
             line, file, _blob, source, confidence = min(self.defined[node_id]["evidence"])
             item.update(self.cite(file, line, confidence, source))
+        elif node["type"] in ("Repo", "Feature"):    # no file of its own: the first record line that governs it
+            line, file, _blob, source, confidence = min(
+                found for key, edge in self.graph.edges.items() if key[2] == node_id for found in edge["evidence"])
+            item.update(self.cite(file, line, confidence, source))
         else:
             record = min(self.graph.records[node_id])
             lines = [line for key, found in self.graph.edges.items() if key[1] == node_id
                      for line, file, *_rest in found["evidence"] if file == record]
             item.update(self.cite(record, min(lines, default=1), "resolved", "doc"))
-            if goal_ref(node_id).isdigit():
+            if node["type"] == "Goal" and goal_ref(node_id).isdigit():
                 item["issue"] = int(goal_ref(node_id))
         return item
 
@@ -600,9 +610,11 @@ def answer(verb, seeds, depth, budget, directory, G):
     cited = Cited(G, made)
     matched, unmatched, checks, functions = [], [], [], []
     # A goal no plan or research record names (known from the map or from commits, #2491) has no file and
-    # line to cite, and a Feature node has none either: neither is answered from.
+    # line to cite, and neither has a Feature node no decision record governs: neither is answered from.
+    governed = {key[2] for key in graph.edges if key[0] == "governs"}
     citable = {node_id: node for node_id, node in graph.nodes.items()
-               if node["type"] in ("File", "Function") or node_id in graph.records}
+               if node["type"] in ("File", "Function") or node_id in graph.records
+               or node["type"] in ("Repo", "Feature") and node_id in governed}
     used = {key[2] for key in graph.edges if key[0] != "contains"}         # what something imports or names
     for raw, seed in zip(seeds, cleaned):
         found, folded = match(citable, spelled(raw, checkout.view))
@@ -702,7 +714,7 @@ def _checks_without_a_build(verb, raw, term, checkout, G):
 
 def _refuse(verb, seeds, cleaned, checkout, G):
     if verb == "why":
-        print("not answerable: the graph has no decision records (#2490)")
+        print("not answerable: `why` does not read the graph's decision records yet")
     else:
         print("not answerable: `history` does not read `changed` edges yet")
         print("`who` shows the goal records that planned or reused a file; a plan is not history.")

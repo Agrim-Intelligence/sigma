@@ -53,3 +53,47 @@ def test_run_md_says_the_last_marker_line_of_the_approve():
     run = _text(SKILL_DIR / "references" / "run.md")
     assert "last marker line of the latest trusted approve" in run
     assert "first line of the latest trusted approve" not in run
+
+
+# ---- the goal environment (#2530) -----------------------------------------------------------------------------
+LAUNCH = SKILL_DIR / "references" / "launch.md"
+KEY = "orchestrate.goal_environment_id"
+
+
+def _flat(path):
+    return " ".join(_text(path).split())
+
+
+def _paragraph(start):
+    return " ".join(next(p for p in _text(LAUNCH).split("\n\n") if p.startswith(start)).split())
+
+
+def test_launch_md_passes_the_goal_environment_on_every_cloud_launch():
+    text = _flat(LAUNCH)
+    assert f"Every cloud goal launch passes `{KEY}` explicitly." in text
+    assert "A start call with no environment inherits the caller's" in text
+    assert "lowered compaction limit, stop and ask" in text
+
+
+def test_launch_md_never_retries_without_an_environment():
+    assert "never retry without an environment" in _flat(LAUNCH)
+
+
+def test_the_remote_session_and_manual_launchers_name_the_goal_environment():
+    assert KEY in _paragraph("**2. A remote-session tool**")
+    assert KEY in _paragraph("**4. The person.**")
+
+
+def test_the_skill_shows_the_goal_environment_line_at_every_control_level():
+    assert "at every control level: show the `goal environment:` line" in _flat(SKILL)
+
+
+def test_the_docs_explain_the_supervisor_environment():
+    text = _flat(DOC)
+    for need in (KEY, "autoCompactWindow", "367,000", "165,600", "before any `exit 0`",
+                 "one supervisor per batch", "No saving is claimed"):
+        assert need in text, need
+
+
+def test_the_configuration_page_lists_the_key():
+    assert f"| `{KEY}` |" in _text(ROOT / "docs" / "configuration.md")
