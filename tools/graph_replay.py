@@ -64,14 +64,21 @@ ARMS = NON_GRAPH + ("graph",)
 
 DOC = "docs/graph-measurement.md"
 TOOL = "tools/graph_replay.py"
-FROZEN_DIRS = ("skills/sigma-kg/scripts", "skills/sigma-loop/scripts")
+SCHEMA_DIR = "skills/sigma-kg/schema"        # every file in it is frozen; in the script folders, the .py files
+FROZEN_DIRS = ("skills/sigma-kg/scripts", "skills/sigma-loop/scripts", SCHEMA_DIR)
 APPROVAL = "docs/graph-stage2-approval.json"
 STORE = ".sdlc/state/graph/"
 RECORD_DIRS = (".sdlc/plans", ".sdlc/research", ".sdlc/acceptance")
 MANIFESTS = {"plugin.json", "marketplace.json", "package.json", "pyproject.toml", "VERSION", "CHANGELOG.md"}
 RECORD_REFUSAL = "goal record found in base tree"
 
-PRIMARY_SUBJECT = re.compile(r"\(#([0-9]+)\) \(#[0-9]+\)$|^sdlc: ([0-9]+)\b")
+# The subject shapes that make a commit a goal's; the one group that matched is the goal number.
+PRIMARY_SUBJECT = re.compile("|".join((
+    r"\(#([0-9]+)\) \(#[0-9]+\)$",                                   # title (#G) (#PR)
+    r"\(#([0-9]+),? part [0-9]+\) \(#[0-9]+\)$",                      # title (#G, part N) (#PR)
+    r"^#([0-9]+)(?![0-9]).*\(#[0-9]+\)$",                              # #G title (#PR)
+    r"^Merge pull request #[0-9]+ from [^ ]+/sdlc/([0-9]+)$",           # merge of the goal branch
+    r"^sdlc: ([0-9]+)\b")))
 
 Commit = collections.namedtuple("Commit", "sha parent time subject")
 Candidate = collections.namedtuple("Candidate", "path name line end text")
@@ -273,7 +280,8 @@ def title_at(issue, base_time):
 
 def discover(repo, tip):
     """{goal: [its commits, oldest first]} from `tip`'s first-parent line. A commit is a goal's when its
-    subject ends `(#G) (#PR)` or starts `sdlc: G`; an EARLIER commit that names #G counts too."""
+    subject matches PRIMARY_SUBJECT; an EARLIER commit that names #G counts too. A number taken for a goal
+    may be a pull request: `measure` excludes it from the snapshot's `is_pr`."""
     log = []
     out = _git(repo, "log", "--first-parent", "--format=%H%x00%P%x00%ct%x00%s", tip)
     for line in out.split("\n"):
@@ -285,7 +293,7 @@ def discover(repo, tip):
     for index, commit in enumerate(log):
         found = PRIMARY_SUBJECT.search(commit.subject)
         if found:
-            primary[int(found.group(1) or found.group(2))].append(index)
+            primary[int(next(filter(None, found.groups())))].append(index)
     goals = {}
     for goal, indexes in sorted(primary.items(), key=lambda item: (item[1][0], item[0])):
         named = re.compile(r"#%d(?![0-9])" % goal)
@@ -677,12 +685,17 @@ def _frozen_problem(root, rel):
     return None
 
 
+def _frozen_file(rel):
+    return rel.endswith(".py") or rel.startswith(SCHEMA_DIR + "/")
+
+
 def check_frozen(root):
     """Refuse unless the rule, this tool and the code it loads are committed; return what was frozen."""
     listed = _git_proc(root, "ls-files", "-z", "--", *FROZEN_DIRS).stdout.decode("utf-8", "replace")
-    rels = {p for p in listed.split("\0") if p.endswith(".py")}
+    rels = {p for p in listed.split("\0") if p and _frozen_file(p)}
     for folder in FROZEN_DIRS:
-        rels |= {p.relative_to(root).as_posix() for p in (root / folder).rglob("*.py")}
+        found = {p.relative_to(root).as_posix() for p in (root / folder).rglob("*") if p.is_file()}
+        rels |= {p for p in found if _frozen_file(p)}
     for rel in [DOC, TOOL] + sorted(rels):
         why = _frozen_problem(root, rel)
         if why:
@@ -729,7 +742,8 @@ def measure(clone, blobs, tip_tree, goal, commits, issue):
     truth = ground_truth(blobs, base, commits)
     base_time = iso(int(_git(clone, "log", "-1", "--format=%ct", base).strip()))
     first = iso(commits[0].time)
-    record = {"goal": goal, "excluded": None, "late": issue["created_at"] > first, "month": first[:7],
+    record = {"goal": goal, "excluded": None, "late": issue["created_at"] > first,
+              "before_base": issue["created_at"] < base_time, "month": first[:7],
               "area": area_of(files["touched"]), "truth_n": len(truth), "new_files": files["new"],
               "arms": {}, "body": {}, "find": None, "files": {}, "recorded": None}
     title = title_at(issue, base_time)
@@ -836,6 +850,7 @@ def render_report(records, header):
     if late:
         lines += ["", "| arm | recall@10 | recall@5 |", "| --- | --- | --- |"]
         _means(late, "arms", lines)
+    _table(lines, "Filed before the base commit (descriptive)", [r for r in primary if r["before_base"]])
     lines += ["", "## Changed files that existed at base (all measured goals)", ""]
     for kind in ("source", "test"):
         group = [r["files"][kind] for r in measured if kind in r["files"]]
@@ -993,7 +1008,9 @@ def _finished(path, header):
         raise Refusal("inputs changed since %s was started; use a new --out" % path.name)
     if not records:
         lines = [json.dumps({"header": header}, sort_keys=True)]
-    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    temp = path.with_name(path.name + ".tmp")          # a kill mid-write must not lose the finished goals
+    temp.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    os.replace(temp, path)
     return records[1:]
 
 

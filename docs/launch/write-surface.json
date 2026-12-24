@@ -3675,6 +3675,14 @@
     {
       "path": "tools/graph_replay.py",
       "function": "_finished",
+      "rule": "fs-remove",
+      "count": 1,
+      "gate": "run by hand, never by Sigma; explicit run command; renames goals.jsonl.tmp over goals.jsonl under the caller-supplied --out, refused inside this repository's main working tree",
+      "risk": "medium"
+    },
+    {
+      "path": "tools/graph_replay.py",
+      "function": "_finished",
       "rule": "fs-write",
       "count": 1,
       "gate": "run by hand, never by Sigma; explicit run command; goals.jsonl under the caller-supplied --out, refused inside this repository's main working tree",

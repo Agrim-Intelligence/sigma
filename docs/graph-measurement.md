@@ -2,8 +2,8 @@
 
 This page is the rule for [#2489](https://github.com/Agrim-Intelligence/sigma/issues/2489), stage 1. It is
 written and committed before the first run. `tools/graph_replay.py run` refuses to start unless this page, the
-tool and every `.py` file under `skills/sigma-kg/scripts/` and `skills/sigma-loop/scripts/` are committed,
-unmodified and not symlinks, and its report prints their git hashes. No model is called.
+tool, every `.py` file under `skills/sigma-kg/scripts/` and `skills/sigma-loop/scripts/` and every file under
+`skills/sigma-kg/schema/` are committed, unmodified and not symlinks, and its report prints their git hashes. No model is called.
 
 ## The question and the decision
 
@@ -29,8 +29,20 @@ record both runs and why.
 
 TIP = `950957edd29a6f5860efaed3eeec740c51d69f4a`
 
-Every goal on TIP's first-parent line, with no sampling. A commit belongs to goal G when its subject ends
-`(#G) (#PR)` or starts `sdlc: G`, and G is an issue in the snapshot.
+Every goal on TIP's first-parent line that these subject shapes find, with no sampling. A commit belongs to goal
+G when its subject has one of them, and G is an issue in the snapshot:
+
+| Shape | Subject |
+| --- | --- |
+| title, goal, pull request | ends `(#G) (#PR)` |
+| one part of a goal | ends `(#G, part N) (#PR)` or `(#G part N) (#PR)` |
+| goal first | starts `#G` and ends `(#PR)` |
+| merge of the goal branch | is `Merge pull request #PR from <owner>/sdlc/G` |
+| old form | starts `sdlc: G` |
+
+A number read this way can be a pull request; the snapshot says which, and such an entry is counted as "not an
+issue". A subject that names several goals in one pair of parentheses, or that has none of these shapes, is not a
+primary commit.
 
 **Earlier slices.** A commit older than the goal's first such commit whose subject names `#G` (for example
 `(#G part 1) (#PR)` or `#G slice 2a`) is also a goal commit: it moves the base back and its new references are
@@ -46,12 +58,18 @@ first commit and not with the base commit: the base is only the previous merge o
 main was quiet is newer than the base and still written before the work. Only an issue filed after the goal's
 own first commit can describe work already done.
 
+**Limit of this rule.** A squash merge leaves one commit on main, so a goal's "first commit" is often the merge
+itself. An issue filed in the middle of the work, before the merge, then counts as not late. The report therefore
+also gives, descriptive and never deciding, the same arms for the primary goals whose issue was filed before the
+**base commit's** time. That set leaves out every issue written during the work, and also some written before it.
+
 **Paths.** A test file has a `tests` path component or is named `test_*.py` or `*_test.py`. Always excluded:
 `.sdlc/`, release notes and version manifests. A source file is any other `.py` file.
 
 **Exclusions**, each counted by reason: issue not found (404); not an issue; no parent commit; more than 40
 non-test `.py` files changed; no non-test `.py` change; the goal's own record found in the base tree; partial
-graph build; no reused function (excluded from n).
+graph build; no reused function (excluded from n). "Partial build" also covers a graph that fails schema
+validation (any finding) or that produced no fragment.
 
 ## What every arm sees
 
@@ -109,6 +127,9 @@ reference is one that `ast` alone resolves:
    `_load("M").n`;
 4. `self.n` or `cls.n` to a method of the enclosing class.
 
+Only the loader named `_load` is followed: calls through `_load_loop_script`, `_sibling` or `_load_sibling` are
+not references, for every arm alike.
+
 `M` is the file of that name beside the referring file, else the only base file with that name, else it is
 ignored. A reference inside a function whose body already existed at the base is moved code and is skipped.
 Only targets that are base candidates and still exist after the commit count. Dynamic dispatch is missed,
@@ -129,7 +150,8 @@ Every arm's mean recall@10 and recall@5. For the graph against the strongest non
 quartiles, wins/ties/losses, a bootstrap 95% interval (10000 resamples, seed 2489), and splits by area and
 month. Exclusions by reason.
 
-Secondary and descriptive: the same arms on the title-and-body query; late-filed goals; recall for changed
+Secondary and descriptive: the same arms on the title-and-body query; late-filed goals; goals filed before the
+base commit; recall for changed
 source files and changed test files that existed at the base (a file scores its best function, or BM25 over its
 text and path when it has none; the graph version adds 0.25 N; tests are ranked among test files); the count of
 new files, which cannot be found and are not scored; recall on the `reuse` and `extend` rows the goal's own
@@ -138,8 +160,18 @@ research record names (few goals have them).
 ## Expected size and known bias, stated before the run
 
 The plan review estimated about 44 usable goals with a median of 2 targets, so the interval may be about as
-wide as the 10-point threshold. It also estimated that about 96% of targets are reachable through an import or
+wide as the 10-point threshold. That estimate used only the `(#G) (#PR)` and `sdlc: G` shapes (211 goals at
+TIP); with all the shapes above TIP has 241 goals. It also estimated that about 96% of targets are reachable through an import or
 `_load`, which the graph arm's links follow: read a graph win with that in mind.
+
+## Departures from the plan
+
+The plan at `.sdlc/plans/2489.md` is left as reviewed. This page differs from it, all before the first run:
+
+- the sample takes more subject shapes than `(#G) (#PR)` and `sdlc: G`;
+- an issue is late-filed against the goal's first commit, not the base commit, and the base-commit cut is added
+  as a descriptive figure;
+- the frozen set also holds `skills/sigma-kg/schema/`.
 
 ## Running it
 
@@ -156,12 +188,16 @@ outside this repository. Linux or macOS with Python 3.10 or newer.
 
 `run` appends each finished goal to `DIR/goals.jsonl`, stops after `--max-seconds` (default 6000, exit 4) and,
 run again with the same `--out`, skips what is finished. A changed rule, tool, loaded script or snapshot is
-refused. `report.md` is written only when every goal is done. Outputs hold goal numbers, figures, months and
+refused. `goals.jsonl` is rewritten on a resume through a temporary file and a rename, so a kill cannot lose
+finished goals. The limit is checked before each goal, so a run can pass it by one goal. `report.md` is written
+only when every goal is done. Outputs hold goal numbers, figures, months and
 areas, no issue text and no machine paths.
 
 **Cost.** One graph build and one scoring pass per goal, in one process. Measured with `timing` on a 4-CPU Linux container,
-graph build only: 4.5 s at the oldest first-parent commit (311 files) and 15.3 s at TIP (2408 files), so 217 goals
-is under an hour of builds. The scoring pass was not timed. At 10x the goals and
+graph build only: 4.5 s at the oldest first-parent commit (311 files) and 15.3 s at TIP (2408 files). The
+independent code review of this tool measured a full pass, without printing any arm figure: about 40 minutes,
+about 25 s for each late goal, 69 s for the first one, and a peak of about 1 GB of memory. It used the narrower
+goal set of 211, so the 241 goals here will take longer. At 10x the goals and
 10x the tree this is days, over many resumed runs; at 100x the graph passes its memory budget, builds go
 partial and the rule gives "no verdict".
 

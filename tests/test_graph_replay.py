@@ -3,6 +3,7 @@
 The tool is exercised from a SCRATCH ROOT (a copy of the tool, `skills/` and the rule document in its own
 git repository), so the rule-freeze and leak-guard clauses can be broken one at a time in a mutated copy
 and the documented gesture run against it."""
+import contextlib
 import json
 import os
 import pathlib
@@ -188,8 +189,13 @@ def _untracked_script(root):
     (root / "skills" / "sigma-kg" / "scripts" / "extra.py").write_text("x = 1\n", encoding="utf-8")
 
 
+def _edited_schema(root):
+    with open(root / "skills" / "sigma-kg" / "schema" / "sysgraph.v1.json", "a", encoding="utf-8") as handle:
+        handle.write("\n")
+
+
 FREEZE_BREAKS = {"unstaged": _edit_unstaged, "staged": _edit_staged, "symlink": _symlinked_rule,
-                 "untracked": _untracked_script}
+                 "untracked": _untracked_script, "schema": _edited_schema}
 
 
 @pytest.mark.parametrize("name", sorted(FREEZE_BREAKS))
@@ -209,6 +215,7 @@ def test_rule_freeze_refuses_uncommitted_edited_or_symlinked(tmp_path, name):
     ('"diff", "--quiet", "--no-ext-diff", "--no-textconv", "HEAD", "--"',
      '"diff", "--quiet", "--no-ext-diff", "--no-textconv", "--"', "staged"),
     ('"diff", "--quiet", "--no-ext-diff", "--no-textconv", "HEAD", "--"', '"version", "--"', "unstaged"),
+    ('"skills/sigma-loop/scripts", SCHEMA_DIR)', '"skills/sigma-loop/scripts")', "schema"),
 ])
 def test_rule_freeze_clause_removed_goes_red(tmp_path, old, new, name):
     """With that clause broken alone, the same gesture is no longer refused: the test above would fail."""
@@ -216,7 +223,7 @@ def test_rule_freeze_clause_removed_goes_red(tmp_path, old, new, name):
     root = make_root(tmp_path, mutate=(old, new))
     FREEZE_BREAKS[name](root)
     done = _run(root, tmp_path, source, tip)
-    assert "rule is not frozen" not in done.stderr, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 # --------------------------------------------------------------------------------- source and out refusals
@@ -312,6 +319,162 @@ def test_sdlc_subject_is_a_goal(tmp_path, mod):
     commit(repo, {"a.py": "x = 1\n"}, "start", "2026-10-01T00:00:00Z")
     commit(repo, {"a.py": "x = 2\n"}, "sdlc: 7 do it", "2026-10-02T00:00:00Z")
     assert list(mod.discover(repo, "HEAD")) == [7]
+
+
+@pytest.mark.parametrize("subject", [
+    "do it (#5) (#6)",
+    "do it (#5, part 2) (#6)",
+    "do it (#5 part 2) (#6)",
+    "#5 P5 IMPLEMENT - do it (#6)",
+    "#5: do it (#6)",
+    "Merge pull request #6 from Some-Org/sdlc/5",
+    "sdlc: 5 (#6)",
+])
+def test_every_goal_subject_shape_is_primary(tmp_path, mod, subject):
+    repo = init(tmp_path / "r")
+    commit(repo, {"a.py": "x = 1\n"}, "start", "2026-10-01T00:00:00Z")
+    sha = commit(repo, {"a.py": "x = 2\n"}, subject, "2026-10-02T00:00:00Z")
+    assert {g: [c.sha for c in cs] for g, cs in mod.discover(repo, "HEAD").items()} == {5: [sha]}
+
+
+@pytest.mark.parametrize("subject", [
+    "#5 direct commit with no pull request",
+    "release: 1.0 (#6)",
+    "Merge pull request #6 from Some-Org/feature/drain-1208",
+    "Merge pull request #6 from Some-Org/sdlc/5-notes",
+    "fix (#5 part 2)",
+])
+def test_other_subjects_are_no_goal(tmp_path, mod, subject):
+    repo = init(tmp_path / "r")
+    commit(repo, {"a.py": "x = 1\n"}, "start", "2026-10-01T00:00:00Z")
+    commit(repo, {"a.py": "x = 2\n"}, subject, "2026-10-02T00:00:00Z")
+    assert mod.discover(repo, "HEAD") == {}
+
+
+# ---------------------------------------------------------------------------------------------- arms
+
+def test_arm_scores_and_neighbours_on_a_hand_built_graph(tmp_path, mod):
+    """Every function is two lines, so BM25 is idf * g(tf) with g(tf) = 2.2 tf / (tf + 1.2). For the query
+    `zebra`: named.zebra has tf 3 (1 body + 2 name), zebra.one tf 2 (1 body + 1 path), body.two tf 1."""
+    import math
+    import types
+    repo = init(tmp_path / "r")
+    rev = commit(repo, {
+        "p/named.py": "def zebra():\n    return 1\n",
+        "p/zebra.py": "def one():\n    return 'zebra'\n",
+        "p/body.py": "def two():\n    return 'zebra'\n",
+        "p/imp.py": "def three():\n    return 3\n",
+        "p/plan.py": "def four():\n    return 4\n",
+        "p/use.py": "def five():\n    return 'three'\n",
+        "p/lone.py": "def six():\n    return 6\n",
+    }, "start", "2026-10-01T00:00:00Z")
+    graph = types.SimpleNamespace(repo="r", edges=[
+        ("imports", "File:r/p/imp.py", "File:r/p/named.py"),
+        ("planned", "Goal:r/9", "File:r/p/plan.py"),
+        ("reused", "Goal:r/9", "Function:r/p/body.py::two"),
+        ("planned", "Goal:r/10", "File:r/p/use.py"),
+        ("tested_by", "File:r/p/lone.py", "File:r/p/named.py"),
+    ])
+    assert {k: v for k, v in mod.neighbours(graph).items() if v} == {
+        "p/imp.py": {"p/named.py"}, "p/named.py": {"p/imp.py"},
+        "p/plan.py": {"p/body.py"}, "p/body.py": {"p/plan.py"}}
+    with contextlib.closing(mod.Blobs(repo)) as blobs:
+        cands, arms, files, linked = mod.arm_scores(blobs, blobs.tree(rev), graph, ["zebra"])
+    half = math.log(2) / math.log(3)          # named in one other file, against two for the most
+    #            name    S'      R     N
+    want = {"zebra": (1.0, 1.0, 0.0),         # in zebra.py and body.py
+            "one": (0.875, 0.0, 0.0),
+            "two": (7 / 11, 0.0, 0.0),        # its neighbour plan.py scores 0
+            "three": (0.0, half, 1.0),        # named in use.py; imports named.py
+            "four": (0.0, 0.0, 7 / 11),       # planned with body.py
+            "five": (0.0, 0.0, 0.0),
+            "six": (0.0, 0.0, 0.0)}
+    assert sorted(c.name for c in cands) == sorted(want)
+    for index, c in enumerate(cands):
+        s, r, n = want[c.name]
+        got = {arm: arms[arm][index] for arm in mod.ARMS}
+        assert got == pytest.approx({"n1": s, "n2": 1.5 * s, "n3": s + 0.25 * r, "n4": 1.5 * s + 0.25 * r,
+                                     "graph": 1.5 * s + 0.25 * n}), c.name
+    assert files["p/named.py"] == 1.0 and linked["p/plan.py"] == pytest.approx(7 / 11)
+
+
+# ------------------------------------------------------------------------------------------- measure
+
+def _measure(tmp_path, mod, files, issue):
+    """`measure` on a two-commit repository: goal #5 changes `files`. The base commit is 10-01."""
+    repo = init(tmp_path / "m")
+    commit(repo, {"pkg/a.py": A}, "start", "2026-10-01T00:00:00Z")
+    tip = commit(repo, files, "goal (#5) (#6)", "2026-10-03T00:00:00Z")
+    with mod.scratch_clone(repo) as clone, contextlib.closing(mod.Blobs(clone)) as blobs:
+        return mod.measure(clone, blobs, blobs.tree(tip), 5, mod.discover(clone, tip)[5], issue)
+
+
+CALLS = {"pkg/b.py": "import a\n\n\ndef t():\n    return a.alpha_helper(1)\n"}
+
+
+def _issue(**extra):
+    return dict({"title": "Widget total format", "body": "", "created_at": "2026-09-01T00:00:00Z",
+                 "is_pr": False, "renames": []}, **extra)
+
+
+@pytest.mark.parametrize("created, before_base, late", [
+    ("2026-09-01T00:00:00Z", True, False), ("2026-10-02T00:00:00Z", False, False),
+    ("2026-10-05T00:00:00Z", False, True)])
+def test_measure_marks_when_the_issue_was_filed(tmp_path, mod, created, before_base, late):
+    record = _measure(tmp_path, mod, CALLS, _issue(created_at=created))
+    assert (record["before_base"], record["late"]) == (before_base, late), record
+
+
+def test_measure_asks_with_the_title_as_of_base(tmp_path, mod, monkeypatch):
+    asked, real = [], mod.arm_scores
+
+    def spy(blobs, tree, graph, query):
+        asked.append(query)
+        return real(blobs, tree, graph, query)
+
+    monkeypatch.setattr(mod, "arm_scores", spy)
+    _measure(tmp_path, mod, CALLS, _issue(title="rewritten later", body="gadget",
+                                          renames=[{"at": "2026-10-02T00:00:00Z", "from": "widget total"}]))
+    assert asked == [["widget", "total"], ["widget", "total", "gadget"]]
+
+
+@pytest.mark.parametrize("broken", [{"partial": True}, {"findings": ["bad node"]}, {"fragment": None}])
+def test_measure_excludes_a_partial_build(tmp_path, mod, monkeypatch, broken):
+    import types
+    graph = mod._graph()
+    real = graph.assemble
+
+    def assemble(*args, **kwargs):
+        made = real(*args, **kwargs)
+        fields = dict(partial=made.partial, findings=made.findings, fragment=made.fragment, graph=made.graph)
+        return types.SimpleNamespace(**dict(fields, **broken))
+
+    monkeypatch.setattr(graph, "assemble", assemble)
+    assert _measure(tmp_path, mod, CALLS, _issue()) == {"goal": 5, "excluded": "partial build"}
+
+
+@pytest.mark.parametrize("count, excluded", [(40, None), (41, "more than 40 non-test .py files")])
+def test_measure_caps_the_number_of_changed_files(tmp_path, mod, count, excluded):
+    files = {"pkg/m%02d.py" % i: "x = %d\n" % i for i in range(count)}
+    assert _measure(tmp_path, mod, files, _issue())["excluded"] == excluded
+
+
+def test_resume_rewrite_is_atomic(tmp_path, mod, monkeypatch):
+    """A kill between writing and replacing leaves the finished goals where they were."""
+    path = tmp_path / "goals.jsonl"
+    text = json.dumps({"header": {"a": 1}}) + "\n" + json.dumps({"goal": 5}) + "\n{cut off"
+    path.write_text(text, encoding="utf-8")
+
+    def killed(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(mod.os, "replace", killed)
+        with pytest.raises(KeyboardInterrupt):
+            mod._finished(path, {"a": 1})
+    assert path.read_text(encoding="utf-8") == text
+    assert mod._finished(path, {"a": 1}) == [{"goal": 5}]
+    assert path.read_text(encoding="utf-8").count("\n") == 2 and list(tmp_path.iterdir()) == [path]
 
 
 # --------------------------------------------------------------------------------------------- truth
@@ -448,7 +611,7 @@ def test_run_resumes_and_refuses_changed_inputs(tmp_path):
 def _record(goal, graph, n1=0.0, n3=0.0, **extra):
     arms = {"n1": [n1, n1], "n2": [0.0, 0.0], "n3": [n3, n3], "n4": [0.0, 0.0], "graph": [graph, graph]}
     return dict({"goal": goal, "excluded": None, "late": False, "month": "2026-10", "area": "pkg",
-                 "truth_n": 2, "arms": arms, "body": arms, "find": 0.0, "files": {}, "new_files": 1,
+                 "before_base": False, "truth_n": 2, "arms": arms, "body": arms, "find": 0.0, "files": {}, "new_files": 1,
                  "recorded": None}, **extra)
 
 
@@ -478,13 +641,15 @@ def test_too_few_goals_is_no_verdict(mod):
 
 def test_report_states_sample_spread_and_verdict(mod):
     records = [_record(i, 1.0 if i % 2 else 0.0, n1=0.5) for i in range(34)]
+    for record in records:
+        record["before_base"] = True
     records += [_record(90, 1.0, late=True), {"goal": 91, "excluded": "partial build"},
                 {"goal": 92, "excluded": "no non-test .py change"}, _record(93, 0.0, truth_n=0)]
     text = mod.render_report(records, _header(mod))
     for want in ("n = 34", "median", "quartiles", "wins/ties/losses: 17/0/17", "95% interval", "recall@5",
                  "By area", "By month", "partial build: 1", "no non-test .py change: 1",
                  "no reused function: 1", "Filed after the goal's first commit: 1", "new files",
-                 "may contain later edits", "n1", "n4", "r" * 40, "s" * 64, "**Verdict:"):
+                 "may contain later edits", "Filed before the base commit (descriptive)\n\nn = 34", "n1", "n4", "r" * 40, "s" * 64, "**Verdict:"):
         assert want in text, want
     assert text == mod.render_report(records, _header(mod))        # the bootstrap is seeded
 
