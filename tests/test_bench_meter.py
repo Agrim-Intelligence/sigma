@@ -297,3 +297,24 @@ def test_a_rate_limit_record_followed_by_real_work_is_reported_as_not_final(tmp_
     result = meter.meter_transcripts([transcript], rates=_rates(tmp_path))
 
     assert result["rate_limited"]["final"] is False and result["tokens_total"] == 5
+
+
+def test_usage_by_rate_kind_uses_long_prompt_tier_2519(tmp_path):
+    transcript = tmp_path / "haiku.jsonl"
+    line = _line("h", model="claude-haiku-5-5", input_tokens=200_000, output_tokens=1_000_000)
+    line["timestamp"] = "2026-12-22T00:00:00Z"
+    _write(transcript, line)
+
+    result = meter.meter_transcripts([transcript])
+
+    assert result["unpriced_turns"] == 0
+    rows = {row["rate_kind"]: row for row in result["usage_by_rate_kind"]}
+    assert rows["input"]["rate"]["usd_per_mtok"] == 0.50
+    assert rows["output"]["rate"]["usd_per_mtok"] == 2.50
+    assert rows["input"]["rate"]["min_prompt_tokens"] == 100_000
+    assert result["cost_usd"] == 2.6
+    assert round(sum(row["cost_usd"] for row in rows.values()), 6) == result["cost_usd"]
+    # a model with no tier keeps the published evidence shape
+    _write(transcript, _line("s", model="claude-sonnet-5-5", input_tokens=200_000))
+    base = meter.meter_transcripts([transcript])["usage_by_rate_kind"]
+    assert all("min_prompt_tokens" not in (row["rate"] or {}) for row in base)

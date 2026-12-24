@@ -216,26 +216,37 @@ def load_rate_rows(csv_path=None):
                 "effective_from": raw["effective_from"],
                 "effective_to": raw["effective_to"] or None,
                 "source": raw["source"],
+                # optional (#2519): a custom `--rates` card need not carry the column
+                "min_prompt_tokens": int(raw.get("min_prompt_tokens") or 0),
             })
     return rows
 
 
-def select_rate(rows, model, rate_kind, ts_norm):
+def select_rate(rows, model, rate_kind, ts_norm, prompt_tokens=0):
     """The same rate-selection rule a downstream cost reader uses: exact (model, rate_kind) match,
     effective_from <= ts_norm AND (effective_to IS NULL OR ts_norm < effective_to) — deliberately
     NOT a literal BETWEEN (that matches zero rows once effective_to is open-ended, the common
     case) — then the row with the LATEST effective_from wins when more than one vintage covers the
-    same timestamp. Returns None when no row covers this (model, rate_kind, ts) at all — an honest
+    same timestamp. A row with `min_prompt_tokens` applies only to a prompt strictly longer than it
+    (#2519: long-prompt pricing), and then wins over the base row. Returns None when no row covers this (model, rate_kind, ts) at all — an honest
     "no rate", never a guess."""
     covering = [
         r for r in rows
         if r["model"] == model and r["rate_kind"] == rate_kind
         and r["effective_from"] <= ts_norm
         and (r["effective_to"] is None or ts_norm < r["effective_to"])
+        and (not r.get("min_prompt_tokens") or prompt_tokens > r["min_prompt_tokens"])
     ]
     if not covering:
         return None
-    return max(covering, key=lambda r: r["effective_from"])
+    return max(covering, key=lambda r: (r.get("min_prompt_tokens") or 0, r["effective_from"]))
+
+
+def prompt_tokens(usage):
+    """One request's prompt length: input, cache reads and both cache writes. The flat
+    `cache_creation_input_tokens` repeats the 5m/1h split, so it is never added."""
+    return sum(usage_value(usage, RATE_KIND_USAGE[kind][0]) or 0
+               for kind in ("input", "cache_read", "cache_write_5m", "cache_write_1h"))
 
 
 def price_units(units, rate, per_request):
@@ -500,11 +511,12 @@ def price_turn(turn, rates):
     ts = turn["ts"]
     usage = turn["usage"]
     total = 0.0
+    prompt = prompt_tokens(usage)
     for rate_kind, (path_tuple, per_request) in RATE_KIND_USAGE.items():
         units = usage_value(usage, path_tuple)
         if units is None and per_request:
             units = 0                      # tool never invoked this turn -- a confirmed zero
-        rate = select_rate(rates, model, rate_kind, ts)
+        rate = select_rate(rates, model, rate_kind, ts, prompt)
         priced = price_units(units, rate, per_request)
         if priced is None:
             return None
@@ -693,6 +705,126 @@ def find_claude_main_transcript(session_id, home=None):
             if candidate.is_file():
                 return candidate
     return None
+
+
+#: Bounds of the doctor's transcript scan (#2519), newest files first. Cost on a large history is
+#: unmeasured beyond these caps; a scan they cut short is reported as partial.
+TRANSCRIPT_SCAN_MAX_FILES = 500
+TRANSCRIPT_SCAN_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _project_transcripts(slug, worktree_prefix, home=None):
+    """(paths, unlistable) -- every transcript of the sessions this repository's project folders
+    name. One pass over all project folders: a cloud session can keep its main file or its
+    `subagents/` under another folder, so ids found in our folders are resolved across all of them."""
+    files, dirs, ours, unlistable = {}, {}, set(), 0
+    for projects in claude_projects_roots(home):
+        try:
+            folders = sorted(p for p in projects.iterdir() if p.is_dir()) if projects.is_dir() else []
+        except OSError:
+            unlistable += 1
+            continue
+        for folder in folders:
+            mine = folder.name == slug or bool(worktree_prefix) and folder.name.startswith(worktree_prefix)
+            try:
+                entries = list(folder.iterdir())
+            except OSError:
+                unlistable += 1
+                continue
+            for entry in entries:
+                if entry.is_dir():
+                    sid = entry.name
+                    dirs.setdefault(sid, []).append(entry)
+                elif entry.suffix == ".jsonl":
+                    sid = entry.stem
+                    files.setdefault(sid, []).append(entry)
+                else:
+                    continue
+                if mine:
+                    ours.add(sid)
+    paths = []
+    for sid in sorted(ours):
+        paths.extend(files.get(sid, ()))
+        for session_dir in dirs.get(sid, ()):
+            found, unlisted = _jsonl_under(session_dir / "subagents")
+            paths.extend(found)
+            unlistable += unlisted
+    return paths, unlistable
+
+
+def _jsonl_under(top):
+    """(paths, unlistable) -- every `.jsonl` at any depth under `top` (workflow agents nest), not
+    following symlinked directories. Walked with iterdir(): glob swallows a PermissionError."""
+    found, unlistable, pending = [], 0, [top]
+    while pending:
+        try:
+            for entry in pending.pop().iterdir():
+                if entry.is_dir():
+                    if not entry.is_symlink():
+                        pending.append(entry)
+                elif entry.suffix == ".jsonl":
+                    found.append(entry)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unlistable += 1
+    return found, unlistable
+
+
+def unpriced_token_model(rates, model, ts_norm):
+    """True when any of the five token kinds has no rate for `model` at `ts_norm`."""
+    return any(select_rate(rates, model, kind, ts_norm) is None
+               for kind, (_, per_request) in RATE_KIND_USAGE.items() if not per_request)
+
+
+def scan_transcript_models(slug, worktree_prefix, rates, home=None):
+    """Which models in this repository's local transcripts have no rate. Keeps model ids and counts
+    only, never message content. Turns are `price_transcript`'s: one per message id within a file.
+    -> {"unpriced": {model: turns}, "turns", "files", "unreadable", "truncated"}."""
+    paths, unreadable = _project_transcripts(slug, worktree_prefix, home)
+    stamped = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            unreadable += 1
+            continue
+        stamped.append((stat.st_mtime, str(path)))
+    stamped.sort(reverse=True)
+    unpriced, files, turns, truncated = {}, 0, 0, False
+    room = TRANSCRIPT_SCAN_MAX_BYTES
+    for _, path in stamped:
+        if files >= TRANSCRIPT_SCAN_MAX_FILES or room <= 0:
+            truncated = True
+            break
+        lines, parsed, failed = [], False, False
+        try:
+            with open(path, "rb") as fh:
+                while True:
+                    raw = fh.readline(room + 1)
+                    if not raw:
+                        break
+                    if len(raw) > room:          # never hold or parse past the byte bound
+                        truncated, room = True, 0
+                        break
+                    room -= len(raw)
+                    parsed = True
+                    turn = assistant_turn(raw.decode("utf-8", errors="replace"))
+                    if turn:
+                        turn["usage"] = {}           # not needed here, so never held
+                        lines.append(turn)
+                empty = fh.tell() == 0
+        except OSError:
+            unreadable += 1
+            failed = True
+        for turn in _dedup_turns_by_message_id(lines):
+            turns += 1
+            if unpriced_token_model(rates, turn["model"], turn["ts"]):
+                unpriced[turn["model"]] = unpriced.get(turn["model"], 0) + 1
+        if not failed and (parsed or empty):         # a file stopped before its first line was not read
+            files += 1
+    return {"unpriced": unpriced, "turns": turns, "files": files, "unreadable": unreadable,
+            "truncated": truncated}
 
 
 def _codex_rollout(session_id, home=None):

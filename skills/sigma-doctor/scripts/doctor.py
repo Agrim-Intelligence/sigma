@@ -6751,44 +6751,143 @@ def _verdict_route_row(base, cfg):
 _BUDGET_ENFORCEMENT_WINDOW_SECONDS = 30 * 24 * 3600
 
 
-def _rate_card_coverage_state(base, now=None):
-    """Report whether the last twenty durable phase ends included unpriced model turns.
+_RATE_CARD_PATH = "skills/sigma-loop/rates/anthropic_list_prices.csv"
 
-    `phase_report.py end` writes ``model`` and ``unpriced_turns`` into each phase-end event. The
-    direct event record matters: an stderr warning is visible only to the process that ended the
-    phase, whereas `/sigma-doctor` is the host-agnostic recovery surface. This is deliberately a
-    bounded read of *records*, not a time window: a quiet repository should still surface the last
-    model that its operator actually used. Historical records lacking the additive fields are
-    honestly counted as legacy/unknown coverage and do not manufacture a failure.
-    """
+
+def _main_sdlc(base):
+    """`base` mapped to the main checkout when it sits in a linked worktree, else `base` itself."""
+    base = pathlib.Path(base).resolve()
     try:
-        ledger = _load_loop_script("ledger")
-    except Exception:                      # noqa: BLE001 - diagnostic failure is never all-clear
-        return "COULD NOT CHECK — ledger.py did not load; not an all-clear"
+        done = subprocess.run(["git", "-C", str(base.parent), "rev-parse", "--show-toplevel",
+                               "--git-common-dir"], capture_output=True, text=True, timeout=10, check=False)
+        top, common = done.stdout.splitlines()[:2]
+        common = (base.parent / common).resolve()
+        top = pathlib.Path(top).resolve()
+        if done.returncode == 0 and common.name == ".git" and common.parent != top:
+            return common.parent / base.relative_to(top)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass                               # no git, or not a repository: the folder stands for itself
+    return base
+
+
+def _transcript_folder_names(base):
+    """(slug, worktree prefix or "") of the Claude project folders belonging to this repository."""
+    sdlc = _main_sdlc(base)
+    imports = _load_loop_script("decision_import")
+    work = _load_loop_script("work")
+    try:
+        configured = work.settings(_load_loop_script("state").load_config(sdlc))["worktree_dir"]
+    except Exception:                      # noqa: BLE001 - an unusable config means the default layout
+        configured = work.DEFAULTS["worktree_dir"]
+    root = sdlc.parent
+    trees = (root / str(configured)).resolve()
+    prefix = ""
+    if trees != root and trees not in root.parents:     # else the prefix would take sibling repos
+        prefix = imports._folder_name(trees / "_") + "-"
+    return imports._folder_name(sdlc), prefix
+
+
+def _model_list(models, phase_report):
+    """Model ids for one console line; a transcript is untrusted input, so an odd id is not echoed."""
+    return ", ".join(dict.fromkeys(
+        m if phase_report._safe_host_model(m) else "(unprintable model id)" for m in models))
+
+
+def _journal_coverage(base, rates, phase_report):
+    """(kind, text) over the last twenty durable phase ends; kind is MISSING, READY or None (none)."""
+    ledger = _load_loop_script("ledger")
     events = (_read_events_from(ledger.local_events_dir(base), ledger)
               + ledger.read_all(base, stream=ledger.EVENTS))
     ends = [event for event in events
             if event.get("kind") == "phase" and event.get("state") == "end"]
     if not ends:
-        return "no phase boundaries recorded — no model-rate coverage to check yet"
+        return None, "no phase boundaries recorded"
     ends.sort(key=lambda event: str(event.get("ts") or ""))
     recent = ends[-20:]
-    gaps = []
+    gaps, named, unpriced_now, no_model = 0, [], [], 0
     for event in recent:
         try:
             unpriced = int(event.get("unpriced_turns") or 0)
         except (TypeError, ValueError):
             unpriced = 0
-        if unpriced > 0:
-            gaps.append(str(event.get("model") or "unknown"))
+        if unpriced <= 0:
+            continue
+        gaps += 1
+        ts = phase_report.norm_ts(str(event.get("ts") or ""))
+        # a gappy event's `model` joins every model of the phase, the priced ones included
+        if not event.get("model"):
+            no_model += 1
+            continue
+        for model in str(event["model"]).split(","):
+            named.append(model)
+            if phase_report.unpriced_token_model(rates, model, ts):
+                unpriced_now.append(model)
     if gaps:
-        shown = ", ".join(dict.fromkeys(gaps))
-        return ("MISSING — %d/%d recent phase record(s) include unpriced turns "
-                "(model %s); add its price to skills/sigma-loop/rates/anthropic_list_prices.csv"
-                % (len(gaps), len(recent), shown))
+        head = f"{gaps}/{len(recent)} recent phase record(s) include unpriced turns"
+        if unpriced_now:
+            return "MISSING", (f"{head} (model {_model_list(unpriced_now, phase_report)} has no rate effective "
+                               f"at the time of use); add the missing price to {_RATE_CARD_PATH}")
+        if not named:
+            return "MISSING", f"{head} with no model recorded"
+        modelless = f"; {no_model} with no model recorded" if no_model else ""
+        return "MISSING", (f"{head}; every model recorded in them ({_model_list(named, phase_report)}) has a rate "
+                           f"now (unpriced for another reason, or recorded before the row){modelless}")
     legacy = sum("unpriced_turns" not in event for event in recent)
-    suffix = ("; %d legacy record(s) predate this coverage field" % legacy) if legacy else ""
-    return "READY — %d recent phase record(s) had no unpriced turns%s" % (len(recent), suffix)
+    suffix = f"; {legacy} legacy record(s) predate this coverage field" if legacy else ""
+    return "READY", f"{len(recent)} recent phase record(s) had no unpriced turns{suffix}"
+
+
+def _rate_card_coverage_state(base, now=None):
+    """Report models with no rate, from local Claude Code transcripts and the durable phase ends.
+
+    Transcripts are the source that exists with the journal off (the default); only model ids and
+    counts are read out of them. Codex transcripts are not scanned. A MISSING from either source
+    wins, and a scan that was cut short or partly unreadable is never reported as a bare READY.
+    """
+    try:
+        phase_report = _load_loop_script("phase_report")
+        rates = phase_report.load_rate_rows()
+        journal, journal_text = _journal_coverage(base, rates, phase_report)
+    except Exception:                      # noqa: BLE001 - diagnostic failure is never all-clear
+        return "COULD NOT CHECK — the phase records or the rate card did not load; not an all-clear"
+    try:
+        scan = phase_report.scan_transcript_models(*_transcript_folder_names(base), rates)
+    except Exception:                      # noqa: BLE001 - same
+        scan = None
+    notes, partial = [], scan is None
+    if scan is None:
+        notes.append("local transcripts COULD NOT CHECK")
+    else:
+        if scan["truncated"]:
+            notes.append(f"cut short at the {phase_report.TRANSCRIPT_SCAN_MAX_FILES}-file / "
+                         f"{phase_report.TRANSCRIPT_SCAN_MAX_BYTES}-byte bound")
+        if scan["unreadable"]:
+            notes.append(f"{scan['unreadable']} unreadable")
+        partial = bool(notes)
+    read = scan["files"] if scan else 0
+    tail = "".join("; " + n for n in notes)
+    scanned = f"scanned {read} file(s){tail}"
+    if scan and scan["unpriced"]:
+        text = (f"MISSING — {len(scan['unpriced'])} model id(s) in local transcripts have no rate effective at the "
+                f"time of use: {_model_list(sorted(scan['unpriced']), phase_report)} "
+                f"({sum(scan['unpriced'].values())} turn(s)); add the missing price to {_RATE_CARD_PATH} ({scanned})")
+        return text + ("; also " + journal_text if journal == "MISSING" else "")
+    if journal == "MISSING":
+        return f"MISSING — {journal_text} ({read} local transcript file(s) read{tail})"
+    if partial:
+        return ("PARTIAL — no unpriced model found, but the transcript check is incomplete "
+                f"({scanned}); not an all-clear; {journal_text}")
+    if read and not scan["turns"]:
+        none = f"no model turn found in {read} local transcript file(s)"
+        if journal == "READY":
+            return f"READY — {journal_text} ({none})"
+        return f"NOT CHECKED — {journal_text}; {none}"
+    if read:
+        return f"READY — {journal_text}; {read} local transcript file(s) name only priced models"
+    if journal == "READY":
+        return f"READY — {journal_text} (no readable local transcripts to check)"
+    return ("NOT CHECKED — no phase boundaries recorded and no readable local transcripts; "
+            "nothing could be checked")
 
 
 def _budget_enforcement_state(base, cfg, now=None):
