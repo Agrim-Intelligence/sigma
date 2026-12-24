@@ -94,6 +94,18 @@ def test_no_default_component_folder_brings_in_unintended_files():
     assert "mcpServers" in m or not (ROOT / "mcp.json").exists()
 
 
+def test_cursor_is_pointed_away_from_the_claude_code_agent_definitions():
+    """`agents/` holds Claude Code definitions (#2532). An explicit `agents` path, to a folder with no
+    definition in it, keeps Cursor's default discovery from picking them up (unmeasured on Cursor)."""
+    m = _load(".cursor-plugin/plugin.json")
+    assert isinstance(m.get("agents"), str), "without an agents field Cursor scans agents/"
+    path = _rel(m["agents"])
+    assert path.is_relative_to(ROOT)
+    assert path != (ROOT / "agents").resolve()
+    assert path.is_dir()
+    assert [p.name for p in path.rglob("*") if p.suffix in (".md", ".mdc", ".markdown")] == []
+
+
 def test_marketplace_lists_the_plugin_from_the_root():
     m = _load(".cursor-plugin/marketplace.json")
     assert set(m) <= MARKETPLACE_KEYS, sorted(set(m) - MARKETPLACE_KEYS)

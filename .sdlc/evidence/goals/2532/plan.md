@@ -175,7 +175,7 @@ with
 Add. After the line ending "Claude receives the tier you just captured as its Task `model` value.":
 ```
 Every goal-slot dispatch description is `#<N> goal-slot`.
-**Claude Code only:** run `python3 "${CLAUDE_SKILL_DIR}/scripts/goal_worker.py" .sdlc`; pass its output as `subagent_type`.
+**Claude Code only:** run `python3 "<skill-dir>/scripts/goal_worker.py" .sdlc`; pass its output as `subagent_type`.
 If it is empty or the Agent tool does not offer that type, dispatch as before.
 ```
 
