@@ -11,7 +11,8 @@ Package names match added lines of manifests only (a `.txt` or `.in` directly in
 names match `FROM`, `image:`, `repository:` and Helm chart dependency names. UTF-16 files and a byte-order mark are read.
 Kubernetes manifests are not read. `docs/**` and `.sdlc/**` are not scanned. A name also removed in the same file is a version change.
 Output never carries line text. `.sdlc/config.json` `architecture.new_infra: {"extend": [], "exclude": []}` of the
-owning checkout adjusts the list.
+owning project (`decisions.owning_sdlc`) adjusts the list. Malformed, `check` and the review gate cannot tell; `detect`
+says so on stderr and uses the built-in list, as it does when the owning project cannot be told.
 
 `detect` exit 0: one `new-infra<TAB>{hit}` line per hit; 3: the input ended without the end marker of risk-detect.sh;
 2: it cannot tell. `check` exit 0: clear (or, for a repository-URL system_root, not judged and said so); 1: a hit no
@@ -195,21 +196,27 @@ def _strings(value):
 
 
 def _overrides(sdlc_dir):
-    """(extend, exclude). A malformed value is named on stderr and ignored: the built-in list applies, no exclusion."""
+    """(extend, exclude, problem). `problem` is None, or (path, error) for a value that cannot be read: then nothing is
+    added or excluded, and the caller says so (`catalog`) or refuses (`scan`). No config file is no problem, nor is
+    no `sdlc_dir` (the built-in list)."""
+    if sdlc_dir is None:
+        return [], [], None
     path = os.path.join(str(sdlc_dir), "config.json")
     try:
         config = json.loads(pathlib.Path(path).read_text(encoding="utf-8-sig"))
-        architecture = config.get("architecture", {})
-        block = architecture.get("new_infra", {})
+        architecture = config.get("architecture", {}) if isinstance(config, dict) else None
+        block = architecture.get("new_infra", {}) if isinstance(architecture, dict) else None
+        if not isinstance(block, dict):
+            raise ValueError('the config, its "architecture" and "architecture.new_infra" must each be an object, '
+                             'e.g. {"extend": [], "exclude": []}')
         extend, exclude = block.get("extend", []), block.get("exclude", [])
         if not _strings(extend) or not _strings(exclude):
             raise ValueError("extend and exclude must be lists of names")
     except FileNotFoundError:
-        return [], []
-    except (OSError, ValueError, AttributeError) as exc:
-        print("infra_scan: architecture.new_infra in %s is ignored: %s" % (path, exc), file=sys.stderr)
-        return [], []
-    return extend, exclude
+        return [], [], None
+    except (OSError, ValueError) as exc:
+        return [], [], (path, exc)
+    return extend, exclude, None
 
 
 def catalog(sdlc_dir):
@@ -218,7 +225,9 @@ def catalog(sdlc_dir):
                    for e in json.loads(DATA.read_text(encoding="utf-8"))]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CannotTell("the component list %s is unreadable: %s" % (DATA, exc))
-    extend, exclude = _overrides(sdlc_dir)
+    extend, exclude, problem = _overrides(sdlc_dir)
+    if problem:
+        print("infra_scan: architecture.new_infra in %s is ignored: %s" % problem, file=sys.stderr)
     entries += [{"component": item, "names": [item], "images": [item]} for item in extend]
     dropped = {item.casefold() for item in exclude}
     kept = [e for e in entries if e["component"].casefold() not in dropped]
@@ -249,7 +258,11 @@ def _untracked(repo_root):
 
 
 def scan(repo_root, base, head, sdlc_dir):
-    """(hits, empty) for `base...head`; with no `head`, the staged, unstaged and untracked change too."""
+    """(hits, empty) for `base...head`; with no `head`, the staged, unstaged and untracked change too. A malformed
+    `new_infra` override is CannotTell, hits or not: the list to judge against is unknown."""
+    problem = _overrides(sdlc_dir)[2]
+    if problem:
+        raise CannotTell("architecture.new_infra in %s is malformed, so nothing was judged: %s" % problem)
     for ref in (base, head or "HEAD"):
         decisions._git(repo_root, ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"])
     ranges = [["%s...%s" % (base, head or "HEAD")]] + ([] if head else [["--cached"], []])
@@ -303,7 +316,7 @@ def _default_ref_name(repo_root, remote):
 def _check(opts):
     repo_root = decisions._git(opts["--repo-root"] or os.getcwd(),
                                ["rev-parse", "--show-toplevel"]).decode("utf-8", "replace").rstrip("\n")
-    sdlc_dir = opts["--sdlc"] or decisions.owning_sdlc(repo_root)
+    sdlc_dir = opts["--sdlc"] or decisions.owning_sdlc(opts["--repo-root"] or os.getcwd())
     body = ""
     if opts["--body"]:
         with open(opts["--body"], encoding="utf-8", errors="replace") as handle:
@@ -338,7 +351,13 @@ def _detect(opts):
     if not text.rstrip("\n").endswith(END_MARKER):
         return 3
     repo_root = opts["--repo-root"] or os.getcwd()
-    for hit in scan_diff(text, catalog(opts["--sdlc"] or decisions.owning_sdlc(repo_root))):
+    sdlc_dir = opts["--sdlc"] or None
+    if not sdlc_dir:
+        try:
+            sdlc_dir = decisions.owning_sdlc(repo_root)
+        except CannotTell as exc:                        # the hook still reports; `check` and the gate refuse
+            print("infra_scan: using the built-in list, no config read: %s" % exc, file=sys.stderr)
+    for hit in scan_diff(text, catalog(sdlc_dir)):
         print("%s\t%s" % (CATEGORY, json.dumps(hit, separators=(",", ":"))))
     return 0
 

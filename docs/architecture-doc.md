@@ -203,6 +203,31 @@ python3 skills/sigma-loop/scripts/decisions.py binding
 
 It exits `2`, and says it cannot tell, when the default branch cannot be read.
 
+**Which config is read.** Without `--sdlc`, `decisions.py` and `infra_scan.py` start at the current directory (or
+`--repo-root`). In an ordinary checkout they read the nearest `.sdlc/config.json` from there up to the top level. In a
+linked worktree they look in turn at: the same subdirectory of the main checkout; a folder above the worktree that
+holds a config and shares its git common dir; the main checkout if it holds a config; the worktree's own nearest
+config; the main checkout's `.sdlc` (the defaults). The main checkout is only known when the common dir is named
+`.git`. If none of these names an owner (for example a worktree outside a `--separate-git-dir` project),
+`decisions.py` and `infra_scan.py check` exit `2` and ask for `--sdlc <project>/.sdlc`; `risk-detect.sh` says so on
+stderr and uses the built-in list.
+
+**A config only in a nested project.** When a read would find no record, there is no `config.json` at the owning
+`.sdlc` or at the top level, and a subdirectory holds `.sdlc/config.json` (tracked, or untracked and not ignored;
+`.sdlc/` and `worktrees/` folders are skipped), it exits `2` and names that directory.
+
+**A project below the repository top level.** Record folders (`architecture.system_root`, `product.decisions_dir`) are
+relative to the repository top level. If `<project>/<folder>` holds a record, the read refuses and asks for the
+top-level path, for example `proj/docs/architecture`. Two limits remain:
+
+- A **git-ignored** nested config (for example `.sdlc/` in `.gitignore`) stays undetected: run from the repository
+  top level (or from outside `proj/` in a worktree), the read takes the defaults and can still report no records.
+  Run from inside `proj/`, or pass `--sdlc proj/.sdlc`.
+- Only the record reads above check this. A diff with no built-in hit still reports `new-infra: none` from the top
+  level, because the nested `new_infra` override is not read.
+- `architecture_doc.py lint` run for the project reads `system_root` relative to the project, so it disagrees with a
+  top-level value such as `proj/docs/architecture`. No one value satisfies both today.
+
 **Who accepts.** This holds for both kinds. A goal may draft a `proposed` record. Accepting one, and superseding, deprecating,
 editing, renaming or deleting an accepted one, is a pull request a person opens outside `work.py pr` and merges
 themselves: `work.py pr` and `work.py merge` both refuse such a branch. To supersede, add the new record and set the
@@ -247,7 +272,7 @@ component the inventory already rings `adopt`.
   `## Blockers`; `2` when it cannot tell.
 - **Review.** `risk-detect.sh` reports the category `new-infra` with file and line. `infra_scan.py check --base
   <remote>/<base> --body <file>` exits `0` when every hit is covered, `1` when one is not, and `2` when it cannot
-  tell (an empty diff included). Covered means one accepted record that lists the component in `applies_to`
+  tell (an empty diff and a malformed `new_infra` override included). Covered means one accepted record that lists the component in `applies_to`
   (`everything` does not name it) and whose id is in the body, the PR description. Without GitHub's default branch
   `check` reads `refs/remotes/<remote>/HEAD`; `binding` and `check-design` do not.
 - **Gate.** A PR review recorded as `approve` or `unblock` is written as `block` while a hit is uncovered, or

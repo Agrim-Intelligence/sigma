@@ -28,3 +28,4 @@
 {"actor": "agent", "goal": "2506", "kind": "agent_done", "phase": "retro", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-24T07:55:11.576Z"}
 {"actor": "loop", "agent_id": "a52792fbd62868c23", "cost": "unavailable", "goal": "2506", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-24T07:55:11.806Z", "verified": "transcript"}
 {"actor": "loop", "exit": "1", "goal": "2506", "kind": "verify_run", "ms": "5436359", "ok": "False", "thread": "main", "ts": "2026-12-24T09:25:07.425Z"}
+{"actor": "loop", "exit": "0", "goal": "2506", "kind": "verify_run", "ms": "5084972", "ok": "True", "thread": "main", "ts": "2026-12-24T10:50:32.881Z"}
