@@ -1,0 +1,15 @@
+{
+  "files": {
+    "phase-log.jsonl": {
+      "bytes": 2712,
+      "lines": 15,
+      "sha256": "25696f96bb4e3ba90a70b9d4c9a7623a159a4004c55e824bfa4502c5af18753e"
+    },
+    "plan.md": {
+      "bytes": 10791,
+      "lines": 81,
+      "sha256": "1cbb878255fef51ab58cc0c6f339922a2599115df51e6bc031a27ef8b4886365"
+    }
+  },
+  "goal": "2521"
+}
