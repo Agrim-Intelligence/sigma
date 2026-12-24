@@ -250,6 +250,10 @@ def test_a_killed_merge_runner_is_recovered_by_the_documented_gestures(tmp_path)
     for cmd in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
                 ["commit", "-q", "--allow-empty", "-m", "x"]):
         subprocess.run(["git", "-C", str(wt), *cmd], check=True)
+    bare = tmp_path / "origin.git"                # #2506: `merge` fetches the base before it merges
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    for cmd in (["remote", "add", "origin", str(bare)], ["push", "-q", "origin", "HEAD:main"]):
+        subprocess.run(["git", "-C", str(wt), *cmd], check=True)
     head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], check=True, capture_output=True,
                           text=True).stdout.strip()
     world, binp = tmp_path / "world", tmp_path / "bin"

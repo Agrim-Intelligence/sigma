@@ -84,6 +84,7 @@ LANDING HELPERS (#931): `merge_pr_pinned` and `create_pr_nondraft` are in the sc
 | skills/sigma-loop/scripts/coexist.py | write_watch_owner | fs-write | 1 | ungated | medium |
 | skills/sigma-loop/scripts/comment_watch.py | _save_cursor | fs-write | 2 | ungated | medium |
 | skills/sigma-loop/scripts/cross_repo.py | _record | fs-write | 2 | ungated | medium |
+| skills/sigma-loop/scripts/dag_goals.py | save | fs-write | 2 | one atomic write of the goal facts sidecar `.sdlc/state/dag-goals.json` (cleaned titles, epic, feature, URL, stamps; no body or comment); reached only through the DAG refresh after a saved map, which `discovery.dag.mode` gates (off by default) | low |
 | skills/sigma-loop/scripts/diff_revert.py | cleanup | fs-remove | 1 | ungated | high |
 | skills/sigma-loop/scripts/diff_revert.py | cleanup | fs-rmtree | 1 | ungated | high |
 | skills/sigma-loop/scripts/diff_revert.py | cleanup | git-destructive | 1 | ungated | high |

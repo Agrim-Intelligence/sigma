@@ -37,3 +37,4 @@
 {"actor": "agent", "goal": "2489", "kind": "agent_dispatch", "model": "off", "phase": "retro", "role": "phase", "thread": "main", "ts": "2026-12-24T16:55:37.643Z"}
 {"actor": "loop", "agent_id": "a6645c38c3e5fd3fd", "cost": "unavailable", "goal": "2489", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-24T16:56:14.551Z", "verified": "transcript"}
 {"actor": "agent", "goal": "2489", "kind": "agent_done", "phase": "retro", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T16:56:14.873Z"}
+{"actor": "loop", "exit": "4", "goal": "2489", "kind": "verify_run", "thread": "main", "ts": "2026-12-24T16:56:32.255Z"}

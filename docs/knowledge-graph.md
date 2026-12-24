@@ -99,10 +99,12 @@ System graph fragments (typed nodes and edges with evidence on every edge) are s
 ## The local graph (`graph.py`)
 
 A graph of one git checkout, built from its own files with no model and no network. It is a
-[system graph fragment](system-graph.md): files, Python functions and classes, imports, the modules loader
-functions name, the paths each plan's `## Files` section names (`planned`) and the code each research
-record's reuse table marks `reuse` or `extend` (`reused`). Every edge cites a file, a line, that file's
-git blob id and HEAD's commit time. Nothing runs it for you, and it does not need `knowledge_graph.enabled`.
+[system graph fragment](system-graph.md): files, Python functions and classes, imports, the modules your
+loader functions name, the paths each plan's `## Files` section names (`planned`) and the code each research
+record's reuse table marks `reuse` or `extend` (`reused`). Those edges cite a file, a line, that file's
+git blob id and HEAD's commit time. It also holds [goals and what they changed](#goals-and-what-they-changed),
+whose edges cite a commit id or an issue URL. Nothing runs it for you, and it does not need
+`knowledge_graph.enabled`.
 
 ```
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build
@@ -112,7 +114,8 @@ python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py status
 
 `DIR` (default `.`) is any path in the checkout. `build` prints the counts and a sha256 of the fragment;
 `--out` writes the fragment itself, replacing the file in one step (a symlink is refused). Tracked files are read from the working tree, so an uncommitted edit is
-in the graph; untracked files are counted and not read. Two builds of the same tree give the same bytes.
+in the graph; untracked files are counted and not read. Two builds of the same tree, git refs and goal files
+(below) give the same bytes.
 
 | Exit | Meaning |
 | --- | --- |
@@ -126,6 +129,43 @@ Whether the graph should push function candidates at a goal is measured, not ass
 [the method and stop rule](graph-measurement.md), written before the first run. The
 [stage 1 results](graph-measurement-results.md) say **do not push**, for the one ranker that was measured.
 
+### Goals and what they changed
+
+**Goal facts.** When the [dependency map](dag.md) refreshes (`discovery.dag.mode` set, GitHub
+source), it also writes `.sdlc/state/dag-goals.json`: each listed or outside issue's title (secrets redacted,
+at most 200 characters), epic (the one `Part of epic #N.` line), feature and URL. No body or comment is
+stored, and no GitHub call is added. `build` reads that file and the stored map, with no network call, and
+prints `goals: N, read <age> ago` (N is the number of goals in the file) or `goals: none known`. It makes a
+Goal node per goal, `part_of` edges to its epic and feature, `blocked_by` edges from the map, and sets `state`
+only while the map says the issue is open or closed. An edge whose issue has no URL or revision is skipped and
+counted `goal_no_anchor`.
+
+Limits: titles exist only with the map on and a GitHub source; a goal never listed while open has no title; a
+goal gone from the open lists has no `state`; a machine that takes the map from the ledger snapshot gets no
+titles; only a full refresh updates them, so the printed age is the file's own. The file keeps at most 5,000
+goals, the longest unread dropped first. A file or map written for another repository than the configured
+one is ignored. A failed refresh leaves it as it was; a failed write of it prints
+`dag: goal facts not saved` and keeps the map. A missing, damaged or over 16 MiB file reads as `none known`.
+
+**`changed` edges** (Goal to File) come from first-parent history up to the merge base with `origin/HEAD`,
+else `origin/main`, else `origin/master`. With none of those, HEAD is walked and the output says unmerged
+commits may count; with one that shares no history with HEAD, nothing is read. A commit is linked by, in
+order: a `Merge pull request #P from <owner>/sdlc/N` subject (goal N); a trailing run of two or more `(#N)`
+(all but the last, which is the pull request, at most 8); a single trailing `(#N)` only when N is already a
+known goal (goal facts, open or closed issue in the map, plan or research file, `.sdlc/acceptance/N.md` or
+`.sdlc/evidence/goals/N/`). Everything else is counted `unattributed`, never guessed. Only files still in the
+view get an edge, with the newest 8 commits as evidence. Subjects written by other repositories' rules may
+all be unattributed. Because only first parents are walked, a goal that landed on a feature branch which was
+then merged to the default branch with a merge commit is left unattributed (the merge commit's subject names
+no goal); squash-merged landings are not affected.
+
+A shallow clone's boundary commits are skipped (each would look like it added the whole tree), and `build`
+and `status` print `change history is partial (shallow clone)`.
+
+At most the newest 20,000 commits are read (`history: newest 20000 commits only`). `git log`'s output is held
+in memory whole, before the budget can look at it, so its bytes (commits times changed paths) are not bounded:
+a history of very large commits can pass the budget, and the build then ends with exit 3.
+
 ### Asking it a narrow question
 
 ```
@@ -136,6 +176,9 @@ python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py why <term>
 python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py history <term>
 ```
 
+Questions answer from files, functions and plan or research records. They do not yet follow `changed`,
+`part_of` or `blocked_by` edges, and a goal known only from the map or from commits is not matched.
+
 Every question builds the graph of the checkout first (so it costs what `build` costs, and writes the same
 cache), then answers a bounded part of it. Nothing runs these for you.
 
@@ -144,8 +187,8 @@ cache), then answers a bounded part of it. Nothing runs these for you.
   when a gap was due.
 - `find` prints the same as text. `who` prints one line per file or goal record that imports, plans or reuses
   the file (or one of its functions): its first evidence line, then `+N more`. Files that import come first.
-- `why` and `history` cannot be answered yet (the graph has no decision records, #2490, and no `changed`
-  edges, #2491). They say so, print the `git` command that can answer, build nothing and log no gap.
+- `why` and `history` cannot be answered yet (the graph has no decision records, #2490, and `history` does
+  not read `changed` edges). They say so, print the `git` command that can answer, build nothing and log no gap.
 
 A path may be written as the answers print it (`pkg/b.py`, `pkg/b.py::run`), with `./`, or in full inside the
 checkout. A term is matched on its own, and the first rule with a hit wins for it: exact id or path; then file name,
@@ -240,7 +283,7 @@ reports `locked` while a build holds the store exclusively, or holds it without 
   other code in a fixed table (`LANGUAGES` in `graph.py`): shell, PowerShell, JavaScript, TypeScript, Go, Rust,
   Java, Kotlin, Scala, Ruby, PHP, C, C++, C#, Swift, Objective-C, Lua, Perl, R, SQL and `.pyi`. A file with any
   other extension, or none, is not counted there, even if it is code (`.vue`, `.dart` or a script with no
-  extension). No `calls` or `tested_by` edges, decisions, issue titles or `changed` edges yet.
+  extension). No `calls` or `tested_by` edges or decisions yet.
 - Imports are resolved from the source text: beside the file, then the checkout root, then the standard
   library, then the only path that ends that way; a package wins over a module of the same name. When `X` in
   `from X import name` is found, `name` is looked for only inside `X`. `sys.path` changes are not followed.
@@ -287,6 +330,15 @@ Generated, very dense files took far more: 725 bytes per source byte for a 2 MB 
 of one-name lines. Such a file can push one parse past the budget before the next check sees it. The factor is not
 1000, which would cover those, because it would then skip this repository's largest file (773 KB) as too large,
 and so make the build partial, whenever less than about 740 MiB of the budget remained.
+
+Goals and history, measured on 2026-12-24 on the same kind of container (kernel 6.18, 4 cores, 15 GiB,
+Python 3.13.18). On a shallow clone of this repository (68 commits, 49 walked) a build took 12.5 s cold and
+2.2 to 2.3 s warm, against 12.0 s and 2.1 to 2.2 s for the previous `graph.py` on the same clone; `git log`
+alone took 0.013 to 0.014 s for 132 KB (one run cold, three warm for each build). Generated repositories with
+15 changed paths per commit (about this repository's average): at 680 commits (10x) `git log` took 0.044 s for
+562 KB; at 20,000 commits it took 1.3 to 1.4 s for 16.6 MB (139 MiB in git), and a whole build of that 500-file
+repository took 8 to 9.5 s at 388 to 396 MiB, and 300,000 `changed` edges. 100x this repository's tree was
+not run.
 
 With no network (`unshare -rn python3 <installed-sigma>/skills/sigma-kg/scripts/graph.py build`) a cold build of the 1x clone
 exited 0 with the same sha256.

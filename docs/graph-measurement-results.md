@@ -146,7 +146,8 @@ retired-prefix row is folded into its current skill name, weighted by n (`sigma-
   named `_load` is followed.
 - A squash commit can hold sibling goals' work, so a goal's truth can include their references.
 - An issue filed in the middle of the work, before the squash merge, counts as not late.
-- The graph on main has no `tested_by` or `changed` edges and no function purpose.
+- The graph at the pinned tip has no `tested_by` or `changed` edges and no function purpose (`changed` edges
+  reached main later, with #2491, and were not measured).
 - The design's 57-decision figures were not reproduced.
 - The weights are untuned. This says this ranker failed, not that every graph ranker would.
 

@@ -114,6 +114,8 @@ def approve(config, sdlc_dir, unit, slug, head, *, ttl_seconds=DEFAULT_TTL_SECON
     body = {"v": 1, "unit": registry.unit_key(unit), "slug": slug, "head": head,
             "created_at": created, "expires_at": created + ttl_seconds}
     state.atomic_write_text(record, json.dumps(body, sort_keys=True))
+    _load("decision_record").log(sdlc_dir, "land-approve", None,
+                                 "approve landing %s at %s" % (body["unit"], head))
     _load("feature_land_approval_prune").prune(record.parent, created, PRUNE_GRACE_SECONDS, MAX_TTL_SECONDS)   # #1264
     return {"ok": True, "expires_at": body["expires_at"]}
 

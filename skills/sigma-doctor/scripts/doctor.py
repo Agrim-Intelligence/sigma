@@ -7399,6 +7399,23 @@ def _real_repo_public(cfg, run, sdlc_dir=None):
         return None
 
 
+_DECISION_LOG_WARN = 5000
+
+
+def _decision_log_state(sdlc_dir):
+    """#2484: on/off, the unsent count, the oldest record's age; a warning above the ceiling."""
+    try:
+        on, count, oldest = _load_loop_script("decision_record").outbox_status(sdlc_dir)
+    except Exception:                                   # noqa: BLE001 - informational row
+        return "unreadable"
+    state = "%s, %d unsent record%s" % ("on" if on else "off", count, "" if count == 1 else "s")
+    if oldest is not None:
+        state += ", oldest %d day%s" % (oldest, "" if int(oldest) == 1 else "s")
+    if count > _DECISION_LOG_WARN:
+        state += " -- WARNING: over %d; nothing prunes .sdlc/state/decision-outbox" % _DECISION_LOG_WARN
+    return state
+
+
 def _rulebook_state(cfg, sdlc_dir=None, run=None):
     """The readout plus one plain line when the retired config key is still present (never read)."""
     state = _rulebook_state_core(cfg, sdlc_dir, run)
@@ -7866,6 +7883,8 @@ def features(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None):
         rows.append(("merge when branch protection is unreadable (work.protection_unreadable)",
                      _protection_unreadable_state(wk),
                      'remove it (or set "hold") to stop merging past an unreadable protection read'))
+    rows.append(("decision log (ON by default, local only)", _decision_log_state(sdlc_dir),
+                 'config: "decision_log": {"enabled": false} turns it off'))
     rows.append(("rulebook (OFF by default)", _rulebook_state(cfg, sdlc_dir, run),
                  'config: "rulebook": {"records": {"enabled": true, "repo_visibility": "private"}}'))
     rows.append(("autonomy levels (OFF by default)", _autonomy_state(cfg, sdlc_dir),

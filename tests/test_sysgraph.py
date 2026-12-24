@@ -1001,13 +1001,13 @@ def test_optional_file_is_still_checked(tmp_path, source):
     one_finding(check(tmp_path, d), "edges[0].evidence[0]", '"file": must be repository-relative')
 
 
-@pytest.mark.parametrize("commit", [5, None, "a" * 39, "a" * 41, "a" * 40 + "\n", "Z" * 40],
-                         ids=["int", "null", "short", "long", "newline", "not-hex"])
+@pytest.mark.parametrize("commit", [5, None, "a" * 39, "a" * 41, "a" * 40 + "\n", "Z" * 40, "a" * 63, "a" * 65],
+                         ids=["int", "null", "short", "long", "newline", "not-hex", "short64", "long64"])
 def test_commit_clauses(tmp_path, commit):
     d = valid()
     d["edges"][0]["evidence"][0]["commit"] = commit
     r = check(tmp_path, d)
-    one_finding(r, "edges[0].evidence[0]", '"commit": must be 40 lowercase hex')
+    one_finding(r, "edges[0].evidence[0]", '"commit": must be 40 or 64 lowercase hex')
     assert "Traceback" not in r.stderr
 
 
