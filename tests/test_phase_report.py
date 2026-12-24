@@ -4261,7 +4261,8 @@ def test_cost_verb_prints_per_phase_and_total(tmp_path):
     rows = _log_rows(sdlc, kind="phase_cost")
     assert len(rows) == 2, rows
     first, second = rows
-    assert first["attempt"] == second["attempt"] and "cost_usd" not in second
+    assert first.get("window") and first.get("window") == second.get("window")
+    assert "cost_usd" not in second
     out = _cli(env, "cost", str(sdlc), "42")
     assert out.returncode == 0, out.stderr
     assert "research" in out.stdout and "$12.00" in out.stdout and "at least" not in out.stdout
@@ -4269,6 +4270,22 @@ def test_cost_verb_prints_per_phase_and_total(tmp_path):
     assert "$12.00" in total and "2,000,000" in total
     assert _cli(env, "cost", str(sdlc), "../x").returncode == 2
     assert "cost" in _cli(env, "nonsense").stderr
+
+    def total_of(goal):
+        lines = _cli(env, "cost", str(sdlc), goal).stdout.splitlines()
+        return [x for x in lines if x.startswith("total")][0]
+
+    # two agents inside one window are two measurements
+    projects = next((tmp_path / "home" / ".claude" / "projects").rglob("agent-abc.jsonl")).parent
+    (projects / "agent-def.jsonl").write_text((projects / "agent-abc.jsonl").read_text())
+    _cli(env, "start", str(sdlc), "43", "research")
+    for agent in ("abc", "def"):
+        assert _cli(env, "end", str(sdlc), "43", "research", "--agent-id", agent).returncode == 0
+    assert "$24.00" in total_of("43") and "4,000,000" in total_of("43")
+    # the same agent ended again after `record` removed the marker is the same measurement
+    pr.marker_path(sdlc, "43").unlink()
+    assert _cli(env, "end", str(sdlc), "43", "research", "--agent-id", "abc").returncode == 0
+    assert "$24.00" in total_of("43") and "4,000,000" in total_of("43")
 
 
 # ---- #395: the opt-in budget pause at a phase start -------------------------------------------

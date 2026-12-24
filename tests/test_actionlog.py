@@ -602,14 +602,21 @@ def test_cost_summary_counts_an_attempt_once(tmp_path):
         {"kind": "phase", "state": "end", "phase": "research", "attempt": "a", "cost": "$9.00"},
         {"kind": "phase", "state": "end", "phase": "retro", "cost": "$0.50"},      # older row
         {"kind": "phase", "state": "start", "phase": "retro", "cost": "$7.00"},
+        # an unmeasured re-run for a window that was priced adds nothing: without an agent id by
+        # its window, with one by the same agent. Another agent's unmeasured row still counts.
+        _cost_row(attempt="e", phase="goal", window="w", agent_id="A", tokens="3", cost_usd="1.000000"),
+        _cost_row(attempt="f", phase="goal", window="w", reason="stale"),
+        _cost_row(attempt="g", phase="goal", agent_id="A", reason="marker gone"),
+        _cost_row(attempt="h", phase="goal", window="w", agent_id="B", reason="no transcript"),
     ]
     path.write_text("not json\n[1]\n" + "".join(json.dumps(r) + "\n" for r in rows))
     assert getattr(actionlog, "cost_summary", None) is not None
     summary = actionlog.cost_summary(d, "158")
-    assert summary["total"] == {"tokens": 23, "usd": 4.5, "priced": 3, "unpriced": 2}
+    assert summary["phases"].get("goal") == {"tokens": 3, "usd": 1.0, "priced": 1, "unpriced": 1}
+    assert summary["total"] == {"tokens": 26, "usd": 5.5, "priced": 4, "unpriced": 3}
     assert summary["phases"]["research"] == {"tokens": 10, "usd": 1.0, "priced": 1, "unpriced": 0}
     assert summary["phases"]["plan"] == {"tokens": 13, "usd": 3.0, "priced": 1, "unpriced": 1}
     text = actionlog.format_cost_summary("158", summary)
-    assert "at least $4.50" in text and "plan" in text
+    assert "at least $5.50" in text and "plan" in text
     assert "no phase cost recorded" in actionlog.format_cost_summary(
         "159", actionlog.cost_summary(d, "159"))

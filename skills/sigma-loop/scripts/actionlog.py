@@ -135,7 +135,7 @@ INTERNAL_FIELDS = {
     # #395: the local spend record, written by `phase_report.py end` whether or not the journal
     # is on. `attempt` is the same value as on that end's `phase` row; readers keep one per attempt.
     "phase_cost": ("phase", "model", "tokens_in", "tokens_out", "tokens", "cost_usd", "reason",
-                   "attempt"),
+                   "attempt", "window", "agent_id"),
     "verdict": ("phase", "verdict", "route", "agent_id", "plan_hash", "verified", "waiver", "waiver_reason",
                 "project_rules", "host", "command"),
     "phase_waived": ("phase", "reason"),
@@ -455,6 +455,9 @@ def cost_records(rows):
 
     One record per `phase_cost` attempt: a priced row beats a tokens-only row beats neither, and
     the last wins among equals (so a re-run `end` on a stale marker never displaces the figure).
+    An unmeasured attempt is dropped when the same phase has a measured one that it repeats: with
+    an agent id, the same agent (in the same `window`, if the row has one); without, the same
+    `window`.
     A `phase` end row counts only when no `phase_cost` row has its `attempt` -- rows written
     before #395, whose figure is the `$x.xx` string and whose tokens are unknown."""
     best, older = {}, []
@@ -467,7 +470,15 @@ def cost_records(rows):
         rank = 2 if usd is not None else 1 if record["tokens"] is not None else 0
         key = str(row.get("attempt") or f"row {index}")
         if key not in best or rank >= best[key][0]:
-            best[key] = (rank, record)
+            best[key] = (rank, record, row.get("agent_id"), row.get("window"))
+    measured = [(r["phase"], agent, window) for rank, r, agent, window in best.values() if rank]
+
+    def repeats(record, agent, window):
+        if agent:
+            return any(p == record["phase"] and a == agent and window in (None, w)
+                       for p, a, w in measured)
+        return bool(window) and any(p == record["phase"] and w == window for p, _a, w in measured)
+
     for row in rows:
         if not isinstance(row, dict) or row.get("kind") != "phase" or row.get("state") != "end":
             continue
@@ -476,7 +487,8 @@ def cost_records(rows):
         match = _OLD_COST.match(str(row.get("cost", "")).strip())
         older.append({"phase": str(row.get("phase") or "?"), "tokens": None,
                       "usd": float(match.group(1)) if match else None, "partial": False})
-    return [record for _rank, record in best.values()] + older
+    return [record for rank, record, agent, window in best.values()
+            if rank or not repeats(record, agent, window)] + older
 
 
 def cost_summary(sdlc_dir, goal):

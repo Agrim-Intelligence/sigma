@@ -2298,20 +2298,33 @@ _COST_TEXT_CAP = 200
 def _write_phase_cost(sdlc_dir, goal, phase, marker, result, agent_id):
     """#395: one `phase_cost` action-log row for this end. -> its `attempt` id.
 
-    `attempt` hashes goal, phase and the start marker's epoch only, so a re-run `end` (stale
-    marker, or `--agent-id` added) is the SAME attempt and readers count it once. With no start
-    marker there is no epoch, and the measured token counts stand in for it."""
+    `attempt` says which ends are the same measurement, so readers count it once:
+    - `agent_id` given and not a Codex read: goal, phase, agent id. A Claude subagent transcript is
+      read whole, so a later read of the same agent contains the earlier one (the last priced row
+      wins), and the key survives `record` removing the start marker.
+    - otherwise, with a start marker: goal, phase, start epoch, agent id (empty when inline; a
+      Codex child is read from a start time, so two windows are two measurements).
+    - otherwise: goal, phase, agent id and the token counts.
+
+    `window` (goal, phase, start epoch) lets `actionlog.cost_records` drop an unmeasured re-run of a
+    window that was already measured."""
     tokens_in, tokens_out = result.get("tokens_in"), result.get("tokens_out")
-    if marker and marker.get("phase") == phase and marker.get("ts_start_epoch") is not None:
-        key = f"{goal}\0{phase}\0{marker['ts_start_epoch']}"
+    epoch = (marker.get("ts_start_epoch")
+             if marker and marker.get("phase") == phase else None)
+    if agent_id and result.get("source") != "codex":
+        key = f"{goal}\0{phase}\0{agent_id}"
+    elif epoch is not None:
+        key = f"{goal}\0{phase}\0{epoch}\0{agent_id or ''}"
     else:
-        key = f"{goal}\0{phase}\0{tokens_in}\0{tokens_out}"
-    attempt = _load("state").phase_attempt_key(key)
+        key = f"{goal}\0{phase}\0{agent_id or ''}\0{tokens_in}\0{tokens_out}"
+    hashed = _load("state").phase_attempt_key
+    attempt = hashed(key)
+    window = hashed(f"{goal}\0{phase}\0{epoch}") if epoch is not None else None
 
     def text(value):
         return " ".join(str(value).split())[:_COST_TEXT_CAP] or None
 
-    fields = {"phase": phase, "attempt": attempt,
+    fields = {"phase": phase, "attempt": attempt, "window": window, "agent_id": agent_id or None,
               "model": text(",".join(str(m) for m in result.get("models") or []))}
     measured = result.get("source") != "unavailable" and tokens_in is not None \
         and tokens_out is not None

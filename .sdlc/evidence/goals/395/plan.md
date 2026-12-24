@@ -92,11 +92,14 @@ so there are no duplicate rows. Both use the `LOCAL_DEFAULT_KINDS` gate (Q1), as
 `lane-tier`, `escalate` and `loop.py log` writers of this kind. A later
 prediction never displaces an escalated tier in `/sigma-log`.
 
-**Other non-blocking.** `end` re-run: each row carries `attempt` (hash of goal, phase, start epoch, agent id;
-with no start marker, hash of goal, phase, agent id and token counts) and `cost_summary` keeps ONE row per
-attempt: the best by rank (has `cost_usd` > has tokens only > neither), and the last among equal rank. A
-re-run `end` on a stale marker returns `unavailable` with the same `attempt` and must never displace a priced
-row. `emit` writes to the action log only when the goal id is digits or an existing goal file;
+**Other non-blocking.** `end` re-run: each row carries `attempt`, a hash of (goal, phase, agent id) for an
+agent-id end that is not a Codex read (the subagent transcript is read whole, so a later read contains the
+earlier one; this key survives `record` removing the marker); else (goal, phase, start epoch, agent id) with a
+start marker; else (goal, phase, agent id, token counts). `cost_summary` keeps ONE row per attempt: the best
+by rank (has `cost_usd` > has tokens only > neither), and the last among equal rank. Rows also carry `window`
+(goal, phase, start epoch) and `agent_id`: an unmeasured row is dropped when the same phase has a measured
+row for the same agent (and window, if it has one) or, with no agent id, for the same window. So a re-run
+`end` on a stale marker never displaces or duplicates a priced row. `emit` writes to the action log only when the goal id is digits or an existing goal file;
 `model_selection` off writes no row. `dispatched_tiers` (loop_session_model.py) is left unchanged: it already
 counts predicted tiers when the journal is on. No contract bump: both records are local.
 
@@ -282,7 +285,7 @@ Each step: write the test, run it and see it fail for the stated reason, write t
   `--note`, the slot-ends rule and the open-PR exemption in `references/running.md`; the
   `land.md` ending row. `skills/sigma-goal/SKILL.md`, at
   its `phase_report.py start` sentence: "Exit 3 is a budget pause: end the goal here with `loop.py release` (see
-  `../sigma-loop/references/running.md`), never record or park." SKILL.md step 2 need not change. The A4 prose
+  `skills/sigma-loop/references/running.md`), never record or park." SKILL.md step 2 need not change. The A4 prose
   removal from `running.md` (counted in both the orchestrator and goal-slot budgets) pays for these; goal-slot
   has 42 spare tokens today. Trim further if needed; never raise a ceiling. Check:
   `python3 evals/skill_structure.py && python3 evals/phase_context_budget.py`.
