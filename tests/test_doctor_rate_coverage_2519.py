@@ -14,7 +14,7 @@ DOCTOR = ROOT / "skills" / "sigma-doctor" / "scripts" / "doctor.py"
 SCRIPTS = ROOT / "skills" / "sigma-loop" / "scripts"
 UNKNOWN = "claude-unknown-9"
 PRICED = "claude-sonnet-5"
-SECRET = "do-not-print-this-message-text"
+CANARY = "do-not-print-this-message-text"
 
 
 def _module(path, name):
@@ -51,7 +51,7 @@ def _transcript(folder, relative, model, ts="2026-09-25T00:00:00Z", mtime=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"type": "assistant", "timestamp": ts, "message": {
         "id": "m", "role": "assistant", "model": model, "usage": {"input_tokens": 1},
-        "content": SECRET}}) + "\n", encoding="utf-8")
+        "content": CANARY}}) + "\n", encoding="utf-8")
     if mtime:
         os.utime(path, (mtime, mtime))
     return path
@@ -85,7 +85,7 @@ def test_documented_check_command_reports_missing(repo):
                           capture_output=True, text=True, timeout=120, check=False)
     lines = [ln for ln in done.stdout.splitlines() if "rate card prices" in ln]
     assert lines and "MISSING —" in lines[0] and UNKNOWN in lines[0], done.stdout + done.stderr
-    assert SECRET not in done.stdout
+    assert CANARY not in done.stdout
 
 
 def test_only_priced_transcripts_are_ready(repo):
