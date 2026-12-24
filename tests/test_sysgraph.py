@@ -4,8 +4,8 @@
 `skills/sigma-kg/scripts/sysgraph.py`, `skills/sigma-kg/schema/`, `docs/system-graph.md` and
 `tests/fixtures/sysgraph/`. Unset, it is the real repo. The controls (a deliberately broken
 copy of the script, in a scratch tree) use it; the mutants themselves are never committed.
-Negative fixtures are derived in-test from `valid.json` or `valid-1.1.json` so each fails exactly one
-clause.
+Negative fixtures are derived in-test from `valid.json`, `valid-1.1.json` or `valid-1.2.json` so each fails
+exactly one clause.
 """
 import ast
 import copy
@@ -329,7 +329,7 @@ def test_output_bounded_to_100_lines(tmp_path):
 
 def test_version_verb():
     r = run("version")
-    assert r.returncode == 0 and "supported majors: 1" in r.stdout and "1.1" in r.stdout
+    assert r.returncode == 0 and "supported majors: 1" in r.stdout and "1.2" in r.stdout
 
 
 @pytest.mark.parametrize("flag", ["-h", "--help"])
@@ -395,9 +395,9 @@ def schema_doc():
 
 def test_schema_file_loads_and_matches_vocabulary_counts():
     s = schema_doc()
-    assert s["sysgraph_version"] == "1.1"
-    assert s["node_types"] == NODE_TYPES_1_0 + NEW_NODE_TYPES
-    assert s["edge_types"] == EDGE_TYPES_1_0 + list(NEW_EDGE_TYPES)
+    assert s["sysgraph_version"] == "1.2"
+    assert s["node_types"] == NODE_TYPES_1_0 + NEW_NODE_TYPES + NEW_NODE_TYPES_1_2
+    assert s["edge_types"] == EDGE_TYPES_1_0 + list(NEW_EDGE_TYPES) + NEW_EDGE_TYPES_1_2
 
 
 def test_docs_name_every_type_and_field():
@@ -463,7 +463,7 @@ ENDPOINTS = {
     "contains": (CODE, ["Function"]),
     "tested_by": (CODE, CODE),
 }
-INTENT_EDGES = ["governs", "supersedes", "decided_in", "planned"]
+INTENT_EDGES = ["governs", "supersedes", "decided_in", "planned", "addresses", "constrains", "refines"]
 
 
 def _attr(kind, required=False, values=None):
@@ -485,6 +485,27 @@ ATTRIBUTES = {
                      "reason": _attr("text")},
     "Goal": {"state": _attr("enum", values=["open", "closed"])},
 }
+
+# 1.2 (#2508): requirement and quality nodes, kept beside the 1.1 tables so the 1.1 cases stay as they are.
+NEW_NODE_TYPES_1_2 = ["Requirement", "QualityAttribute", "QualityScenario"]
+NEW_EDGE_TYPES_1_2 = ["addresses", "constrains", "refines"]
+ENDPOINTS_1_2 = {
+    "addresses": (["ADR"], ["QualityScenario", "Requirement"]),
+    "constrains": (["QualityScenario"], ["Service", "Endpoint", "Datastore", "Topic"]),
+    "refines": (["QualityScenario"], ["QualityAttribute"]),
+}
+SCENARIO_OPTIONAL = ["source", "stimulus", "environment", "response"]
+ATTRIBUTES_1_2 = {
+    "Requirement": {"statement": _attr("text", True)},
+    "QualityScenario": dict({name: _attr("text") for name in SCENARIO_OPTIONAL},
+                            response_measure=_attr("measure", True)),
+}
+SLUGS = ["performance_efficiency", "compatibility", "interaction_capability", "reliability", "security",
+         "maintainability", "flexibility", "safety", "observability", "data_retention_privacy", "cost"]
+REQ = "Requirement:billing#12/FR-1"
+SCENARIO_A = "QualityScenario:billing#12/retry-recovers"
+SCENARIO_B = "QualityScenario:billing#12/send-latency"
+ADR_12 = "ADR:billing/2026-12-24-retry-policy"
 
 ADR_OLD, ADR_NEW = "ADR:billing/2026-10-01-queue", "ADR:billing/2026-11-01-stream"
 PDR_OLD, PDR_NEW = "PDR:billing/2026-09-01-card-data", "PDR:billing/2026-12-01-no-card-data"
@@ -532,14 +553,16 @@ def test_every_allowed_endpoint_pair_accepted(tmp_path):
     declared = schema_doc().get("endpoints", {})
     got = {k: (sorted(v.get("from", v.get("members", []))), sorted(v.get("to", v.get("members", []))))
            for k, v in declared.items()}
-    assert got == {k: (sorted(a), sorted(b)) for k, (a, b) in ENDPOINTS.items()}
+    every = {**ENDPOINTS, **ENDPOINTS_1_2}
+    assert got == {k: (sorted(a), sorted(b)) for k, (a, b) in every.items()}
     assert [k for k, v in declared.items() if v.get("same_type")] == ["supersedes"]
     d = valid11()
-    for etype, (froms, tos) in ENDPOINTS.items():
+    for etype, (froms, tos) in every.items():
         for a in froms:
             for b in tos:
                 if etype != "supersedes" or a == b:
-                    edge(d, etype, a + ":elsewhere-from", b + ":elsewhere-to")
+                    dst = "QualityAttribute:security" if b == "QualityAttribute" else b + ":elsewhere-to"
+                    edge(d, etype, a + ":elsewhere-from", dst)
     r = check(tmp_path, d)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -863,7 +886,7 @@ def test_premise_eligible_intent_rule():
     assert schema_doc().get("intent_edges") == INTENT_EDGES
     for etype in INTENT_EDGES:
         assert m.premise_eligible({"type": etype, "evidence": [doc]}) is True, etype
-    others = [e for e in EDGE_TYPES_1_0 + list(NEW_EDGE_TYPES) if e not in INTENT_EDGES]
+    others = [e for e in EDGE_TYPES_1_0 + list(NEW_EDGE_TYPES) + NEW_EDGE_TYPES_1_2 if e not in INTENT_EDGES]
     for etype in others + [None, ["governs"], 5]:
         assert m.premise_eligible({"type": etype, "evidence": [doc]}) is False, etype
     # an intent edge does not make `model` evidence premise-eligible
@@ -886,7 +909,7 @@ def _row(text, *first_cells):
 
 def test_docs_state_v11_rules():
     text = DOC.read_text()
-    assert '"sysgraph_version": "1.1"' in text
+    assert '"sysgraph_version": "1.2"' in text
     assert "no endpoint type" not in text
     for etype, (froms, tos) in ENDPOINTS.items():
         cells = _row(text, etype)
@@ -894,7 +917,7 @@ def test_docs_state_v11_rules():
         assert re.findall(r"`([A-Za-z]+)`", cells[1]) == froms, cells
         assert [t for t in re.findall(r"`([A-Za-z]+)`", cells[2]) if t != "from"] == tos, cells
     assert "same type" in _row(text, "supersedes")[2]
-    assert schema_doc().get("attributes") == ATTRIBUTES
+    assert schema_doc().get("attributes") == {**ATTRIBUTES, **ATTRIBUTES_1_2}
     for ntype, rules in ATTRIBUTES.items():
         for attribute, rule in rules.items():
             cells = _row(text, ntype, attribute)
@@ -905,7 +928,7 @@ def test_docs_state_v11_rules():
     for needle in ("`ADR:<repo>/<YYYY-MM-DD-slug>`", "`PDR:<repo>/<YYYY-MM-DD-slug>`",
                    "`GoalDecision:<repo>/<store id>`", "`Goal:<repo>#<issue or local goal id>`",
                    "`File:<repo>/<path>`",
-                   "intent edges are `governs`, `supersedes`, `decided_in` and `planned`",
+                   "intent edges are `governs`, `supersedes`, `decided_in`, `planned`, `addresses`, `constrains` and `refines`",
                    "`blob`", "40 or 64 lowercase hex", "a 1.0 reader", "`status` is `superseded`"):
         assert needle in flat, needle
 
@@ -1027,3 +1050,217 @@ def test_a_dangling_from_endpoint_is_counted(tmp_path):
     edge(d, "imports", "File:elsewhere", OF_TYPE["File"])
     r = check(tmp_path, d)
     assert r.returncode == 0 and "1 dangling endpoints" in r.stdout, r.stdout + r.stderr
+
+
+# ---------------------------------------------------------------- 1.2 (#2508): requirement and quality nodes
+def valid12():
+    return json.loads((FIX / "valid-1.2.json").read_text())
+
+
+def test_v12_fixture_valid():
+    r = run("validate", FIX / "valid-1.2.json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    d = valid12()
+    assert "valid: %d nodes, %d edges, 0 dangling endpoints" % (len(d["nodes"]), len(d["edges"])) in r.stdout
+    assert r.stderr == ""
+    assert set(NEW_NODE_TYPES_1_2) <= {n["type"] for n in d["nodes"]}
+    assert set(NEW_EDGE_TYPES_1_2) <= {e["type"] for e in d["edges"]}
+
+
+def test_schema_declares_1_2_vocabulary():
+    s = schema_doc()
+    assert s["sysgraph_version"] == "1.2"
+    assert s["node_types"][-3:] == NEW_NODE_TYPES_1_2
+    assert s["edge_types"][-3:] == NEW_EDGE_TYPES_1_2
+    assert s["intent_edges"] == INTENT_EDGES
+    for etype, (froms, tos) in ENDPOINTS_1_2.items():
+        assert s["endpoints"].get(etype) == {"from": froms, "to": tos}, etype
+    for ntype in NEW_NODE_TYPES_1_2:
+        assert s["attributes"].get(ntype) == ATTRIBUTES_1_2.get(ntype), ntype
+
+
+def test_previous_fixtures_validate_unchanged_under_1_2():
+    for name in ("valid.json", "valid-1.1.json"):
+        r = run("validate", FIX / name)
+        assert r.returncode == 0 and r.stderr == "", (name, r.stdout, r.stderr)
+    r = run("validate", FIX / "no-evidence.json")
+    one_finding(r, "edges[1] (publishes Service:billing -> Topic:invoices): no evidence")
+    assert r.stderr == ""
+
+
+V12_ATTRIBUTE_CASES = (
+    [("statement-absent", REQ, "statement", DELETE),
+     ("statement-empty", REQ, "statement", ""),
+     ("statement-long", REQ, "statement", "x" * 2001),
+     ("statement-not-a-string", REQ, "statement", 5),
+     ("response-measure-absent", SCENARIO_A, "response_measure", DELETE)]
+    + [(name + "-empty", SCENARIO_A, name, "") for name in SCENARIO_OPTIONAL])
+
+
+@pytest.mark.parametrize("name,nid,attribute,value", V12_ATTRIBUTE_CASES, ids=[c[0] for c in V12_ATTRIBUTE_CASES])
+def test_v12_attribute_rules(tmp_path, name, nid, attribute, value):
+    d = valid12()
+    i, n = node(d, nid)
+    if value is DELETE:
+        del n[attribute]
+    else:
+        n[attribute] = value
+    one_finding_both_ways(tmp_path, d, 'nodes[%d]: "%s":' % (i, attribute))
+
+
+@pytest.mark.parametrize("value", ["fast", "test:", "test:   ", "see test:x", "\u0663", 5, "", "1" * 2001],
+                         ids=["word", "bare", "blank", "not-anchored", "non-ascii-digit", "number", "empty", "long"])
+def test_response_measure_refused(tmp_path, value):
+    d = valid12()
+    i, n = node(d, SCENARIO_A)
+    n["response_measure"] = value
+    one_finding_both_ways(tmp_path, d, 'nodes[%d]: "response_measure": must be a string of 1 to 2000 characters '
+                                       'holding a digit or a test:<name> pointer' % i)
+
+
+@pytest.mark.parametrize("value", ["p95 under 300 ms", "test:x", "test: x", "1" * 2000],
+                         ids=["digit", "pointer", "spaced-pointer", "longest"])
+def test_response_measure_accepted(tmp_path, value):
+    d = valid12()
+    node(d, SCENARIO_A)[1]["response_measure"] = value
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_quality_slugs_equal_nfr_bank():
+    # From REPO, not TREE: the scratch tree of a mutant holds no goal_design.py.
+    path = REPO / "skills" / "sigma-goal-design" / "scripts" / "goal_design.py"
+    spec = importlib.util.spec_from_file_location("goal_design_for_sysgraph", str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ids = [c["id"] for c in mod.nfr_bank()["categories"]]
+    assert ids == SLUGS
+    assert schema_doc().get("quality_attributes") == ids
+
+
+def _quality_node(d, nid, ntype="QualityAttribute"):
+    d["nodes"].append({"id": nid, "type": ntype, "name": "x"})
+    return len(d["nodes"]) - 1
+
+
+def test_unknown_quality_attribute_slug_refused(tmp_path):
+    d = valid12()
+    i = _quality_node(d, "QualityAttribute:speed")
+    one_finding_both_ways(tmp_path, d, 'nodes[%d]: "id":' % i, ", ".join(SLUGS), "QualityAttribute:speed")
+    d = valid12()
+    _quality_node(d, "QualityAttribute:" + "Q" * 500)
+    r = check(tmp_path, d)
+    one_finding(r, '"id":', "Q" * 63)
+    assert "Q" * 81 not in r.stdout
+
+
+def test_dangling_refines_target_slug(tmp_path):
+    d = valid12()
+    edge(d, "refines", SCENARIO_A, "QualityAttribute:speed")
+    one_finding_both_ways(tmp_path, d, "edges[%d]" % (len(d["edges"]) - 1), '"to":', ", ".join(SLUGS))
+    d = valid12()
+    edge(d, "refines", SCENARIO_A, "QualityAttribute:security")
+    r = check(tmp_path, d)
+    assert r.returncode == 0 and "1 dangling endpoints" in r.stdout, r.stdout + r.stderr
+
+
+def test_slug_check_scope(tmp_path):
+    def one(d, *needles):
+        one_finding_both_ways(tmp_path, d, *needles)
+        assert "Traceback" not in check(tmp_path, d).stderr
+
+    # a bad node that a refines edge points at is named once
+    d = valid12()
+    i = _quality_node(d, "QualityAttribute:speed")
+    edge(d, "refines", SCENARIO_A, "QualityAttribute:speed")
+    one(d, 'nodes[%d]: "id":' % i)
+    # a type that disagrees with the id prefix has its own finding, and only that one
+    for nid, ntype in (("QualityAttribute:speed", "Team"), ("Team:speed", "QualityAttribute")):
+        d = valid12()
+        _quality_node(d, nid, ntype)
+        one(d, "does not match id prefix")
+    # a malformed id or target has its own finding, and only that one
+    d = valid12()
+    i = _quality_node(d, 5)
+    one(d, 'nodes[%d]: "id": must be a string' % i)
+    d = valid12()
+    edge(d, "refines", SCENARIO_A, 5)
+    one(d, '"to": must be a string')
+    # a target of another type is an endpoint finding only
+    d = valid12()
+    edge(d, "refines", SCENARIO_A, "Team:x")
+    one(d, "endpoints:")
+    # other edge types' ends are not judged
+    d = valid12()
+    edge(d, "governs", ADR_12, "QualityAttribute:speed")
+    r = check(tmp_path, d)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+#: (id, edge type, side, from, to): one wrong end each; the last two hold the ADR-only and no-File choices.
+V12_ENDPOINT_CASES = [
+    ("addresses-from", "addresses", "from", "PDR:billing/2026-12-24-x", REQ),
+    ("constrains-from", "constrains", "from", REQ, "Service:billing"),
+    ("refines-from", "refines", "from", REQ, "QualityAttribute:security"),
+    ("addresses-to", "addresses", "to", ADR_12, "Goal:billing#12"),
+    ("constrains-to", "constrains", "to", SCENARIO_A, "Function:billing/client.retry"),
+    ("refines-to", "refines", "to", SCENARIO_A, "Team:billing"),
+    ("addresses-from-goal-decision", "addresses", "from", "GoalDecision:billing/x", REQ),
+    ("constrains-to-file", "constrains", "to", SCENARIO_A, "File:billing/src/billing/client.py"),
+]
+
+
+@pytest.mark.parametrize("name,etype,side,src,dst", V12_ENDPOINT_CASES, ids=[c[0] for c in V12_ENDPOINT_CASES])
+def test_v12_endpoint_refused(tmp_path, name, etype, side, src, dst):
+    d = valid12()
+    edge(d, etype, src, dst)
+    one_finding_both_ways(tmp_path, d, "edges[%d]" % (len(d["edges"]) - 1), "endpoints",
+                          "%s cannot join %s -> %s" % (etype, src.split(":")[0], dst.split(":")[0]))
+
+
+@pytest.mark.parametrize("name,etype,side,src,dst", V12_ENDPOINT_CASES[:6], ids=[c[0] for c in V12_ENDPOINT_CASES[:6]])
+def test_v12_widened_endpoint_silences(tmp_path, name, etype, side, src, dst):
+    d = valid12()
+    edge(d, etype, src, dst)
+    fragment = put(tmp_path, d)
+    one_finding(run("validate", fragment), "endpoints")
+    tree = tmp_path / "widened"
+    for source in (SCRIPT, SCHEMA):
+        target = tree / source.relative_to(TREE)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+    s = schema_doc()
+    assert s["endpoints"][etype][side] != s["node_types"]
+    s["endpoints"][etype][side] = s["node_types"]
+    (tree / SCHEMA.relative_to(TREE)).write_text(json.dumps(s))
+    gesture = documented_gesture().replace("<file>", shlex.quote(str(fragment)))
+    green = subprocess.run(shlex.split(gesture), capture_output=True, text=True, cwd=str(tree), env=ENV,
+                           timeout=120)
+    assert green.returncode == 0, green.stdout + green.stderr
+
+
+@pytest.mark.parametrize("etype", NEW_EDGE_TYPES_1_2)
+def test_doc_evidence_counts_on_1_2_intent_edges(etype):
+    assert load_module().premise_eligible({"type": etype, "evidence": [{"source": "doc"}]}) is True
+
+
+def test_docs_state_v12_rules():
+    text = DOC.read_text()
+    for etype, (froms, tos) in ENDPOINTS_1_2.items():
+        cells = _row(text, etype)
+        assert len(cells) == 3, cells
+        assert re.findall(r"`([A-Za-z]+)`", cells[1]) == froms, cells
+        assert re.findall(r"`([A-Za-z]+)`", cells[2]) == tos, cells
+    for ntype, rules in ATTRIBUTES_1_2.items():
+        for attribute, rule in rules.items():
+            cells = _row(text, ntype, attribute)
+            assert cells[-1] == ("yes" if rule["required"] else "no"), cells
+    flat = " ".join(text.split())
+    for needle in ["`%s`" % slug for slug in SLUGS] + [
+            "`Requirement:<repo>#<issue>/FR-<n>`", "`QualityScenario:<repo>#<issue>/<slug>`",
+            "`QualityAttribute:<slug>`", "`test:<name>`", "`QualityAttribute` has no attributes",
+            "a 1.1 reader",
+            "`realised_by` joins a `Requirement` to the `Feature`, `Endpoint` or `Function` that realises it",
+            "`enforced_in` joins a `QualityScenario` to the `Function` that enforces it",
+            "`governs` from a decision has no endpoint check"]:
+        assert needle in flat, needle

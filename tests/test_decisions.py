@@ -406,3 +406,380 @@ def test_a_symlink_in_the_records_folder_never_binds(tmp_path):
     _git(repo, "fetch", "-q", "origin")
     assert REDIS in _git(repo, "ls-tree", "-r", "--name-only", "origin/main")
     assert [r["id"] for r in _bound(decisions, repo).records] == [KAFKA]
+
+
+# --- #2505: the owning `.sdlc` in every layout, and a refusal wherever it or the records cannot be told -------------
+
+
+def _plain_repo(path):
+    for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        _git(path, "config", key, value)
+
+
+def _origin(tmp_path, files):
+    """A bare `origin` whose main holds `files`."""
+    origin, seed = tmp_path / "origin.git", tmp_path / "seed"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+    _plain_repo(seed)
+    _commit(seed, dict({".gitignore": ".sdlc/\n", "requirements.txt": "flask\n", "src/keep.txt": "x\n"}, **files))
+    _git(seed, "push", "-q", str(origin), "HEAD:main")
+    return origin
+
+
+def _clone(origin, path, *flags):
+    subprocess.run(["git", "clone", "-q", *flags, str(origin), str(path)], check=True, capture_output=True)
+    _plain_repo(path)
+    return path
+
+
+def _worktree(repo, path):
+    _git(repo, "worktree", "add", "-q", "-b", "sdlc/7", str(path), "origin/main")
+    return path
+
+
+def _sdlc_config(project, **architecture):
+    (project / ".sdlc").mkdir(parents=True, exist_ok=True)
+    (project / ".sdlc" / "config.json").write_text(json.dumps({"architecture": architecture}))
+
+
+def _scan(tmp_path, cwd, *args):
+    """`infra_scan.py`, with the `gh` stub `_cli` wrote."""
+    env = dict(os.environ, PATH="%s%s%s" % (tmp_path / "bin", os.pathsep, os.environ["PATH"]),
+               PYTHONDONTWRITEBYTECODE="1")
+    proc = subprocess.run([sys.executable, str(SCRIPT.parent / "infra_scan.py"), *args], cwd=str(cwd), env=env,
+                          capture_output=True, text=True, timeout=60)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _layout(tmp_path, kind):
+    """A main checkout whose git dir is not `<checkout>/.git`."""
+    origin = _origin(tmp_path, {"arch/decisions/%s.md" % KAFKA: _text()})
+    if kind == "separate-git-dir":
+        (tmp_path / "store").mkdir()
+        return _clone(origin, tmp_path / "project", "--separate-git-dir=%s" % (tmp_path / "store" / "p.git"))
+    if kind == "symlinked-git":
+        repo = _clone(origin, tmp_path / "project")
+        (repo / ".git").rename(tmp_path / "moved.git")
+        (repo / ".git").symlink_to(tmp_path / "moved.git", target_is_directory=True)
+        return repo
+    top = tmp_path / "super"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(top)], check=True)
+    _plain_repo(top)
+    _git(top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), "sub")
+    _plain_repo(top / "sub")
+    return top / "sub"
+
+
+@pytest.mark.parametrize("kind", ["separate-git-dir", "submodule", "symlinked-git"])
+def test_every_layout_reads_the_owning_config_from_a_goal_worktree(tmp_path, kind):
+    repo = _layout(tmp_path, kind)
+    _sdlc_config(repo, system_root="arch", new_infra={"extend": ["acme-broker"]})
+    tree = _worktree(repo, repo / ".sdlc" / "work" / "7")
+    _sdlc_config(tree)                                                   # the worktree's own never wins
+    (tree / "requirements.txt").write_text("flask\nacme-broker\n")
+    rc, out, err = _cli(tmp_path, tree, "binding")
+    assert rc == 0 and "%s  applies_to: kafka" % KAFKA in out, (rc, out, err)
+    rc, out, err = _scan(tmp_path, tree, "check", "--base", "origin/main")
+    assert rc == 1 and "requirements.txt:2 acme-broker:" in out, (rc, out, err)
+
+
+def test_a_separate_git_dir_main_checkout_without_config_reads_the_default(tmp_path):
+    origin = _origin(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
+    repo = _clone(origin, tmp_path / "project", "--separate-git-dir=%s" % (tmp_path / "p.git"))
+    rc, out, err = _cli(tmp_path, repo, "binding")
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+def test_a_worktree_outside_a_separate_git_dir_project_is_refused(tmp_path):
+    origin = _origin(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
+    (tmp_path / "store").mkdir()
+    repo = _clone(origin, tmp_path / "project", "--separate-git-dir=%s" % (tmp_path / "store" / "p.git"))
+    _sdlc_config(repo, system_root="arch")
+    tree = _worktree(repo, tmp_path / "outside")
+    _sdlc_config(tmp_path / "store" / "src")                             # a decoy beside the git dir
+    rc, out, err = _cli(tmp_path, tree / "src", "binding")
+    assert rc == 2 and out == "" and "pass --sdlc" in err, (rc, out, err)
+
+
+def _nested(tmp_path, records="proj/arch", ignore=".sdlc/\n"):
+    """A project below the top level, holding its records at `records`."""
+    origin = _origin(tmp_path, {"%s/decisions/%s.md" % (records, KAFKA): _text(),
+                                "proj/requirements.txt": "flask\n", ".gitignore": ignore})
+    return _clone(origin, tmp_path / "repo")
+
+
+def test_an_outside_worktree_of_a_nested_project_reads_its_config(tmp_path):
+    repo = _nested(tmp_path)
+    _sdlc_config(repo / "proj", system_root="proj/arch")
+    tree = _worktree(repo, tmp_path / "outside")
+    rc, out, err = _cli(tmp_path, tree / "proj", "binding")
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+def test_a_nested_projects_worktree_does_not_read_the_top_levels_config(tmp_path):
+    repo = _nested(tmp_path)
+    _sdlc_config(repo, system_root="elsewhere")
+    _sdlc_config(repo / "proj", system_root="proj/arch")
+    tree = _worktree(repo, repo / "proj" / ".sdlc" / "work" / "7")
+    rc, out, err = _cli(tmp_path, tree, "binding")
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+def test_a_symlinked_start_directory_is_resolved(tmp_path):
+    repo = _nested(tmp_path)
+    _sdlc_config(repo / "proj", system_root="proj/arch")
+    tree = _worktree(repo, tmp_path / "outside")
+    (tmp_path / "link").symlink_to(tree / "proj", target_is_directory=True)
+    rc, out, err = _cli(tmp_path, tmp_path, "binding", "--repo-root", str(tmp_path / "link"))
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+def test_a_worktree_inside_an_unrelated_project_is_refused(tmp_path):
+    origin = _origin(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
+    repo = _clone(origin, tmp_path / "project", "--separate-git-dir=%s" % (tmp_path / "p.git"))
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    _sdlc_config(other, system_root="arch")
+    tree = _worktree(repo, other / "wt")
+    rc, out, err = _cli(tmp_path, tree, "binding")
+    assert rc == 2 and out == "" and "pass --sdlc" in err, (rc, out, err)
+
+
+def _bare_worktree(tmp_path):
+    """A worktree of a bare repository, under a folder no git repository holds."""
+    origin = _origin(tmp_path, {"arch/decisions/%s.md" % KAFKA: _text()})
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(origin), str(bare)], check=True, capture_output=True)
+    _git(bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    _git(bare, "fetch", "-q", "origin")
+    tree = _worktree(bare, tmp_path / "plain" / "tree")
+    _sdlc_config(tree, system_root="arch")
+    return tree
+
+
+def test_a_bare_repository_worktree_reads_its_own_config(tmp_path):
+    tree = _bare_worktree(tmp_path)
+    rc, out, err = _cli(tmp_path, tree, "binding")
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+def test_a_config_above_a_worktree_that_git_cannot_read_is_skipped(tmp_path):
+    tree = _bare_worktree(tmp_path)
+    _sdlc_config(tree.parent, system_root="elsewhere")                   # in no repository
+    rc, out, err = _cli(tmp_path, tree, "binding")
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+def test_owning_sdlc_without_git_is_the_start_directory(tmp_path):
+    start = tmp_path.resolve()
+    assert _decisions().owning_sdlc(str(start)) == os.path.join(str(start), ".sdlc")
+
+
+def test_a_nested_project_with_project_relative_records_is_refused(tmp_path):
+    repo = _nested(tmp_path)
+    proj = repo / "proj"
+    _sdlc_config(proj, system_root="arch", new_infra={"extend": ["acme-broker"]})
+    (proj / "requirements.txt").write_text("flask\nacme-broker\n")
+    rc, out, err = _cli(tmp_path, proj, "binding")
+    assert rc == 2 and out == "" and "proj/arch/decisions" in err, (rc, out, err)
+    rc, out, err = _cli(tmp_path, repo, "binding", "--sdlc", "proj/.sdlc/")
+    assert rc == 2 and out == "" and "proj/arch/decisions" in err, (rc, out, err)
+    rc, out, err = _scan(tmp_path, proj, "check", "--base", "origin/main")
+    assert rc == 2 and "proj/arch/decisions" in err, (rc, out, err)
+    _sdlc_config(proj, system_root="proj/arch", new_infra={"extend": ["acme-broker"]})
+    rc, out, err = _scan(tmp_path, proj, "check", "--base", "origin/main")
+    assert rc == 1 and "proj/requirements.txt:2 acme-broker:" in out, (rc, out, err)
+
+
+def test_brief_refuses_a_nested_projects_unread_records(tmp_path):
+    repo = _nested(tmp_path)
+    _sdlc_config(repo / "proj", system_root="arch")
+    rc, out, err = _cli(tmp_path, repo / "proj", "brief", "7")
+    assert rc == 2 and "proj/arch/decisions" in err, (rc, out, err)
+
+
+def test_an_unsettled_default_refuses_a_nested_projects_records(tmp_path):
+    repo = _nested(tmp_path)
+    _sdlc_config(repo / "proj", system_root="arch")
+    _git(repo, "remote", "set-head", "origin", "-d")
+    rc, out, err = _cli(tmp_path, repo / "proj", "brief", "7", default="")
+    assert rc == 2 and "holds decision records" in err, (rc, out, err)
+
+
+def test_a_remote_that_is_not_configured_refuses_a_nested_projects_records(tmp_path):
+    repo = _nested(tmp_path)
+    (repo / "proj" / ".sdlc").mkdir()
+    (repo / "proj" / ".sdlc" / "config.json").write_text(json.dumps(
+        {"architecture": {"system_root": "arch"}, "work": {"remote": "nope"}}))
+    rc, out, err = _cli(tmp_path, repo / "proj", "brief", "7")
+    assert rc == 2 and "is not a configured remote" in err and "holds decision records" in err, (rc, out, err)
+
+
+def test_owning_sdlc_cannot_tell_when_git_fails_beside_a_git_entry(tmp_path):
+    decisions = _decisions()
+    (tmp_path / ".git").write_text("gitdir: %s\n" % (tmp_path / "gone"))
+    (tmp_path / "sub").mkdir()
+    with pytest.raises(decisions.CannotTell):
+        decisions.owning_sdlc(str(tmp_path / "sub"))
+
+
+def _moved_worktree(tmp_path):
+    """A linked worktree whose per-worktree `core.worktree` points elsewhere, so it is not under its top level."""
+    repo = _world(tmp_path, {})
+    tree = _worktree(repo, tmp_path / "linked")
+    (tmp_path / "elsewhere").mkdir()
+    _git(repo, "config", "extensions.worktreeConfig", "true")
+    _git(tree, "config", "--worktree", "core.worktree", str(tmp_path / "elsewhere"))
+    return repo, tree
+
+
+def test_a_start_outside_its_top_level_does_not_loop(tmp_path):
+    repo, tree = _moved_worktree(tmp_path)
+    code = ("import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('d', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "print(mod.owning_sdlc(sys.argv[2]))\n")
+    try:
+        proc = subprocess.run([sys.executable, "-c", code, str(SCRIPT), str(tree)], capture_output=True, text=True,
+                              timeout=20)
+    except subprocess.TimeoutExpired:
+        pytest.fail("owning_sdlc did not return")
+    assert proc.stdout.strip() == str((repo / ".sdlc").resolve()), (proc.stdout, proc.stderr)
+
+
+def test_a_start_outside_its_top_level_reads_no_config_around_the_start(tmp_path):
+    repo, tree = _moved_worktree(tmp_path)
+    _sdlc_config(repo)
+    _sdlc_config(tree, system_root="arch")
+    (repo / ".sdlc" / "config.json").unlink()
+    assert _decisions().owning_sdlc(str(tree)) == str((repo / ".sdlc").resolve())
+
+
+def _bare_clone_layout(tmp_path, project=""):
+    """A bare clone at p2/.git; the only config is in the p2/main worktree."""
+    origin = _origin(tmp_path, {"arch/decisions/%s.md" % KAFKA: _text(), "proj/keep.txt": "x\n"})
+    bare = tmp_path / "p2" / ".git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(origin), str(bare)], check=True, capture_output=True)
+    _git(bare, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    _git(bare, "fetch", "-q", "origin")
+    tree = _worktree(bare, tmp_path / "p2" / "main")
+    _sdlc_config(tree / project, system_root="arch")
+    return tree
+
+
+@pytest.mark.parametrize("project", ["", "proj"])
+def test_a_bare_clone_at_dot_git_reads_the_worktrees_config(tmp_path, project):
+    tree = _bare_clone_layout(tmp_path, project)
+    rc, out, err = _cli(tmp_path, tree / project, "binding")
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+def test_a_bare_clone_at_dot_git_without_config_reads_the_default(tmp_path):
+    tree = _bare_clone_layout(tmp_path)
+    (tree / ".sdlc" / "config.json").unlink()
+    assert _decisions().owning_sdlc(str(tree)) == str((tmp_path / "p2" / ".sdlc").resolve())
+    rc, out, err = _cli(tmp_path, tree, "binding")
+    assert rc == 0 and KAFKA not in out, (rc, out, err)
+
+
+# --- #2505: a config only in a nested project is never answered "none" from the top level -----------------------------
+
+
+def test_from_the_top_level_a_nested_only_config_is_refused_not_zero(tmp_path):
+    repo = _nested(tmp_path, ignore=".sdlc/state/\n")
+    _sdlc_config(repo / "proj", system_root="proj/arch")
+    for verb in (["binding"], ["brief", "7"]):
+        rc, out, err = _cli(tmp_path, repo, *verb)
+        assert rc == 2 and str(repo / "proj") in err and "--sdlc" in err, (verb, rc, out, err)
+    (repo / "proj" / "requirements.txt").write_text("flask\npika\n")
+    rc, out, err = _scan(tmp_path, repo, "check", "--base", "origin/main")
+    assert rc == 2 and str(repo / "proj") in err, (rc, out, err)
+    rc, out, err = _cli(tmp_path, repo, "binding", "--sdlc", "proj/.sdlc")
+    assert rc == 0 and KAFKA in out, (rc, out, err)
+
+
+def test_from_a_goal_worktree_a_nested_only_config_of_the_main_checkout_is_refused(tmp_path):
+    repo = _nested(tmp_path, ignore=".sdlc/state/\n")
+    _sdlc_config(repo / "proj", system_root="proj/arch")
+    tree = _worktree(repo, repo / ".sdlc" / "work" / "7")
+    rc, out, err = _cli(tmp_path, tree, "binding")
+    assert rc == 2 and str(repo / "proj") in err, (rc, out, err)
+
+
+def test_a_tracked_nested_only_config_is_refused_too(tmp_path):
+    origin = _origin(tmp_path, {"proj/.sdlc/config.json": "{}", ".gitignore": ""})
+    repo = _clone(origin, tmp_path / "repo")
+    rc, out, err = _cli(tmp_path, repo, "binding")
+    assert rc == 2 and str(repo / "proj") in err, (rc, out, err)
+
+
+@pytest.mark.parametrize("unsettled", ["no-default", "unconfigured-remote"])
+def test_an_unread_default_with_a_nested_only_config_is_refused(tmp_path, unsettled):
+    repo = _nested(tmp_path, ignore=".sdlc/state/\n")
+    _sdlc_config(repo / "proj", system_root="proj/arch")
+    if unsettled == "no-default":
+        _git(repo, "remote", "set-head", "origin", "-d")
+    else:
+        _git(repo, "remote", "rename", "origin", "upstream")
+    rc, out, err = _cli(tmp_path, repo, "brief", "7", default="")
+    assert rc == 2 and str(repo / "proj") in err, (rc, out, err)
+
+
+@pytest.mark.parametrize("left", ["top-config", "ignored", "leftover-work", "leftover-worktree", "deleted"])
+def test_zero_records_is_still_answered_when_no_nested_project_is_left_unread(tmp_path, left):
+    origin = _origin(tmp_path, {"f.txt": "x\n", ".gitignore": ""})
+    repo = _clone(origin, tmp_path / "repo")
+    where = {"leftover-work": "tools/.sdlc/work/9", "leftover-worktree": "tools/worktrees/9"}.get(left, "proj")
+    _sdlc_config(repo / where)
+    if left == "top-config":
+        _sdlc_config(repo)
+    elif left == "ignored":
+        (repo / ".git" / "info" / "exclude").write_text("proj/\n")
+    elif left == "deleted":
+        _git(repo, "add", "-f", "proj/.sdlc/config.json")
+        (repo / "proj" / ".sdlc" / "config.json").unlink()
+    rc, out, err = _cli(tmp_path, repo, "binding", "--sdlc", str(tmp_path / "no-config" / ".sdlc"))
+    assert rc == 0, (rc, out, err)
+
+
+def test_a_nested_project_run_from_inside_may_hold_no_record(tmp_path):
+    repo = _clone(_origin(tmp_path, {"proj/keep.txt": "x\n", ".gitignore": ""}), tmp_path / "repo")
+    _sdlc_config(repo / "proj", system_root="proj/arch")
+    rc, out, err = _cli(tmp_path, repo / "proj", "binding")
+    assert rc == 0, (rc, out, err)
+
+
+def test_the_prefix_is_empty_without_git(tmp_path):
+    assert _decisions()._prefix(str(tmp_path / "p" / ".sdlc")) == ""
+
+
+def test_the_prefix_cannot_tell_when_git_fails(tmp_path):
+    decisions = _decisions()
+    (tmp_path / ".git").write_text("gitdir: %s\n" % (tmp_path / "gone"))
+    (tmp_path / "p").mkdir()
+    with pytest.raises(decisions.CannotTell):
+        decisions._prefix(str(tmp_path / "p" / ".sdlc"))
+
+
+def _executable_world(tmp_path):
+    repo = _world(tmp_path, {"%s/%s.md" % (FOLDER, KAFKA): _text()})
+    _git(repo, "update-index", "--chmod=+x", "%s/%s.md" % (FOLDER, KAFKA))
+    _git(repo, "commit", "-qm", "executable")
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    _git(repo, "fetch", "-q", "origin")
+    assert _git(repo, "ls-tree", "-r", "origin/main", "--", FOLDER).startswith("100755 ")
+    return repo
+
+
+def test_an_executable_record_binds(tmp_path):
+    repo = _executable_world(tmp_path)
+    assert [r["id"] for r in _bound(_decisions(), repo).records] == [KAFKA]
+
+
+def test_an_executable_record_is_seen_by_the_probe(tmp_path):
+    repo = _executable_world(tmp_path)
+    _git(repo, "remote", "set-head", "origin", "-d")
+    rc, out, err = _cli(tmp_path, repo, "brief", "7", default="")
+    assert rc == 2 and "holds decision records" in err, (rc, out, err)
