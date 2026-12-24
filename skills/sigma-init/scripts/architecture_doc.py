@@ -944,7 +944,7 @@ def _decisions_module():
     return module
 
 
-def _record_findings(decisions, path: str, folder: str) -> list:
+def _record_findings(decisions, path: str, folder: str, need_must_not: bool = False) -> list:
     """One well-named record's frontmatter. A byte-order mark is kept, because the binding reader keeps it."""
     text = _read_bounded(path, folder)
     with open(path, "rb") as fh:
@@ -961,19 +961,23 @@ def _record_findings(decisions, path: str, folder: str) -> list:
             problems.append("statement is missing or empty")
         if not found["applies_to"]:
             problems.append("applies_to is missing or empty")
+        if need_must_not and found["must_not"] is None:
+            problems.append("must_not is required: say what this decision rules out")
+        for item in decisions.unmatchable_items(found["applies_to"]):
+            problems.append("applies_to item %r can never match, so the record applies everywhere" % item)
         for key in ("must_not", "revisit_when"):
             if found[key] == "":
                 problems.append("%s is empty or a block scalar (write it on one line, or leave the key out)" % key)
     return [(path, 1, "adr-frontmatter", problem) for problem in problems]
 
 
-def _check_decisions(target: str) -> list:
-    """Every non-dot entry of `<target>/decisions/` but README.md: a regular file with a record name and frontmatter.
-    A folder or record that cannot be read safely is a Refusal (exit 2). Linear in the number of records."""
-    folder = os.path.join(target, "decisions")
+def _check_record_folder(base: str, folder: str, need_must_not: bool = False) -> list:
+    """Every non-dot entry of a record folder under `base` but README.md: a regular file with a record name and
+    frontmatter (and, for a PDR folder, `must_not`). A folder or record that cannot be read safely is a Refusal
+    (exit 2). Linear in the number of records."""
     if not os.path.lexists(folder):
         return []
-    if not os.path.realpath(folder).startswith(os.path.realpath(target) + os.sep):
+    if not os.path.realpath(folder).startswith(os.path.realpath(base) + os.sep):
         raise Refusal("%s: symlink leaves the directory (%s)" % (folder, os.path.realpath(folder)))
     if not os.path.isdir(folder):
         raise Refusal("%s: not a directory" % folder)
@@ -993,8 +997,13 @@ def _check_decisions(target: str) -> list:
         elif not stat.S_ISREG(os.lstat(path).st_mode):
             findings.append((path, 0, "adr-name", "a decision record is a regular file"))
         else:
-            findings += _record_findings(decisions, path, folder)
+            findings += _record_findings(decisions, path, folder, need_must_not)
     return findings
+
+
+def _check_decisions(target: str) -> list:
+    """`_check_record_folder` for `<target>/decisions/`."""
+    return _check_record_folder(target, os.path.join(target, "decisions"))
 
 
 def _lint(opts: dict) -> int:

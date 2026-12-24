@@ -1865,6 +1865,43 @@ def _check_phase(phase):
     return None
 
 
+_DECISION_BRIEF_PHASES = ("research", "plan", "plan_review", "review")
+def print_decision_brief(sdlc_dir, goal):
+    """#2482: the applicable decision records at a phase start, only when some apply or they cannot be read. A failure
+    is printed and never stops the start."""
+    try:
+        state, text = _load("decisions").brief(sdlc_dir, goal)
+    except Exception as exc:                    # noqa: BLE001 - said, never fatal here
+        state, text = "unreadable", "could not read decisions: %s" % exc
+    if state in ("records", "unreadable"):
+        print(text)
+
+
+def research_decisions(sdlc_dir, goal):
+    """#2482: research closes only when the dossier answers every applicable record. 0 clean; 2 refused, after a
+    conflict parked the goal."""
+    try:
+        judged = _load("decisions").judge(
+            sdlc_dir, goal, [("dossier", _load("reuse").dossier_text(sdlc_dir, goal), True)])
+    except Exception as exc:                    # noqa: BLE001 - unreadable is a refusal
+        print("phase_report.py: REFUSED: could not read decisions: %s" % exc, file=sys.stderr)
+        return 2
+    # said for a repository; a directory with no git has no default branch for a record to live on
+    if judged.note.startswith("no decision records exist") and "no git repository" not in judged.note:
+        print(judged.note, file=sys.stderr)
+    if judged.conflicts:
+        try:
+            _load("decisions").park(sdlc_dir, goal, judged.conflicts)
+            print("phase_report.py: the goal is parked for its owner", file=sys.stderr)
+        except Exception as exc:                # noqa: BLE001 - the refusal stands whether or not the park landed
+            print("phase_report.py: the park failed (%s); park the goal by hand" % exc, file=sys.stderr)
+    problems = judged.errors + ["conflicts with a decision record: %s" % c for c in judged.conflicts]
+    if not problems:
+        return 0
+    print("phase_report.py: REFUSED: research may not close: %s" % "; ".join(problems), file=sys.stderr)
+    return 2
+
+
 def cmd_start(argv):
     if len(argv) < 3:
         print("usage: phase_report.py start <sdlc_dir> <goal> <phase> --model M "
@@ -1932,6 +1969,8 @@ def cmd_start(argv):
     for line in start_lines(goal_ref(goal), phase, model, title,
                             host_model or requested_model):
         print(line)
+    if phase in _DECISION_BRIEF_PHASES:
+        print_decision_brief(sdlc_dir, goal)
     sys.stdout.flush()
     # #233: AFTER the marker, the ledger event and the banner, so no board outcome can change what
     # this boundary records, prints or returns.
@@ -2457,6 +2496,8 @@ def cmd_end(argv):
     printed = emit(end_facts(ref, phase, title, elapsed, result, totals=goal_totals, no_elapsed=no_elapsed),
                    end_lines(ref, phase, title, elapsed, result, totals=goal_totals, no_elapsed=no_elapsed))
     relay_block(sdlc_dir, goal, phase, printed)
+    sys.stdout.flush()
+    decisions_rc = research_decisions(sdlc_dir, goal) if phase == "research" else 0
     if model_mismatch:
         print(f"phase_report.py: phase model unverified/mismatched: expected "
               f"{expected_model or tier!r}, observed {observed_models or 'unavailable'}; "
@@ -2467,7 +2508,7 @@ def cmd_end(argv):
               "without a matching start marker and measured child rollout; stop this run",
               file=sys.stderr)
         return 2
-    return 0
+    return decisions_rc
 
 
 def cmd_step(argv):

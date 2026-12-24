@@ -197,12 +197,12 @@ def test_an_invalid_system_root_is_refused(tmp_path):
     assert out.startswith("REFUSED:") and "architecture.system_root" in out and out.endswith(TAIL), out
 
 
-def test_a_url_system_root_is_not_checked_says_so_and_calls_no_git(tmp_path, capsys):
+def test_a_url_system_root_is_not_checked_says_so_and_skips_only_the_adr_folder(tmp_path, capsys):
     url = "https://example.com/org/arch"
     _, sdlc, _wt = _world(tmp_path, branch={REC: _text()}, config={"architecture": {"system_root": url}})
     calls = []
     assert _refusal(sdlc, _runner(calls=calls)) is None
-    assert calls == []
+    assert [(c[0], "diff" in c) for c in calls] == [("git", True)], calls      # #2482: the PDR folder is still diffed
     assert "decision records live at %s: not checked" % url in capsys.readouterr().err
     (pathlib.Path(sdlc) / "config.json").write_text(json.dumps(ON))
     _assert_refused(_refusal(sdlc))
