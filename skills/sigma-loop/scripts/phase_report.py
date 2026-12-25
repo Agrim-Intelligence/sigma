@@ -555,6 +555,45 @@ def price_turn(turn, rates):
     return total
 
 
+#: #2522: the split's prompt-side counters -> the `RATE_KIND_USAGE` kind each is read from. Together
+#: they are `prompt_tokens`, which cannot be used here: it reads a missing counter as 0.
+_SPLIT_PROMPT_KINDS = {"uncached_input": "input", "cache_read": "cache_read",
+                       "cache_write_5m": "cache_write_5m", "cache_write_1h": "cache_write_1h"}
+#: The split keys `_write_phase_cost` writes as their own `phase_cost` fields.
+_SPLIT_ROW_FIELDS = (*_SPLIT_PROMPT_KINDS, "first_turn_context", "turns")
+
+
+def _sum_reported(values):
+    """The sum, or None when any value is unreported: a partial sum would read as a total."""
+    return None if None in values else sum(values)
+
+
+def _claude_split(turns):
+    """#2522: `{field: int | None}` over deduplicated turns; None means a turn did not report it."""
+    reads = [{name: usage_value(turn["usage"], RATE_KIND_USAGE[kind][0])
+              for name, kind in (*_SPLIT_PROMPT_KINDS.items(), ("output", "output"))}
+             for turn in turns]
+    split = {name: _sum_reported([read[name] for read in reads])
+             for name in (*_SPLIT_PROMPT_KINDS, "output")}
+    split["input"] = split["uncached_input"]      # Claude's `input_tokens` excludes cache
+    split["first_turn_context"] = _sum_reported([reads[0][name] for name in _SPLIT_PROMPT_KINDS])
+    split["turns"] = len(turns)
+    return split
+
+
+def _codex_split(totals, unreadable):
+    """#2522: the Codex counterpart, from `find_codex_token_totals`' per-request rows. A rollout
+    with unreadable usage rows yields no value at all. Codex reports no cache-write TTL."""
+    if unreadable:
+        return {}
+    requests = totals["requests"]
+    cached = (totals["tokens_cached_in"]
+              if all(row["split_reported"] for row in requests) else None)
+    return {"uncached_input": None if cached is None else totals["tokens_in"] - cached,
+            "cache_read": cached, "first_turn_context": requests[0]["input_tokens"],
+            "turns": len(requests), "input": totals["tokens_in"], "output": totals["tokens_out"]}
+
+
 def price_transcript(path, rates=None, since_ts=None):
     """Sum every fully-priced turn's cost across every real assistant turn in `path` (each turn
     priced by ITS OWN observed model, never the predicted tier, and its OWN timestamp, so a
@@ -571,7 +610,10 @@ def price_transcript(path, rates=None, since_ts=None):
     `cost_usd` sums ONLY fully-priced turns (see `price_turn`) and is `None` only when EVERY turn
     failed to price (the model is entirely unknown to the rate card). `unpriced_turns` reports how
     many turns were excluded from that sum, so a caller can print an honest PARTIAL total rather
-    than a total that silently looks complete — never omit that count once it is nonzero."""
+    than a total that silently looks complete — never omit that count once it is nonzero.
+
+    `split` (#2522, see `_claude_split`) holds the same turns' token counts without the zero-filling
+    `tokens_in` / `tokens_out` do."""
     rate_rows = rates if rates is not None else load_rate_rows()
     since_norm = norm_ts(since_ts) if since_ts else None
     tokens_in = 0
@@ -585,7 +627,8 @@ def price_transcript(path, rates=None, since_ts=None):
     first_turn_ts = None
     raw_turns = (t for t in iter_assistant_turns(path)
                 if since_norm is None or t["ts"] >= since_norm)
-    for turn in _dedup_turns_by_message_id(raw_turns):
+    counted = _dedup_turns_by_message_id(raw_turns)
+    for turn in counted:
         turns += 1
         if first_turn_ts is None:
             first_turn_ts = turn["ts"]
@@ -616,6 +659,7 @@ def price_transcript(path, rates=None, since_ts=None):
         "unreadable_turns": unreadable_turns,       # no readable input or output count
         "turns": turns,
         "models": models,
+        "split": _claude_split(counted),
     }
 
 
@@ -1158,9 +1202,12 @@ def collect_phase_usage(session_id, agent_id, since_ts, home=None, rates=None,
     # A live Claude session takes precedence even when a shell inherited unrelated Codex IDs.
     # Missing Claude usage must degrade honestly, never borrow a Codex rollout.
     codex_target = (agent_id or codex_session_id) if not session_id else None
-    codex_totals = find_codex_token_totals(since_ts, home=home, session_id=codex_target)
+    report = {}
+    codex_totals = find_codex_token_totals(since_ts, home=home, session_id=codex_target,
+                                           report=report)
     if codex_totals is not None:
-        return {"source": "codex", "cost_usd": None, **codex_totals}
+        return {"source": "codex", "cost_usd": None, **codex_totals,
+                "split": _codex_split(codex_totals, report.get("unreadable"))}
     if codex_target:
         return {"source": "unavailable", "reason": "Codex rollout missing, unsupported, or "
                 "incomplete; phase tokens cannot be attributed safely"}
@@ -2534,7 +2581,11 @@ def _write_phase_cost(sdlc_dir, goal, phase, marker, result, agent_id):
     - otherwise: goal, phase, agent id and the token counts.
 
     `window` (goal, phase, start epoch) lets `actionlog.cost_records` drop an unmeasured re-run of a
-    window that was already measured."""
+    window that was already measured.
+
+    #2522: the token fields hold a number or the string `unavailable` (the log drops None and ""),
+    never a zero or partial sum for an unreported counter. `tokens` stays the sum of the readable
+    counts, and is left out when that sum is 0 only because a counter is missing."""
     tokens_in, tokens_out = result.get("tokens_in"), result.get("tokens_out")
     epoch = (marker.get("ts_start_epoch")
              if marker and marker.get("phase") == phase else None)
@@ -2551,13 +2602,25 @@ def _write_phase_cost(sdlc_dir, goal, phase, marker, result, agent_id):
     def text(value):
         return " ".join(str(value).split())[:_COST_TEXT_CAP] or None
 
+    def count(value):
+        return "unavailable" if value is None else str(value)
+
     fields = {"phase": phase, "attempt": attempt, "window": window, "agent_id": agent_id or None,
-              "model": text(",".join(str(m) for m in result.get("models") or []))}
+              "model": text(",".join(str(m) for m in result.get("models") or []))
+              or "unavailable"}
     measured = result.get("source") != "unavailable" and tokens_in is not None \
         and tokens_out is not None
-    if measured:
-        fields.update(tokens_in=str(tokens_in), tokens_out=str(tokens_out),
-                      tokens=str(tokens_in + tokens_out))
+    split = result.get("split")
+    if not measured:
+        io = (None, None)
+    elif split is None:
+        io = (tokens_in, tokens_out)
+    else:
+        io = (split.get("input"), split.get("output"))
+    fields.update(tokens_in=count(io[0]), tokens_out=count(io[1]))
+    fields.update({name: count((split or {}).get(name)) for name in _SPLIT_ROW_FIELDS})
+    if measured and (tokens_in + tokens_out or None not in io):
+        fields["tokens"] = str(tokens_in + tokens_out)
     cost = result.get("cost_usd") if measured else None
     reason = None
     if cost is not None:
