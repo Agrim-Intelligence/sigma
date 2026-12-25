@@ -23,5 +23,6 @@
   ],
   "category": "developer-tools",
   "skills": "./skills/",
+  "agents": "./.cursor-plugin/agents/",
   "hooks": "./.cursor-plugin/hooks.json"
 }
