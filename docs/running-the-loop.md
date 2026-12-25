@@ -204,6 +204,39 @@ Each phase runs via one of Sigma's own `sigma-*` skills, on every host.
    intent-vs-shipped, and route each durable lesson to the right store (advisory).
    → *executor:* **`sigma-retro`** (Sigma's own).
 
+## Cost per merged goal
+
+```sh
+python3 <installed-sigma>/skills/sigma-loop/scripts/phase_report.py cost --all .sdlc
+```
+
+A read-only report from this machine's journal: what each merged goal cost, and the priced total,
+merged goals and average per complete goal for each host. `--by goal|host|model` prints one breakdown;
+`--window N` keeps goals merged in the last N days. It needs `journal.enabled: true`, writes nothing
+and calls no model or GitHub.
+
+- **No price is guessed.** An attempt with no price (or partly priced, or a phase that started and
+  never ended) counts as `unpriced` and is in no dollar total. A goal with no price reads
+  `unavailable`, never `$0.00`.
+- **Averages use complete goals only**, because an incomplete goal's subtotal leaves out its unpriced
+  attempts.
+- **The host is inferred from the model name**: `claude-*` is Claude, `gpt-*` and `codex-*` are Codex,
+  anything else reads `unknown`, and Cursor is never named. Codex phases read unpriced until #1666.
+- **Not lifetime totals.** The journal keeps about 30 days and drops whole files, so a retained goal
+  can be missing its early attempts and still read complete.
+- **Two known double counts, not reconciled**: a `loop.py spend` that restates a measured attempt, and
+  re-running a `phase_report.py end` that had no start marker, which writes a second id-less pair that
+  is summed twice. Re-running a `start` also leaves an unpriced attempt that never ran.
+- **Re-running a successful `end` from another session or process** (without `--agent-id`) reads the
+  start marker as stale and writes a second, unmeasured end, which marks the goal incomplete.
+- **An end without an `attempt_id`** takes a `spend` row of its goal and phase only when the input
+  and output token counts match.
+- **Orchestrator spend is not included**; no meter for it exists.
+
+Measured on a 4-core Linux container with generated journals: 0.23 s for 10,000 rows and 1.4 s for
+100,000. It is one linear scan that holds every retained row in memory. Tested offline on written
+journals only; not run against a real project's journal.
+
 ## Match the model to the goal (optional)
 
 A one-line rename doesn't need Opus; a schema migration shouldn't run on Haiku. Set

@@ -1944,8 +1944,10 @@ def test_phase_report_loads_no_network_capable_sibling_module():
     # `decisions` and `reuse` joined it with #2482: a phase start prints the applicable decision records and `end
     # research` judges the dossier's answers. `decisions` is network-capable through ONE call, `work._default_branch`
     # (`gh api`), made only in a git repository with a remote; `reuse` supplies the dossier text.
+    # `cost_rollup` joined it with #619: the pure library behind `cost --all`; stdlib only, no I/O.
     assert loaded == {"state", "work", "ledger", "frontmatter", "timing_store", "sources",
-                      "actionlog", "phase_gate", "invocation", "decisions", "reuse"}, loaded
+                      "actionlog", "phase_gate", "invocation", "decisions", "reuse",
+                      "cost_rollup"}, loaded
     sources_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                        for call in ast.walk(fn)
                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)

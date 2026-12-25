@@ -18,6 +18,10 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/cost_rollup.py",
+      "role": "library"
+    },
+    {
       "path": "skills/sigma-loop/scripts/reuse_candidates.py",
       "role": "library"
     },
