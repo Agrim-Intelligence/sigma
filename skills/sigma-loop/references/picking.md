@@ -46,9 +46,7 @@ goals or the context threshold by default). Why: running every goal inline grew 
 bound (measured: 13 of 18 sessions past 800k tokens were `/sigma-loop`/`/sigma-goal` sessions);
 dispatched, only the prompt and the returned summary land here (`references/running.md`).
 
-**1a. Dispatch every goal when subagents are available — one line or many** (#2521, extends F10.5-3/#375's own batch shape to a
-batch of one) — mirrors 3b's slice-wave shape one level up: instead of ONE goal's implementation
-slices running concurrently, one or more WHOLE GOALS run — concurrently when `parallel.goals.enabled`
+**1a. Dispatch every goal when subagents are available — one line or many** (#2521) — one or more WHOLE GOALS run — concurrently when `parallel.goals.enabled`
 allows more than one at a time and `work.enabled` is on (else `next-batch` clamps to one), one at a time otherwise, but ALWAYS each in its own fresh subagent,
 never inline in the orchestrating session.
 
@@ -73,12 +71,13 @@ Codex's host resolver, which selects its versioned ordinary-work mapping.
 
 For each goal in the batch, dispatch a **subagent** (fresh context) that runs this skill's steps 2
 through 7 for that ONE goal. Claude receives the tier you just captured as its Task `model` value.
+Every goal-slot dispatch description is `#<N> goal-slot`.
+**Claude Code only:** run `python3 "${CLAUDE_SKILL_DIR}/scripts/goal_worker.py" .sdlc`; pass its output as `subagent_type`.
+If it is empty or the Agent tool does not offer that type, dispatch as before.
 Before a Codex goal-slot dispatch, resolve that tier with its canonical effort: `python3 "${CLAUDE_SKILL_DIR}/../sigma-model/scripts/predict.py" host-model codex "<tier-or-off>" .sdlc --effort "<effort>"`; pass the printed `model=<id>` and the same `effort=<effort>` to Codex's subagent parameters. If resolution refuses, do not dispatch; select an approved current Codex ID in `model_host_overrides.codex`, or update the plugin for a changed catalog. Keep the portable tier for the ledger:
 log the dispatch with that same tier: `python3
 "${CLAUDE_SKILL_DIR}/scripts/loop.py" log .sdlc "$goal" agent_dispatch --role goal-slot --model
-<tier>` — `actionlog.py` now requires `--model` for `--role goal-slot` unconditionally (#2514,
-extended by #2544/#2555, consolidated alongside `phase`/`slice`'s own check — see that file's own
-comments) — exactly as documented: it cuts its own worktree (3a already isolates goals from each
+<tier>` — `actionlog.py` requires `--model` for `--role goal-slot` — exactly as documented: it cuts its own worktree (3a already isolates goals from each
 other: separate worktree + branch + PR per goal, so no extra `isolation: worktree` bookkeeping is
 needed beyond what `work.py start` already does for a single goal), runs its own review, and
 records its own outcome, **never above the tier you handed it** — the same ceiling
