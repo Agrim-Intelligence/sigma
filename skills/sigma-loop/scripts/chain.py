@@ -18,7 +18,7 @@ on anything that is not an explicit `gh api ... --method GET`: no `gh issue ...`
 flag. `answer` and `approve` write the local record only: no GitHub write exists before `arm`. `arm` is the verb that
 reaches GitHub: it first enacts the answers that are not a label (`chain_enact`: release a parked member through
 the unpark gesture, take a member over, write or dismiss a prose wait), then creates the label `chain:<root>`,
-adds it to the members and arms them (see ARM). The local write is the record `<sdlc_dir>/state/chains/c<N>.json` (issue numbers, verdict words, labels, the assignees' logins and, for a parked member, one cut-short line saying why it is parked; never a title, a body, a comment or a question), written only for a plan that was produced, never for a refusal.
+adds it to the members and arms them (see ARM). The local write is the record `<sdlc_dir>/state/chains/c<N>.json` (issue numbers, verdict words, labels, the assignees' logins and, for a parked member, one cut-short line saying why it is parked, and whether the git-local shell grant is set; never a title, a body, a comment or a question), written only for a plan that was produced, never for a refusal.
 
 CLOSURE. From the stored dependency map in one local read (`dag_chain`; the members' comments are read after,
 see WAITS), bounded by `chain.max_members`
@@ -651,6 +651,10 @@ def _plan_live(sdlc, goal, config, ro, source, bound, cache=None, as_login=None,
             row["base_verdict"] = judge.verdict(issue, by_assignee=False)[0]
         if verdict == "checkpoint":                                  # #1904
             row["checkpoint"] = chain_checkpoint.status(sdlc, config, units[n])
+        try:
+            judge.features.read(issue)
+        except judge.features.AmbiguousUnit:         # #2535: no unit was chosen, which is not "no unit"
+            row["unit_ambiguous"] = True
         rows.append(row)
     labelled = [r for r in rows if r["in_progress"]]
     if labelled:                                                     # #1945: the label alone is not a holder
@@ -866,6 +870,10 @@ def plan(sdlc_dir, goal, config=None, run=None, now=None, as_login=None):
     rc.save(sdlc_dir, disk[1])               # never raises
     _sweep_answers(sdlc_dir, config, ro, out)       # #2139: here, not in `_resolve`, which every run cycle calls
     out.update(schema=SCHEMA, goal=goal, calls=ro.summary(), planned_at=int(now), state="planned")
+    # #2535: landing's full verify runs under this grant. Measured here because `sheet` spawns no process, and
+    # only with `upkeep.enabled`, so a plan in any other repository spawns none either.
+    out["shell_grant"] = _load("feature_upkeep").evaluate(config, "project")["open"] \
+        and _load("shell_policy").repository_shell_commands_allowed(pathlib.Path(sdlc_dir).resolve().parent)
     path = _record_path(sdlc_dir, goal)
     try:
         out["answers"] = dict(_read_record(path).get("answers") or {})     # a re-plan keeps what was answered
@@ -948,6 +956,52 @@ def _row_for_questions(r, legacy_parked=False):
             "labels": r.get("labels") or [], "kind": r.get("kind"), "question": ""}
 
 
+#: #2535: the first is the default: nothing changes unless the person picks the second.
+FEATURE_BRANCH_OPTIONS = ("keep each goal on its own base", "one feature branch for the set")
+
+
+def _feature_branch_id(goal):
+    return "feature_branch:c%d" % goal
+
+
+def _feature_branch_questions(rec, config):
+    """#2535: offer one feature branch for the set, so its goals verify affected tests only and the full verify
+    runs when the unit lands. Asked only while every condition holds: a usable `verify.affected` command; what landing
+    needs, `upkeep.enabled` and the git-local shell grant (`rec["shell_grant"]`, measured by `plan`, so a change to either counts from the next
+    `plan`); a wait
+    between two members; a LIVE plan (the map holds labels only, so a body's declaration cannot be seen); no
+    member with a unit or an ambiguous declaration; a chain not yet approved. An answered one stays listed."""
+    goal, rows = rec["goal"], rec["members"]
+    qid = _feature_branch_id(goal)
+    if qid not in (rec.get("answers") or {}):
+        if rec.get("approved_at") or rec.get("state") == "approved":
+            return []
+        usable = _load("affected_tests").settings(config)
+        numbers = {r["number"] for r in rows}
+        if not usable or "command" not in usable or rec.get("source") != "live" \
+                or not rec.get("shell_grant") \
+                or not _load("feature_upkeep").evaluate(config, "project")["open"] \
+                or not any(numbers & set(r.get("waits_on") or []) for r in rows) \
+                or any(r.get("unit") or r.get("unit_ambiguous") for r in rows):
+            return []
+    return [{"id": qid, "kind": "feature_branch",
+             "ask": "Put these goals on one feature branch? Each goal can then verify only the affected tests (where "
+                    "this checkout's verify trust allows it, else it runs the full verify), and the full verify runs "
+                    "when the branch lands.",
+             "options": list(FEATURE_BRANCH_OPTIONS), "unblocks": sorted(r["number"] for r in rows)}]
+
+
+def _feature_branch_commands(sdlc_dir, goal, numbers):
+    unit = "chain-%d" % goal
+    return ("run `define.py open %s --name %s --type feature`, then `define.py adopt %s --unit %s --issues %s`"
+            % (sdlc_dir, unit, sdlc_dir, unit, ",".join(str(n) for n in numbers)))
+
+
+def _feature_branch_landing(goal):
+    return ("land it with `feature_land.py land chain-%d`: that needs upkeep.enabled, the git-local shell grant, "
+            "--merge and your consent" % goal)
+
+
 def questions_of(rec, config=None, legacy_parked=False):
     """-> the ordered decisions a chain record needs, each
     {id, kind, ask, options, unblocks, recommended, hidden}. `hidden` marks one the data already answers
@@ -982,6 +1036,7 @@ def questions_of(rec, config=None, legacy_parked=False):
                    "options": list(CLOSED_GATE_OPTIONS), "unblocks": sorted(w["dependents"])})
     if not legacy_parked:
         qs += chain_asks.wait_questions(rec)
+    qs += _feature_branch_questions(rec, config)
     end = by.get(goal) or {}
     if end.get("verdict") == "upper-tier":
         qs.append({"id": "upper_tier:%d" % goal, "kind": "upper_tier",
@@ -1115,6 +1170,12 @@ def _writes(rec, qs, config=None):
                "whether a run may claim it")
     out.append("after approval, `chain.py arm` creates the label %s if it is missing" % chain_label(goal))
     out += chain_asks.write_lines(rec)
+    if any(q["kind"] == "feature_branch" for q in qs):
+        out.append("\"%s\" creates nothing by itself: after approval and before arm, %s; %s"
+                   % (FEATURE_BRANCH_OPTIONS[1], _feature_branch_commands(".sdlc", goal, sorted(
+                       r["number"] for r in rec["members"] if r["verdict"] not in ("checkpoint", "upper-tier",
+                                                                                     "closed"))),
+                      _feature_branch_landing(goal)))
     promoted = _promoted(rec)
     held = [r for r in rec["members"] if r["verdict"] in label_drain.GATED_KIND and r["number"] not in promoted]
     out += [_label_line(r["number"], goal) for r in rec["members"]
@@ -1475,6 +1536,7 @@ def arm(sdlc_dir, goal, dry_run=False, config=None, run=None, now=None):
     judge, scope = ld._Judge(sdlc_dir, config, source), _arm_scope(rec)
     answers, held = rec.get("answers") or {}, _held(rec)
     refused, notes, per_member = [], [], []
+    one_branch, undeclared = answers.get(_feature_branch_id(goal)) == FEATURE_BRANCH_OPTIONS[1], []
     # the first pass: what the person's answers ask for besides a label (release, take over, confirm, dismiss). Each
     # step reads the member's current state, so the second pass below sees it as it stands after them.
     pre, pre_refused, pre_notes = chain_enact.enact(sdlc_dir, config, rec, source, rd, dry_run)
@@ -1496,6 +1558,9 @@ def arm(sdlc_dir, goal, dry_run=False, config=None, run=None, now=None):
         if verdict == "checkpoint":     # #1904: not a goal, not a member of the run: no label, no arming
             notes.append("#%d is a checkpoint; left alone (met when its unit lands or a person closes it)" % n)
             continue
+        if one_branch and verdict != "upper-tier" \
+                and (ld._unit(issue, judge.features) or "").lower() != "chain-%d" % goal:
+            undeclared.append(n)
         kind = ld.GATED_KIND.get(verdict)
         asked = bool(kind) and answers.get("%s:%d" % (kind, n)) == ld.ARM_ANSWER[kind]       # #1903: the person said arm it
         if kind and not asked:          # #1903: not a goal and nobody said so: not even the chain label goes on
@@ -1517,6 +1582,10 @@ def arm(sdlc_dir, goal, dry_run=False, config=None, run=None, now=None):
             if not (dry_run and n in changing):     # a dry run still sees the state the first pass is about to change
                 refused.append({"issue": n, "verdict": verdict, "reason": detail or verdict})
         per_member.append(acts)
+    if undeclared:          # #2535: a printed instruction, never a refusal: arm itself creates no unit
+        notes.append("you chose one feature branch for the set and %s does not declare unit chain-%d: %s; %s"
+                     % (_ids(undeclared), goal, _feature_branch_commands(sdlc_dir, goal, sorted(undeclared)),
+                        _feature_branch_landing(goal)))
     actions = []
     if not exists:
         make = _act("create-label", "-", label)

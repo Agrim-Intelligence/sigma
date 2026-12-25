@@ -113,7 +113,7 @@ REQUIRED_RATE_COLUMNS = ("model", "rate_kind", "usd_per_mtok", "usd_per_request"
                          "effective_from", "effective_to", "source")
 
 
-def _assert_rate_card_shape(csv_path):
+def _assert_rate_card_shape(csv_path, optional=()):
     """The core's rate card is well-formed enough to price a phase.
 
     This matters MORE since #2573/S1-G9's degrade fix than it did before it: a missing card used
@@ -124,7 +124,7 @@ def _assert_rate_card_shape(csv_path):
     """
     with open(csv_path, newline="", encoding="utf-8") as fh:
         cols = csv.DictReader(fh).fieldnames or []
-    assert sorted(cols) == sorted(REQUIRED_RATE_COLUMNS), f"rate card columns: {cols}"
+    assert sorted(cols) == sorted(REQUIRED_RATE_COLUMNS + tuple(optional)), f"rate card columns: {cols}"
 
     rows = pr.load_rate_rows(csv_path)
     assert rows, f"expected at least one row from {csv_path}"
@@ -143,7 +143,8 @@ def _assert_rate_card_shape(csv_path):
 
 
 def test_rate_card_shape_of_the_real_csv():
-    rows = _assert_rate_card_shape(pr.DEFAULT_RATES_CSV)
+    # the SHIPPED card carries the tier column (#2519); a custom `--rates` card need not
+    rows = _assert_rate_card_shape(pr.DEFAULT_RATES_CSV, optional=("min_prompt_tokens",))
     sonnet_input = [r for r in rows if r["model"] == "claude-sonnet-5" and r["rate_kind"] == "input"]
     assert len(sonnet_input) == 2, "sonnet-5 has an intro + standard vintage for input"
     for r in sonnet_input:
@@ -1947,8 +1948,10 @@ def test_phase_report_loads_no_network_capable_sibling_module():
     # `loop` joined it with #395 (the opt-in budget pause), fenced: only `_pause_reason` loads it,
     # after `budget.check_at_phase_boundary` is found to be `true`. It opens nothing at import; the
     # heartbeat refresh already executes the same file at every boundary.
+    # `cost_rollup` joined it with #619: the pure library behind `cost --all`; stdlib only, no I/O.
     assert loaded == {"state", "work", "ledger", "frontmatter", "timing_store", "sources",
-                      "actionlog", "phase_gate", "invocation", "decisions", "reuse", "loop"}, loaded
+                      "actionlog", "phase_gate", "invocation", "decisions", "reuse", "loop",
+                      "cost_rollup"}, loaded
     loop_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                     for call in ast.walk(fn)
                     if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -4354,3 +4357,91 @@ def test_pause_ignores_a_checkout_cursor_without_a_session_run(tmp_path):
         "iteration: 0\nrun_iteration: 0\nlast_run: none\nrun_started_at: 1000\n")
     started = _start_cli(sdlc, "research")
     assert started.returncode == 0, started.stderr
+
+
+# --------------------------------------------------------------------------- #2519: current models
+
+#: (release time, input, output, cache read, 5m write, 1h write) per MTok, from the pricing page
+#: read 2026-12-24. Haiku 5.5 is the base (prompt up to 100000) row.
+_NEW_MODELS_2519 = {
+    "claude-opus-5-6": ("2026-12-21 00:00:00", 4.0, 20.0, 0.20, 5.0, 8.0),
+    "claude-sonnet-5-6": ("2026-12-21 00:00:00", 2.0, 10.0, 0.10, 2.50, 4.0),
+    "claude-fable-5-2": ("2026-11-09 00:00:00", 8.0, 40.0, 0.20, 10.0, 16.0),
+    "claude-haiku-5-5": ("2026-10-07 00:00:00", 0.10, 0.50, 0.01, 0.125, 0.20),
+}
+
+
+def _turn(model, ts="2026-12-22 00:00:00", **usage):
+    line = _assistant_line(model=model, **{"input_tokens": 0, "output_tokens": 0, **usage})
+    return {"model": model, "ts": ts, "usage": line["message"]["usage"]}
+
+
+@pytest.mark.parametrize("model", sorted(_NEW_MODELS_2519))
+def test_new_models_have_every_token_rate_2519(model):
+    rows = pr.load_rate_rows()
+    released, *prices = _NEW_MODELS_2519[model]
+    got = [pr.select_rate(rows, model, kind, released) for kind in TOKEN_KINDS]
+    assert [r and r["usd_per_mtok"] for r in got] == prices
+    search = pr.select_rate(rows, model, "web_search", released)
+    assert search is not None and search["usd_per_request"] == 0.01
+
+
+@pytest.mark.parametrize("model,expected", [
+    ("claude-opus-5-6", 37.2), ("claude-sonnet-5-6", 18.6), ("claude-fable-5-2", 74.2),
+    ("claude-haiku-5-5", 4.675),     # a 3M prompt: 0.5 + 2.5 + 0.05 + 0.625 + 1
+])
+def test_new_models_price_a_turn_2519(model, expected):
+    turn = _turn(model, input_tokens=1_000_000, output_tokens=1_000_000, cache_read=1_000_000,
+                 cache_5m=1_000_000, cache_1h=1_000_000)
+    assert pr.price_turn(turn, pr.load_rate_rows()) == pytest.approx(expected)
+
+
+def test_sonnet_5_5_cache_read_price_change_2519():
+    rows = pr.load_rate_rows()
+    got = [pr.select_rate(rows, "claude-sonnet-5-5", "cache_read", ts)["usd_per_mtok"]
+           for ts in ("2026-10-06 23:59:59", "2026-10-07 00:00:00")]
+    assert got == [0.20, 0.10]
+
+
+def test_upkeep_catalog_models_are_priced_2519(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "launcher_2519", ROOT / "skills" / "sigma-loop" / "scripts" / "feature_upkeep_launcher.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    rows = pr.load_rate_rows()
+    now = _now_ts()
+    gaps = [(model, kind) for model in launcher.CATALOG.values() for kind in TOKEN_KINDS
+            if pr.select_rate(rows, model, kind, now) is None]
+    assert gaps == []
+    (tmp_path / "s.jsonl").write_text(json.dumps(_assistant_line(
+        model="claude-haiku-5-5", input_tokens=1000, output_tokens=1000,
+        ts="2026-12-22T00:00:00Z")) + "\n", encoding="utf-8")
+    assert launcher.metered_cost(tmp_path, None) == pytest.approx(0.0006)
+
+
+@pytest.mark.parametrize("usage,expected", [
+    # prompt 100000 is the low tier: the output is not part of the prompt
+    ({"input_tokens": 100_000, "output_tokens": 1_000_000}, 0.01 + 0.50),
+    ({"input_tokens": 100_001, "output_tokens": 1_000_000}, 0.0500005 + 2.50),
+    # 100001 only when input, cache reads and BOTH cache writes are all counted
+    ({"input_tokens": 1, "cache_read": 50_000, "cache_5m": 25_000, "cache_1h": 25_000},
+     (1 * 0.50 + 50_000 * 0.05 + 25_000 * 0.625 + 25_000 * 1.0) / 1e6),
+])
+def test_haiku_long_prompt_tier_2519(usage, expected):
+    rows = pr.load_rate_rows()
+    assert pr.price_turn(_turn("claude-haiku-5-5", **usage), rows) == pytest.approx(expected)
+    # the flat cache-write total repeats the split: counting both would cross the threshold
+    turn = _turn("claude-haiku-5-5", cache_5m=60_000)
+    turn["usage"]["cache_creation_input_tokens"] = 60_000
+    assert pr.price_turn(turn, rows) == pytest.approx(60_000 * 0.125 / 1e6)
+    # a caller that states no prompt length gets the base row
+    assert pr.select_rate(rows, "claude-haiku-5-5", "input", "2026-12-22 00:00:00")["usd_per_mtok"] == 0.10
+
+
+def test_card_without_min_prompt_column_still_prices_2519(tmp_path):
+    card = tmp_path / "rates.csv"
+    lines = [",".join(REQUIRED_RATE_COLUMNS)]
+    lines += [f"claude-x,{kind},1,,2026-01-01 00:00:00,,t" for kind in TOKEN_KINDS]
+    card.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    turn = _turn("claude-x", input_tokens=1_000_000)
+    assert pr.price_turn(turn, pr.load_rate_rows(card)) == pytest.approx(1.0)

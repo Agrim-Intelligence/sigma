@@ -57,6 +57,13 @@ at this boundary)`: 51 characters, most prominent position, no information, fore
 announces a state and carries no measurement; it is an announcement, not an event. `start_lines`
 holds the argument, and the `⚪` stays with it.
 
+`cost --all [sdlc_dir] [--by goal|host|model] [--window N]` (#619) is a read-only report, not a
+phase boundary: cost per merged goal per host from the journal, with the rules in `cost_rollup.py`.
+It needs `journal.enabled`, writes nothing and calls no model or GitHub. The per-goal form
+`cost <dir> <goal>` (#395) reads the local action log instead and needs no journal. Two double counts are known and not reconciled: a hand-reported
+`loop.py spend` that restates a measured attempt, and re-running a markerless `end`, which writes a
+second id-less `phase` + `spend` pair that is summed again.
+
 DO NOT NARRATE THE NOT-KNOWING. That is the rule both halves come from, and it is #2100's `✅`
 finding applied to words: an absence is not a fact worth a clause. `end_facts` therefore names the
 phase the standing SDLC actually puts next rather than declaring an ignorance the same sentence
@@ -217,26 +224,37 @@ def load_rate_rows(csv_path=None):
                 "effective_from": raw["effective_from"],
                 "effective_to": raw["effective_to"] or None,
                 "source": raw["source"],
+                # optional (#2519): a custom `--rates` card need not carry the column
+                "min_prompt_tokens": int(raw.get("min_prompt_tokens") or 0),
             })
     return rows
 
 
-def select_rate(rows, model, rate_kind, ts_norm):
+def select_rate(rows, model, rate_kind, ts_norm, prompt_tokens=0):
     """The same rate-selection rule a downstream cost reader uses: exact (model, rate_kind) match,
     effective_from <= ts_norm AND (effective_to IS NULL OR ts_norm < effective_to) — deliberately
     NOT a literal BETWEEN (that matches zero rows once effective_to is open-ended, the common
     case) — then the row with the LATEST effective_from wins when more than one vintage covers the
-    same timestamp. Returns None when no row covers this (model, rate_kind, ts) at all — an honest
+    same timestamp. A row with `min_prompt_tokens` applies only to a prompt strictly longer than it
+    (#2519: long-prompt pricing), and then wins over the base row. Returns None when no row covers this (model, rate_kind, ts) at all — an honest
     "no rate", never a guess."""
     covering = [
         r for r in rows
         if r["model"] == model and r["rate_kind"] == rate_kind
         and r["effective_from"] <= ts_norm
         and (r["effective_to"] is None or ts_norm < r["effective_to"])
+        and (not r.get("min_prompt_tokens") or prompt_tokens > r["min_prompt_tokens"])
     ]
     if not covering:
         return None
-    return max(covering, key=lambda r: r["effective_from"])
+    return max(covering, key=lambda r: (r.get("min_prompt_tokens") or 0, r["effective_from"]))
+
+
+def prompt_tokens(usage):
+    """One request's prompt length: input, cache reads and both cache writes. The flat
+    `cache_creation_input_tokens` repeats the 5m/1h split, so it is never added."""
+    return sum(usage_value(usage, RATE_KIND_USAGE[kind][0]) or 0
+               for kind in ("input", "cache_read", "cache_write_5m", "cache_write_1h"))
 
 
 def price_units(units, rate, per_request):
@@ -501,11 +519,12 @@ def price_turn(turn, rates):
     ts = turn["ts"]
     usage = turn["usage"]
     total = 0.0
+    prompt = prompt_tokens(usage)
     for rate_kind, (path_tuple, per_request) in RATE_KIND_USAGE.items():
         units = usage_value(usage, path_tuple)
         if units is None and per_request:
             units = 0                      # tool never invoked this turn -- a confirmed zero
-        rate = select_rate(rates, model, rate_kind, ts)
+        rate = select_rate(rates, model, rate_kind, ts, prompt)
         priced = price_units(units, rate, per_request)
         if priced is None:
             return None
@@ -694,6 +713,126 @@ def find_claude_main_transcript(session_id, home=None):
             if candidate.is_file():
                 return candidate
     return None
+
+
+#: Bounds of the doctor's transcript scan (#2519), newest files first. Cost on a large history is
+#: unmeasured beyond these caps; a scan they cut short is reported as partial.
+TRANSCRIPT_SCAN_MAX_FILES = 500
+TRANSCRIPT_SCAN_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _project_transcripts(slug, worktree_prefix, home=None):
+    """(paths, unlistable) -- every transcript of the sessions this repository's project folders
+    name. One pass over all project folders: a cloud session can keep its main file or its
+    `subagents/` under another folder, so ids found in our folders are resolved across all of them."""
+    files, dirs, ours, unlistable = {}, {}, set(), 0
+    for projects in claude_projects_roots(home):
+        try:
+            folders = sorted(p for p in projects.iterdir() if p.is_dir()) if projects.is_dir() else []
+        except OSError:
+            unlistable += 1
+            continue
+        for folder in folders:
+            mine = folder.name == slug or bool(worktree_prefix) and folder.name.startswith(worktree_prefix)
+            try:
+                entries = list(folder.iterdir())
+            except OSError:
+                unlistable += 1
+                continue
+            for entry in entries:
+                if entry.is_dir():
+                    sid = entry.name
+                    dirs.setdefault(sid, []).append(entry)
+                elif entry.suffix == ".jsonl":
+                    sid = entry.stem
+                    files.setdefault(sid, []).append(entry)
+                else:
+                    continue
+                if mine:
+                    ours.add(sid)
+    paths = []
+    for sid in sorted(ours):
+        paths.extend(files.get(sid, ()))
+        for session_dir in dirs.get(sid, ()):
+            found, unlisted = _jsonl_under(session_dir / "subagents")
+            paths.extend(found)
+            unlistable += unlisted
+    return paths, unlistable
+
+
+def _jsonl_under(top):
+    """(paths, unlistable) -- every `.jsonl` at any depth under `top` (workflow agents nest), not
+    following symlinked directories. Walked with iterdir(): glob swallows a PermissionError."""
+    found, unlistable, pending = [], 0, [top]
+    while pending:
+        try:
+            for entry in pending.pop().iterdir():
+                if entry.is_dir():
+                    if not entry.is_symlink():
+                        pending.append(entry)
+                elif entry.suffix == ".jsonl":
+                    found.append(entry)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unlistable += 1
+    return found, unlistable
+
+
+def unpriced_token_model(rates, model, ts_norm):
+    """True when any of the five token kinds has no rate for `model` at `ts_norm`."""
+    return any(select_rate(rates, model, kind, ts_norm) is None
+               for kind, (_, per_request) in RATE_KIND_USAGE.items() if not per_request)
+
+
+def scan_transcript_models(slug, worktree_prefix, rates, home=None):
+    """Which models in this repository's local transcripts have no rate. Keeps model ids and counts
+    only, never message content. Turns are `price_transcript`'s: one per message id within a file.
+    -> {"unpriced": {model: turns}, "turns", "files", "unreadable", "truncated"}."""
+    paths, unreadable = _project_transcripts(slug, worktree_prefix, home)
+    stamped = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            unreadable += 1
+            continue
+        stamped.append((stat.st_mtime, str(path)))
+    stamped.sort(reverse=True)
+    unpriced, files, turns, truncated = {}, 0, 0, False
+    room = TRANSCRIPT_SCAN_MAX_BYTES
+    for _, path in stamped:
+        if files >= TRANSCRIPT_SCAN_MAX_FILES or room <= 0:
+            truncated = True
+            break
+        lines, parsed, failed = [], False, False
+        try:
+            with open(path, "rb") as fh:
+                while True:
+                    raw = fh.readline(room + 1)
+                    if not raw:
+                        break
+                    if len(raw) > room:          # never hold or parse past the byte bound
+                        truncated, room = True, 0
+                        break
+                    room -= len(raw)
+                    parsed = True
+                    turn = assistant_turn(raw.decode("utf-8", errors="replace"))
+                    if turn:
+                        turn["usage"] = {}           # not needed here, so never held
+                        lines.append(turn)
+                empty = fh.tell() == 0
+        except OSError:
+            unreadable += 1
+            failed = True
+        for turn in _dedup_turns_by_message_id(lines):
+            turns += 1
+            if unpriced_token_model(rates, turn["model"], turn["ts"]):
+                unpriced[turn["model"]] = unpriced.get(turn["model"], 0) + 1
+        if not failed and (parsed or empty):         # a file stopped before its first line was not read
+            files += 1
+    return {"unpriced": unpriced, "turns": turns, "files": files, "unreadable": unreadable,
+            "truncated": truncated}
 
 
 def _codex_rollout(session_id, home=None):
@@ -1637,7 +1776,7 @@ def step_lines(ref, phase, tier, title, step_num, step_total, brief, host_model=
 
 
 _VALUE_FLAGS = ("--model", "--host-model", "--requested-model", "--agent-id", "--title",
-                "--num", "--total", "--brief", "--pid")
+                "--num", "--total", "--brief", "--pid", "--by", "--window")
 
 
 def _flags(argv):
@@ -2140,6 +2279,12 @@ def mirror_phase_to_board(sdlc_dir, goal, phase, run=None):
         return False
 
 
+def _journal_paths(ledger, sdlc_dir):
+    """Every journal file: `.sdlc/events/`, then the one release of legacy history (#2574)."""
+    return list(ledger.local_events_dir(sdlc_dir).glob("*.jsonl")) \
+        + list(ledger.entries_dir(sdlc_dir, stream=ledger.EVENTS).glob("*.jsonl"))
+
+
 def _recorded_attempt_kinds(ledger, sdlc_dir, attempt_id):
     """Find a retry's durable journal record without loading the whole ledger into memory.
 
@@ -2159,8 +2304,7 @@ def _recorded_attempt_kinds(ledger, sdlc_dir, attempt_id):
         config = _load("state").load_config(sdlc_dir)
         if not ledger.journal_on(sdlc_dir, config):
             return set()
-        paths = list(ledger.local_events_dir(sdlc_dir).glob("*.jsonl")) \
-            + list(ledger.entries_dir(sdlc_dir, stream=ledger.EVENTS).glob("*.jsonl"))
+        paths = _journal_paths(ledger, sdlc_dir)
     except (OSError, ValueError):
         return set()
     found = set()
@@ -2346,11 +2490,8 @@ def _write_phase_cost(sdlc_dir, goal, phase, marker, result, agent_id):
     return attempt
 
 
-def cmd_cost(argv):
+def _cmd_cost_goal(argv):
     """#395: `cost <sdlc_dir> <goal>` -- per-phase and total tokens and USD. Read-only."""
-    if len(argv) != 2:
-        print("usage: phase_report.py cost <sdlc_dir> <goal>", file=sys.stderr)
-        return 2
     sdlc_dir, goal = argv
     actionlog = _load("actionlog")
     try:
@@ -2709,8 +2850,83 @@ def cmd_codex_agent_id(argv):
     return 0
 
 
+def _cost_args(rest):
+    """`cost --all [sdlc_dir] [--by ..] [--window N]` -> `((sdlc_dir, by, window), None)` or
+    `(None, reason)`. Positionals skip a value flag's value exactly as `_flags` consumes it."""
+    positionals, names = [], []
+    i = 0
+    while i < len(rest):
+        token = rest[i]
+        if token.startswith("--"):
+            name, eq, _ = token[2:].partition("=")
+            names.append(name)
+            if not eq and f"--{name}" in _VALUE_FLAGS and i + 1 < len(rest):
+                i += 1
+        else:
+            positionals.append(token)
+        i += 1
+    flags = _flags(rest)
+    unknown = [name for name in names if name not in ("all", "by", "window")]
+    if unknown:
+        return None, f"unknown flag --{unknown[0]}"
+    if any(token.startswith("--all=") for token in rest):
+        return None, "--all takes no value"
+    if "all" not in names:
+        return None, "cost needs --all"
+    if len(positionals) > 1:
+        return None, "cost --all takes at most one directory"
+    by, window = flags.get("by"), flags.get("window")
+    if by not in (None, "goal", "host", "model"):
+        return None, "--by must be goal, host or model"
+    if window is not None:
+        if not (re.fullmatch(r"[0-9]{1,5}", window) and 1 <= int(window) <= 36500):
+            return None, "--window must be a number of days from 1 to 36500"
+        window = int(window)
+    return (positionals[0] if positionals else ".sdlc", by, window), None
+
+
+def cmd_cost(rest):
+    """`cost <dir> <goal>` (#395) is one goal's spend; `cost --all` is cost per merged goal per
+    host (#619), read from the journal. Writes nothing."""
+    if len(rest) == 2 and not any(token.startswith("--") for token in rest):
+        return _cmd_cost_goal(rest)
+    def refuse(reason):
+        print(f"phase_report.py cost: {reason}\n{USAGE}", file=sys.stderr)
+        return 2
+
+    opts, error = _cost_args(rest)
+    if error:
+        return refuse(error)
+    sdlc_dir, by, window = opts
+    if not pathlib.Path(sdlc_dir).is_dir():
+        return refuse(f"not a directory: {sdlc_dir}")
+    ledger = _load("ledger")
+    try:
+        config = _load("state").load_config(sdlc_dir)
+    except Exception as exc:                        # noqa: BLE001 - refused with its reason
+        return refuse(f"cannot read config.json: {exc}")
+    rows, unreadable = [], 0
+    journal_on = ledger.journal_on(sdlc_dir, config)
+    if journal_on:
+        for path in _journal_paths(ledger, sdlc_dir):
+            try:
+                text = path.read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                unreadable += 1
+                continue
+            rows += ledger.entries_from_text(text)
+    rollup = _load("cost_rollup")
+    report = rollup.aggregate(rows, _load("work").stem,
+                              since=None if window is None else time.time() - window * 86400,
+                              parse_ts=ledger._parse_iso8601)
+    for line in rollup.lines(report, by, ledger.JOURNAL_RETENTION_DAYS, window, unreadable,
+                             journal_on):
+        print(line)
+    return 0
+
+
 USAGE = ("usage: phase_report.py start|end|step <sdlc_dir> <goal> <phase> [flags] "
-         "| cost <sdlc_dir> <goal> | codex-agent-id")
+          "| cost <sdlc_dir> <goal> | cost --all [sdlc_dir] [--by goal|host|model] [--window N] | codex-agent-id")
 
 
 def main(argv):

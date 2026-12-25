@@ -99,6 +99,9 @@ a goal's merge commit belongs to that goal alone; a revert of a revert (a re-lan
   one git child. A shallow clone is `unmeasured`. On this repo's own history 26 of the 29 fix commits
   counted were attributed to two or more goals, so per-goal rows still overlap: read `totals` first.
 
+The cost rollup `phase_report.py cost --all` reads the journal (`.sdlc/events/`, `journal.enabled`),
+not this action log. See [Cost per merged goal](running-the-loop.md#cost-per-merged-goal).
+
 ## The team ledger (optional, off by default)
 
 The review queue answers *"what stopped?"* for one person on one machine — and it's gitignored, so

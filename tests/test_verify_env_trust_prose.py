@@ -4,6 +4,8 @@
   who exported it, so this is friction against a self-grant, not a control that prevents one (docs/threat-model.md).
 - The operator gesture in docs/cloud-sessions.md, run exactly as written from a repository root that plants
   `json.py` and `hashlib.py`, prints the approval value and imports nothing from that repository.
+- #2535: the second variable, SIGMA_TRUSTED_AFFECTED_SHA256, is held to the same two rules, and only `loop.py`
+  and `doctor.py` ask `affected_refusal`.
 - Only the verify path asks the new decision: a fourth caller would widen what the environment value grants.
   #2320 (owner decision): the before run is part of that path and asks from inside `loop.py`, for the verify
   command only, so the caller set is unchanged.
@@ -21,8 +23,13 @@ import shlex
 import subprocess
 import sys
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NAME = "SIGMA_TRUSTED_VERIFY_SHA256"
+AFFECTED_NAME = "SIGMA_TRUSTED_AFFECTED_SHA256"
+AFFECTED_CALLERS = {"skills/sigma-loop/scripts/loop.py", "skills/sigma-doctor/scripts/doctor.py"}
+ASKS_AFFECTED = re.compile(r"\baffected_refusal\(")
 SECTION = "## Cloud environment setup"
 CALLERS = {"skills/sigma-loop/scripts/loop.py", "skills/sigma-doctor/scripts/doctor.py",
            "skills/sigma-init/scripts/init_flow.py", "skills/sigma-loop/scripts/acceptance.py"}
@@ -40,16 +47,18 @@ def _agent_prose():
 
 def _naming(paths):
     return sorted(str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p)
-                  for p in paths if NAME.casefold() in p.read_text(encoding="utf-8").casefold())
+                  for p in paths
+                  if any(n.casefold() in p.read_text(encoding="utf-8").casefold() for n in (NAME, AFFECTED_NAME)))
 
 
 def test_no_agent_read_prose_names_the_environment_approval():
     assert _naming(_agent_prose()) == []
 
 
-def test_control_the_scanner_sees_the_name(tmp_path):
+@pytest.mark.parametrize("name", [NAME, AFFECTED_NAME])
+def test_control_the_scanner_sees_the_name(tmp_path, name):
     planted = tmp_path / "SKILL.md"
-    planted.write_text("Run `export %s=...` before verify.\n" % NAME.lower())
+    planted.write_text("Run `export %s=...` before verify.\n" % name.lower())
     assert _naming([planted]) == [str(planted)]
 
 
@@ -95,9 +104,9 @@ def test_the_cloud_setup_section_says_operator_only_and_unmeasured():
     assert "never an agent" in body and "UNMEASURED" in body and "repository-sourced" in body
 
 
-def _callers(root):
+def _callers(root, asks=ASKS):
     return {str(p.relative_to(root)) for p in (root / "skills").rglob("*.py")
-            if p.name != "shell_policy.py" and ASKS.search(p.read_text(encoding="utf-8"))}
+            if p.name != "shell_policy.py" and asks.search(p.read_text(encoding="utf-8"))}
 
 
 def test_only_the_verify_path_asks_the_environment_approval():
@@ -111,3 +120,14 @@ def test_control_the_ratchet_sees_the_record_time_helper(tmp_path):
     planted.parent.mkdir(parents=True)
     planted.write_text("import shell_policy\nshell_policy.goal_command_conflict(1, 2, 3)\n")
     assert _callers(tmp_path) == {"skills/x/scripts/planted.py"}
+
+
+def test_only_loop_and_doctor_ask_the_affected_approval():
+    assert _callers(ROOT, ASKS_AFFECTED) == AFFECTED_CALLERS
+
+
+def test_control_the_affected_ratchet_sees_a_third_caller(tmp_path):
+    planted = tmp_path / "skills" / "x" / "scripts" / "planted.py"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("import shell_policy\nshell_policy.affected_refusal(1, 2)\n")
+    assert _callers(tmp_path, ASKS_AFFECTED) == {"skills/x/scripts/planted.py"}

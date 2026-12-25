@@ -67,11 +67,10 @@ machine's memory and disk are the limit there, not GitHub. Say so on the go-ahea
   the project forbids; put a client string or a secret anywhere.
 - **GitHub is the record.** Cloud sessions never report back. Read every goal's state from GitHub (labels,
   PRs, comments, commits) and the tracker, never only from session messages.
-- **REST for every GitHub read and write** (`gh api ...`): it works on every host, including cloud sessions,
-  where GraphQL is unavailable, so the issue and pull-request list and view subcommands of `gh` do not work.
-- **Writes wait for the go-ahead.** Steps 1-5 only read GitHub and the repository; their working files go in a
-  scratch directory. `--dry-run` stops at step 5. "Read-only" does not cover the kit's own call counter: the
-  scripts still append to `.sdlc/state/gh-calls.jsonl` (git-ignored local state) for each GitHub call they make.
+- **REST for every GitHub read and write** (`gh api ...`): cloud sessions have no GraphQL, so
+  `gh`'s issue and pull-request list and view subcommands fail there.
+- **Writes wait for the go-ahead.** Steps 1-5 only read GitHub and the repository. `--dry-run` stops
+  at step 5. "Read-only" excludes the kit's call counter: scripts still log each GitHub call to `.sdlc/state/gh-calls.jsonl` (git-ignored).
 - **Talk to the person the way their instructions say** (plain words, outcome first). The tables below are
   for your tracker; the person gets the short version.
 
@@ -104,7 +103,7 @@ Stop with one plain sentence when any of these fails:
 4. The GitHub account the sessions will run as (`gh api user --jq .login`) is the goals' assignee /
    `discovery.github.assignee`. A goal assigned to someone else is refused at pick ("not taken").
 5. A session launcher exists for `--where` ([launch § launchers](references/launch.md#launchers)); with none, the
-   person starts the sessions by hand from a printed list, which is a supported mode.
+   person starts the sessions by hand from a printed list (a supported mode).
 
 Report, without stopping (they become go-ahead warnings): the four readiness checks in
 [sigma-goal/cloud-burst.md](../sigma-goal/references/cloud-burst.md) (dependency bot while CI is paused, services the suite
@@ -116,7 +115,7 @@ resumed, never restarted.
 
 ## 2. Resolve and acknowledge (read only)
 
-Turn the input into issue numbers:
+Turn input into issue numbers:
 
 - Numbers: as given.
 - A GitHub search: `gh api -X GET search/issues -f q="repo:<o>/<r> is:issue is:open <query>" -f per_page=100 --paginate --jq '.items[].number'`
@@ -169,26 +168,25 @@ For each in-scope goal gather one `goals.json` row (schema at the top of `${CLAU
   configuration or schema file, a central index) when the goal's text names one. Nothing named: use its
   `area:*` directories from CODEOWNERS. When CODEOWNERS has no area mapping and the project lists no single-writer
   files, use the paths the goal's own text mentions; with none of those either, `["*"]` — it runs alone. Say on the
-  go-ahead screen which goals fell back to `*` or to their own file mentions, because that is what limits parallelism.
-- Model signals and needs-a-person signals ([launch § model](references/launch.md#model)).
+  go-ahead screen which goals fell back to `*` or own file mentions, since that limits parallelism.
+- Model and needs-a-person signals ([launch § model](references/launch.md#model)).
 
-For more than ~15 goals, hand batches of 10-15 numbers to read-only subagents that return exactly these
-fields as JSON; check the claims yourself for each goal before you launch it.
+Over ~15 goals, give read-only subagents 10-15 numbers each, returning exactly these fields as JSON; check
+each goal's claims yourself before launching it.
 
 ## 4. Waves (read only)
 
 Build `goals.json` with `python3 "${CLAUDE_SKILL_DIR}/scripts/goal_list.py" build facts.json` (blockers come from `deps.py`'s own
 parser, never a hand-written one), then `python3 "${CLAUDE_SKILL_DIR}/scripts/waves.py" plan goals.json --facts facts.json` (and `--md` for the table):
-it refuses, naming each goal, when the goal file's blockers differ from the parsed ones. Always pass `--facts`. A wave is a set of goals that can run at
-the same time: their batch blockers sit in earlier waves and no two share a claim. Held goals — outside
-blocker, cycle, a reason you set — are listed with the reason, and so is every goal waiting on one.
+it refuses, naming each goal, when the goal file's blockers differ from the parsed ones. Always pass `--facts`. A wave's goals can run together:
+batch blockers are in earlier waves and no two share a claim. Held goals (outside
+blocker, cycle, your reason) are listed with why, as is every goal waiting on one.
 `cross_base` lists dependencies between goals on different bases: the dependent cannot start until the
-blocker's merge reaches its own base, which this skill does not do (landing or catching up a unit is
-separate work). Record each goal's planned wave in `goals.json` as `"wave"`.
+blocker's merge reaches its own base, which this skill does not do. Record each goal's planned wave in `goals.json` as `"wave"`.
 
 ## 5. The go-ahead
 
-Show the person, briefly:
+Show briefly:
 
 - batch name and label; acknowledged, in-scope and excluded counts (one line each);
 - the waves table, and: **"Waves are the plan; launches roll — a goal starts as soon as its
@@ -208,6 +206,8 @@ Show the person, briefly:
   refused unattended starts. A local desktop supervisor gets the warning and the cloud-supervisor recommendation; no wake-up
   tool or no way to start sessions unattended is said plainly ("unattended mode is not possible here") and the batch runs
   at `checkpoint` instead. With the background launcher enabled, print `launchers.first_use_line` once per project.
+
+Offer [one feature branch](references/one-branch.md) here when it applies.
 
 `--dry-run`: stop here. Otherwise ask once for a clear yes, unless `--yes`. A no ends the run, nothing written.
 

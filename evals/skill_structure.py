@@ -47,13 +47,13 @@ Every figure this module reports is therefore LARGER than the issue's, and the d
 error is the safe one.
 
 `cl100k_base` is OpenAI's tokenizer, not Claude's — it is a proxy for a proxy, and the 5,000 cap is
-Claude's. That is acceptable here ONLY because the verdict does not depend on it: the largest passing
-skill is 3,837 estimated tokens and the smallest breaching one is 10,909, a factor of 2.84 apart, so
-nothing sits anywhere near the threshold. `chars/4`, `chars/3.8`, `words*1.33`, `words*1.2` and real
-`cl100k` all name the SAME three breaching skills. `test_the_verdict_survives_every_estimator` pins
-that, and turns red if a skill ever lands close enough to the cap for the proxy to become
-load-bearing — which is the point at which this heuristic stops being good enough and should be
-re-derived rather than argued with.
+Claude's. THE VERDICT DEPENDS ON THE ESTIMATOR (#2521). At chars/4 no skill breaches and the largest
+is 4,750 estimated tokens, 250 under the cap. At the lowest Claude ratio in `evals/token_ratios.json`
+(2.47, provisional, measured on mixed tool output rather than skill prose) 14 skills are over the cap
+(24 December 2026). The gate keeps 4 and prints those skills, and the gates past the cap, as an
+advisory that changes no exit code. Read the advisory before trusting a pass near the cap.
+`test_the_verdict_survives_every_estimator` still pins that chars/4, chars/3.8, `words*1.33` and
+`words*1.2` name the same breaching skills; it does not cover the measured ratio.
 
 WHY PRESERVATION IS A TOOL, NOT A BASELINE.
 "No instruction text lost across a restructure" needs a before-state. A committed snapshot of the
@@ -130,10 +130,31 @@ _SKILL_DIR_REF = re.compile(r"\$\{CLAUDE_SKILL_DIR\}/([A-Za-z0-9_.\-/]+\.md)")
 # ---------------------------------------------------------------- measurement
 
 
-def estimate_tokens(text: str) -> int:
+def estimate_tokens(text: str, chars_per_token: float = CHARS_PER_TOKEN) -> int:
     """Estimated tokens for `text`. Deliberately a character heuristic — see the module docstring
     for the calibration against a real tokenizer and for why no tokenizer is imported."""
-    return math.ceil(len(text) / CHARS_PER_TOKEN)
+    return math.ceil(len(text) / chars_per_token)
+
+
+def measured_ratio(root: pathlib.Path = ROOT):
+    """The lowest Claude chars/token recorded in `<root>/evals/token_ratios.json`, as
+    {model, chars_per_token, samples, provisional}; None when the file or a Claude figure is absent.
+    Lowest means most tokens. ADVISORY ONLY: no gate verdict or ceiling reads it."""
+    try:
+        models = json.loads((root / "evals" / "token_ratios.json").read_text(encoding="utf-8"))["models"]
+    except (OSError, ValueError, KeyError):
+        return None
+    found = [{"model": name, "chars_per_token": entry["chars_per_token"],
+              "samples": entry.get("samples"), "provisional": bool(entry.get("provisional", True))}
+             for name, entry in models.items()
+             if name.startswith("claude-") and isinstance(entry.get("chars_per_token"), (int, float))]
+    return min(found, key=lambda entry: entry["chars_per_token"], default=None)
+
+
+def ratio_label(ratio: dict) -> str:
+    return "%s, %s chars/token, %s samples%s" % (
+        ratio["model"], ratio["chars_per_token"], ratio["samples"],
+        ", provisional" if ratio["provisional"] else "")
 
 
 def line_count(text: str) -> int:
@@ -156,6 +177,7 @@ def measure(skill_dir: pathlib.Path) -> dict:
         "est_tokens": estimate_tokens(text),
         "lines": line_count(text),
         "gates": len(gates),
+        "gate_chars": [m.start() for m in GATE_KEYWORDS.finditer(text)],
         # None (not 0) when a skill states no uppercase gate at all: "no gate fell off the cliff"
         # and "there is no gate" are different facts and must not compare equal.
         "deepest_gate_tokens": max((t for _, t in gates), default=None),
@@ -481,6 +503,30 @@ def findings(root: pathlib.Path | None = None, waivers: dict = None):
     return out
 
 
+def advisory(measured: dict, chars_per_token: float):
+    """(skills over the cap, skills with gates past it) at `chars_per_token`. Never a finding."""
+    over, gates = [], []
+    for name in sorted(measured):
+        m = measured[name]
+        tokens = math.ceil(m["chars"] / chars_per_token)
+        if tokens > COMPACTION_TOKEN_CAP:
+            over.append("%s (%d)" % (name, tokens))
+        past = sum(1 for at in m["gate_chars"] if math.ceil(at / chars_per_token) > COMPACTION_TOKEN_CAP)
+        if past:
+            gates.append("%s (%d of %d)" % (name, past, len(m["gate_chars"])))
+    return over, gates
+
+
+def advisory_text(measured: dict, ratio: dict | None) -> str:
+    if ratio is None:
+        return "ADVISORY (not part of the verdict) at the measured ratio: unmeasured"
+    over, gates = advisory(measured, ratio["chars_per_token"])
+    return "\n".join((
+        "ADVISORY (not part of the verdict) at the measured ratio (%s):" % ratio_label(ratio),
+        "  skills over %d tokens: %s" % (COMPACTION_TOKEN_CAP, ", ".join(over) or "none"),
+        "  gates past token %d: %s" % (COMPACTION_TOKEN_CAP, ", ".join(gates) or "none")))
+
+
 # ---------------------------------------------------------------- cli
 
 
@@ -532,6 +578,7 @@ def main(argv) -> int:
     print(_table(measured, waivers))
     print(f"\n{len(measured)} skills, cap {COMPACTION_TOKEN_CAP} est. tokens "
           f"(chars/{CHARS_PER_TOKEN}) and {LINE_LIMIT} lines, {len(waivers)} waiver(s).")
+    print(advisory_text(measured, measured_ratio()))
     problems = findings(waivers=waivers)
     for p in problems:
         print(f"  FINDING: {p}")

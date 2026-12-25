@@ -790,3 +790,63 @@ def test_a_planted_legit_link_resolves(tmp_path):
     findings, stats = _shipped_path_findings(tmp_path)
     assert findings == [], findings
     assert stats["ok"] >= 2, stats
+
+
+# ---------------------------------------------------------------- the measured-ratio advisory (#2521)
+
+
+def _run_gate(script, cwd):
+    return subprocess.run([sys.executable, str(script)], cwd=cwd, capture_output=True, text=True)
+
+
+def _advisory_tree(tmp_path, chars_per_token):
+    """A copy of the gate over two synthetic skills. `a` is 12,000 characters with gates at 100 and
+    11,000; `b` is 9,000 with one at 100. `None` plants no ratio file."""
+    tree = tmp_path / ("tree-%s" % chars_per_token)
+    (tree / "evals").mkdir(parents=True)
+    (tree / "evals" / MODULE.name).write_text(MODULE.read_text(encoding="utf-8"), encoding="utf-8")
+    (tree / "evals" / "skill_budget_waivers.json").write_text('{"waivers": {}}', encoding="utf-8")
+    for name, length, gates in (("a", 12000, (100, 11000)), ("b", 9000, (100,))):
+        text = ["x"] * length
+        for at in gates:
+            text[at - 1:at + 5] = " MUST "
+        (tree / "skills" / name).mkdir(parents=True)
+        (tree / "skills" / name / "SKILL.md").write_text("".join(text), encoding="utf-8")
+    if chars_per_token is not None:
+        (tree / "evals" / "token_ratios.json").write_text(json.dumps({"models": {"claude-planted": {
+            "chars_per_token": chars_per_token, "samples": 30, "provisional": False}}}), encoding="utf-8")
+    return tree
+
+
+def _gate_of(tree):
+    return _run_gate(tree / "evals" / MODULE.name, tree)
+
+
+def test_the_gate_passes_and_prints_both_advisory_lists_at_the_measured_ratio():
+    """Advisory only: today's tree exits 0 although skills and gates are past the cap at the ratio."""
+    r = _run_gate(MODULE, ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "structural gate: clean." in r.stdout
+    assert "ADVISORY (not part of the verdict) at the measured ratio (claude-" in r.stdout, r.stdout
+    for label in ("  skills over 5000 tokens: ", "  gates past token 5000: "):
+        lines = [line for line in r.stdout.splitlines() if line.startswith(label)]
+        assert len(lines) == 1 and lines[0] != label + "none", lines
+
+
+@pytest.mark.parametrize("ratio, over, gates", [
+    (4, "none", "none"),
+    (2, "a (6000)", "a (1 of 2)"),
+    (1, "a (12000), b (9000)", "a (1 of 2)"),
+])
+def test_a_planted_ratio_changes_the_listed_skills_and_not_the_exit_code(tmp_path, ratio, over, gates):
+    r = _gate_of(_advisory_tree(tmp_path, ratio))
+    assert "at the measured ratio (claude-planted, %d chars/token, 30 samples):" % ratio in r.stdout, r.stdout
+    assert "  skills over 5000 tokens: %s\n" % over in r.stdout, r.stdout
+    assert "  gates past token 5000: %s\n" % gates in r.stdout, r.stdout
+    assert r.returncode == _gate_of(_advisory_tree(tmp_path, None)).returncode, r.stdout + r.stderr
+
+
+def test_the_advisory_says_unmeasured_when_no_ratio_is_recorded(tmp_path):
+    r = _gate_of(_advisory_tree(tmp_path, None))
+    assert "ADVISORY (not part of the verdict) at the measured ratio: unmeasured\n" in r.stdout, r.stdout + r.stderr
+    assert "skills over 5000 tokens" not in r.stdout
