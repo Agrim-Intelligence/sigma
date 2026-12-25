@@ -2259,13 +2259,6 @@ def test_dedup_merges_nested_cache_counters():
     assert call["usage"] == {"cache_creation": {"x": 1, "y": 2}}
 
 
-def test_dedup_merges_nested_cache_counters():
-    raw = [{"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"x": 1}}},
-           {"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"y": 2}}}]
-    [call] = ocr.dedup_calls(raw)
-    assert call["usage"] == {"cache_creation": {"x": 1, "y": 2}}
-
-
 @pytest.mark.parametrize("usage", ["lots", [1], 5])
 @pytest.mark.parametrize("alone", [True, False])
 def test_non_dict_usage_does_not_crash(tmp_path, usage, alone):
