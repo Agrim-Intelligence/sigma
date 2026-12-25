@@ -1,6 +1,8 @@
 """#336 — budget controls use the same phase-boundary reporting seam as the loop."""
 import importlib.util
 import json
+import os
+import shlex
 from contextlib import contextmanager
 from pathlib import Path
 import subprocess
@@ -154,3 +156,120 @@ def test_documented_next_admits_when_no_budget_cap_is_configured(tmp_path):
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == str(sdlc / "goals" / "0001.md"), result.stdout
         assert "status: in_progress" in (sdlc / "goals" / "0001.md").read_text(encoding="utf-8")
+
+
+def test_headroom_refuses_when_key_absent(tmp_path):
+    """#395: `budget.start_headroom_tokens` defaults to 75000 whenever `max_tokens` is set. A value
+    that cannot be read as a count keeps the default and says so; it never switches the floor off."""
+    for name, value in (("absent", None), ("negative", -1), ("boolean", False), ("text", "0")):
+        budget = {"max_tokens": 100000}
+        if value is not None:
+            budget["start_headroom_tokens"] = value
+        sdlc = _next_fixture(tmp_path / name, budget)
+        with _live_session(sdlc) as (loop, session_pid):
+            loop.state.add_tokens(sdlc, 30000)
+            result = _next(sdlc, session_pid)
+            assert result.stdout.strip() == "BUDGET", (name, result.stdout, result.stderr)
+            for part in ("70000", "75000", "budget.start_headroom_tokens: 0"):
+                assert part in result.stderr, (name, part, result.stderr)
+            assert ("invalid" in result.stderr) == (value is not None), (name, result.stderr)
+            assert "status: pending" in (sdlc / "goals" / "0001.md").read_text(encoding="utf-8")
+    # the pick gate itself, not only the slot reservation: with the goal count spent too, only the
+    # gate asks about headroom before the count cap answers
+    sdlc = _next_fixture(tmp_path / "count", {"max_tokens": 100000, "max_iterations": 1})
+    with _live_session(sdlc) as (loop, session_pid):
+        loop._session_claim(sdlc, session_pid, "completed-control-goal")
+        loop._session_release(sdlc, "completed-control-goal")
+        loop.state.add_tokens(sdlc, 30000)
+        result = _next(sdlc, session_pid)
+        assert result.stdout.strip() == "BUDGET" and "start headroom" in result.stderr, (
+            result.stdout, result.stderr)
+
+
+def test_headroom_admits_without_budget_or_on_equal_remainder(tmp_path):
+    cases = (("nothing", {}, 0),
+             ("codex_only", {"max_codex_raw_tokens": 100}, 0),        # not a `max_tokens` budget
+             ("equal", {"max_tokens": 100000}, 25000),
+             ("off", {"max_tokens": 1000, "start_headroom_tokens": 0}, 0),
+             ("smaller", {"max_tokens": 100000, "start_headroom_tokens": 1000}, 98000))
+    for name, budget, spent in cases:
+        sdlc = _next_fixture(tmp_path / name, budget)
+        with _live_session(sdlc) as (loop, session_pid):
+            if spent:
+                loop.state.add_tokens(sdlc, spent)
+            result = _next(sdlc, session_pid)
+            assert result.stdout.strip() == str(sdlc / "goals" / "0001.md"), (name, result.stdout,
+                                                                              result.stderr)
+
+
+def test_headroom_refuses_slot_reservation(tmp_path):
+    sdlc = _next_fixture(tmp_path, {"max_tokens": 100000})
+    with _live_session(sdlc) as (loop, session_pid):
+        loop.state.add_tokens(sdlc, 30000)
+        stop = loop._reserve_goal_slot(sdlc, session_pid, "0001", loop.state.load_config(sdlc))
+        assert stop and stop[0] == "BUDGET" and "start_headroom_tokens" in stop[1], stop
+
+
+def test_headroom_keeps_merge_reconcile(tmp_path, monkeypatch):
+    """The sweeps gate is not a pick: closing merged goals costs no model tokens (#232)."""
+    sdlc = _next_fixture(tmp_path, {"max_tokens": 100000})
+    with _live_session(sdlc) as (loop, session_pid):
+        loop.state.add_tokens(sdlc, 30000)
+        seen = []
+        monkeypatch.setattr(loop, "_reconcile_awaiting_merges", lambda *a, **k: seen.append(True))
+        config = loop.state.load_config(sdlc)
+        kind, _ = loop._next(sdlc, loop.sources.get_source(sdlc, config), config,
+                             session_pid=session_pid)
+        assert kind == "BUDGET" and seen == [True]
+
+
+def _loop_cli(*args):
+    return subprocess.run([sys.executable, str(LOOP), *args], capture_output=True, text=True)
+
+
+def _phase(sdlc, verb, goal, phase, pid):
+    env = {**os.environ, "CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}
+    return subprocess.run([sys.executable, str(SCRIPT), verb, str(sdlc), goal, phase, "--pid", str(pid)],
+                          capture_output=True, text=True, env=env)
+
+
+def test_paused_goal_resumes_in_the_next_run(tmp_path):
+    """#395 AC-3: the pause stops at a phase start, `release` (the command it prints) keeps the goal
+    pending, and the next run picks the SAME goal with its earlier phases still on record."""
+    sdlc = _next_fixture(tmp_path, {"max_tokens": 100000, "check_at_phase_boundary": True})
+    config = json.loads((sdlc / "config.json").read_text(encoding="utf-8"))
+    config["action_log"] = {"enabled": True}
+    (sdlc / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    goal_file = sdlc / "goals" / "0001.md"
+    with _live_session(sdlc) as (loop, session_pid):
+        start = _loop_cli("start", str(sdlc), "--session-pid", str(session_pid))
+        assert start.returncode == 0, start.stderr
+        goal = _next(sdlc, session_pid).stdout.strip()
+        assert goal == str(goal_file)
+        for verb in ("start", "end"):
+            done = _phase(sdlc, verb, goal, "research", session_pid)
+            assert done.returncode == 0, done.stderr
+        loop.state.add_tokens(sdlc, 200000)
+        log = sdlc / "state" / "log" / (loop.work.stem(goal) + ".jsonl")
+        before = log.read_text(encoding="utf-8")
+        markers = {p: p.read_bytes() for p in (sdlc / "state" / "phase").glob("*")}
+        paused = _phase(sdlc, "start", goal, "plan", session_pid)
+        assert paused.returncode == 3, (paused.stdout, paused.stderr)
+        assert paused.stdout == "" and "PAUSED" in paused.stderr and "max_tokens" in paused.stderr
+        assert log.read_text(encoding="utf-8") == before
+        assert {p: p.read_bytes() for p in (sdlc / "state" / "phase").glob("*")} == markers
+
+        command = shlex.split(paused.stderr.split("Release, do not record or park: ", 1)[1].strip())
+        assert command[:2] == ["loop.py", "release"] and "--note" in command
+        released = _loop_cli(*command[1:])
+        assert released.returncode == 0, released.stderr
+        assert "status: pending" in goal_file.read_text(encoding="utf-8")
+        assert _next(sdlc, session_pid).stdout.strip() == "BUDGET"
+
+        again = _loop_cli("start", str(sdlc), "--session-pid", str(session_pid))
+        assert again.returncode == 0, again.stderr
+        assert _next(sdlc, session_pid).stdout.strip() == goal
+        phases = _loop_cli("phases", str(sdlc), goal)
+        assert "research" in phases.stdout.lower(), (phases.stdout, phases.stderr)
+        resumed = _phase(sdlc, "start", goal, "plan", session_pid)
+        assert resumed.returncode == 0, resumed.stderr

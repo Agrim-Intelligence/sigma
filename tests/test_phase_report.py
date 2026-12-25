@@ -1944,8 +1944,17 @@ def test_phase_report_loads_no_network_capable_sibling_module():
     # `decisions` and `reuse` joined it with #2482: a phase start prints the applicable decision records and `end
     # research` judges the dossier's answers. `decisions` is network-capable through ONE call, `work._default_branch`
     # (`gh api`), made only in a git repository with a remote; `reuse` supplies the dossier text.
+    # `loop` joined it with #395 (the opt-in budget pause), fenced: only `_pause_reason` loads it,
+    # after `budget.check_at_phase_boundary` is found to be `true`. It opens nothing at import; the
+    # heartbeat refresh already executes the same file at every boundary.
     assert loaded == {"state", "work", "ledger", "frontmatter", "timing_store", "sources",
-                      "actionlog", "phase_gate", "invocation", "decisions", "reuse"}, loaded
+                      "actionlog", "phase_gate", "invocation", "decisions", "reuse", "loop"}, loaded
+    loop_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+                    for call in ast.walk(fn)
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id == "_load" and call.args
+                    and isinstance(call.args[0], ast.Constant) and call.args[0].value == "loop"}
+    assert loop_callers == {"_pause_reason"}, loop_callers
     sources_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                        for call in ast.walk(fn)
                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -4157,3 +4166,191 @@ def test_1452_claude_and_unmeasured_phases_write_no_split_fields(tmp_path):
     assert [carries(claude_phases), carries(unmeasured_phases), carries(unreported_phases),
             carries(reported_phases)] == [[False], [False], [False], [True]]
     assert [any(k in e for k in _SPLIT_KEYS_1452) for e in claude_spends] == [False]
+
+
+# --------------------------------------------------------------- #395: the local spend record
+
+
+def _cost_env(tmp_path, agent="abc", lines=None, session="sess-395"):
+    """A fake host transcript store holding one subagent transcript. -> env"""
+    home = tmp_path / "home"
+    subagents = home / ".claude" / "projects" / "-slug" / session / "subagents"
+    subagents.mkdir(parents=True, exist_ok=True)
+    if lines is None:
+        lines = [_assistant_line(input_tokens=1_000_000, output_tokens=1_000_000,
+                                 ts="2099-01-01T00:00:00Z")]
+    _write_transcript(subagents / f"agent-{agent}.jsonl", lines)
+    return {**os.environ, "HOME": str(home), "CLAUDE_CODE_SESSION_ID": session,
+            "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}
+
+
+def _cli(env, *args):
+    return subprocess.run([sys.executable, str(S / "phase_report.py"), *args],
+                          capture_output=True, text=True, env=env)
+
+
+def _log_rows(sdlc, goal="42", kind=None):
+    path = pathlib.Path(sdlc) / "state" / "log" / f"{goal}.jsonl"
+    rows = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+    return [r for r in rows if kind is None or r["kind"] == kind]
+
+
+def test_end_writes_phase_cost_with_journal_off(tmp_path):
+    sdlc = _sdlc(tmp_path, {"journal": {"enabled": False}})
+    env = _cost_env(tmp_path)
+    assert _cli(env, "start", str(sdlc), "42", "research", "--model", "sonnet").returncode == 0
+    ended = _cli(env, "end", str(sdlc), "42", "research", "--agent-id", "abc")
+    assert ended.returncode == 0, ended.stderr
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 1, rows
+    (row,) = rows
+    assert (row["phase"], row["model"]) == ("research", "claude-sonnet-5")
+    assert (row["tokens_in"], row["tokens_out"], row["tokens"]) == ("1000000", "1000000", "2000000")
+    assert float(row["cost_usd"]) == 12.0
+    assert "reason" not in row and row["attempt"]
+    # a model id carrying a newline must not cost the row
+    env = _cost_env(tmp_path, agent="nl", lines=[_assistant_line(
+        model="claude-odd\nmodel", ts="2099-01-01T00:00:00Z")])
+    _cli(env, "start", str(sdlc), "43", "plan")
+    _cli(env, "end", str(sdlc), "43", "plan", "--agent-id", "nl")
+    (odd,) = _log_rows(sdlc, "43", "phase_cost")
+    assert odd["model"] == "claude-odd model" and odd["tokens"] and odd["reason"]
+    assert "cost_usd" not in odd
+
+
+def test_phase_cost_rows_on_every_path(tmp_path):
+    sdlc = _sdlc(tmp_path, {"budget": {"max_codex_raw_tokens": 60},
+                            "action_log": {"enabled": True}})
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    env = {**os.environ, "HOME": str(empty), "CLAUDE_CODE_SESSION_ID": "sess-none",
+           "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}
+    _cli(env, "start", str(sdlc), "42", "implement")
+    assert _cli(env, "step", str(sdlc), "42", "implement", "--num", "1", "--total", "2",
+                "--brief", "t").returncode == 0
+    assert _log_rows(sdlc, kind="phase_cost") == []
+    assert _cli(env, "end", str(sdlc), "42", "implement").returncode == 0
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 1, rows
+    (row,) = rows
+    assert row["reason"] and "cost_usd" not in row and "tokens" not in row
+    kinds = [r["kind"] for r in _log_rows(sdlc)]
+    assert kinds[-2:] == ["phase_cost", "phase"]        # the newest entry stays the phase row
+    assert _log_rows(sdlc, kind="phase")[-1]["attempt"] == row["attempt"]
+    # an uncredited Codex end exits 2 and still records what happened
+    env = {**env, "CODEX_THREAD_ID": "01a03637-7800-7000-8000-000000000001",
+           "CLAUDE_CODE_SESSION_ID": ""}
+    pr.write_marker(sdlc, "43", "research", "sonnet", now=1787616000,
+                    host_model="gpt-5.6-sol", expect_agent_id=True)
+    refused = _cli(env, "end", str(sdlc), "43", "research", "--agent-id",
+                   "01a03637-7800-7000-8000-000000000002")
+    assert refused.returncode == 2, refused.stderr
+    (row,) = _log_rows(sdlc, "43", "phase_cost")
+    assert row["reason"] and "cost_usd" not in row
+
+
+def test_cost_verb_prints_per_phase_and_total(tmp_path):
+    sdlc = _sdlc(tmp_path, {"journal": {"enabled": False}})
+    env = _cost_env(tmp_path)
+    _cli(env, "start", str(sdlc), "42", "research", "--model", "sonnet", "--pid", str(os.getpid()))
+    assert _cli(env, "end", str(sdlc), "42", "research", "--agent-id", "abc",
+                "--pid", str(os.getpid())).returncode == 0
+    # the same attempt ended again from a caller that does not own the marker: unavailable
+    again = _cli(env, "end", str(sdlc), "42", "research", "--pid", "1")
+    assert again.returncode == 0, again.stderr
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 2, rows
+    first, second = rows
+    assert first.get("window") and first.get("window") == second.get("window")
+    assert "cost_usd" not in second
+    out = _cli(env, "cost", str(sdlc), "42")
+    assert out.returncode == 0, out.stderr
+    assert "research" in out.stdout and "$12.00" in out.stdout and "at least" not in out.stdout
+    total = [x for x in out.stdout.splitlines() if x.startswith("total")][0]
+    assert "$12.00" in total and "2,000,000" in total
+    assert _cli(env, "cost", str(sdlc), "../x").returncode == 2
+    assert "cost" in _cli(env, "nonsense").stderr
+
+    def total_of(goal):
+        lines = _cli(env, "cost", str(sdlc), goal).stdout.splitlines()
+        return [x for x in lines if x.startswith("total")][0]
+
+    # two agents inside one window are two measurements
+    projects = next((tmp_path / "home" / ".claude" / "projects").rglob("agent-abc.jsonl")).parent
+    (projects / "agent-def.jsonl").write_text((projects / "agent-abc.jsonl").read_text())
+    _cli(env, "start", str(sdlc), "43", "research")
+    for agent in ("abc", "def"):
+        assert _cli(env, "end", str(sdlc), "43", "research", "--agent-id", agent).returncode == 0
+    assert "$24.00" in total_of("43") and "4,000,000" in total_of("43")
+    # the same agent ended again after `record` removed the marker is the same measurement
+    pr.marker_path(sdlc, "43").unlink()
+    assert _cli(env, "end", str(sdlc), "43", "research", "--agent-id", "abc").returncode == 0
+    assert "$24.00" in total_of("43") and "4,000,000" in total_of("43")
+    # a Codex read starts at a time: two windows of one agent, and two agents in one window, are
+    # each separate measurements
+    read = {"source": "codex", "tokens_in": 1, "tokens_out": 1, "cost_usd": None}
+    for agent, epoch in (("t", 100), ("t", 200), ("u", 100)):
+        pr._write_phase_cost(str(sdlc), "44", "research",
+                             {"phase": "research", "ts_start_epoch": epoch}, read, agent)
+    assert _mod("actionlog").cost_summary(str(sdlc), "44")["total"]["tokens"] == 6
+
+
+# ---- #395: the opt-in budget pause at a phase start -------------------------------------------
+
+def _pause_env():
+    return {**os.environ, "CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}
+
+
+def _paused_repo(tmp_path, budget, run_block=True):
+    """A repo whose session is over `budget`. With `run_block`, through `loop.py start`. -> sdlc"""
+    sdlc = _sdlc(tmp_path, {"budget": budget, "action_log": {"enabled": True}})
+    if run_block:
+        started = subprocess.run([sys.executable, str(S / "loop.py"), "start", str(sdlc),
+                                  "--session-pid", str(os.getpid())],
+                                 capture_output=True, text=True, env=_pause_env())
+        assert started.returncode == 0, started.stderr
+        marker = sdlc / "state" / "sessions" / f"{os.getpid()}.active"
+        data = json.loads(marker.read_text())
+        data["run"]["tokens"] = 500
+        marker.write_text(json.dumps(data))
+    return sdlc
+
+
+def _start_cli(sdlc, phase):
+    return _cli(_pause_env(), "start", str(sdlc), "42", phase, "--pid", str(os.getpid()))
+
+
+_OVER = {"max_tokens": 100, "check_at_phase_boundary": True}
+
+
+def test_pause_never_refuses_retro_end_or_open_pr(tmp_path):
+    sdlc = _paused_repo(tmp_path, _OVER)
+    paused = _start_cli(sdlc, "research")
+    assert paused.returncode == 3, (paused.stdout, paused.stderr)     # the control: it does pause
+    retro = _start_cli(sdlc, "retro")
+    assert retro.returncode == 0, retro.stderr
+    ended = _cli(_pause_env(), "end", str(sdlc), "42", "research", "--pid", str(os.getpid()))
+    assert ended.returncode == 0, ended.stderr
+    (sdlc / "state" / "work").mkdir(parents=True, exist_ok=True)
+    (sdlc / "state" / "work" / "42.json").write_text(json.dumps({"pr": 7}))
+    opened = _start_cli(sdlc, "research")
+    assert opened.returncode == 0, opened.stderr
+
+
+@pytest.mark.parametrize("value", [None, False, "true", 1])
+def test_pause_is_off_by_default(tmp_path, value):
+    budget = {"max_tokens": 100}
+    if value is not None:
+        budget["check_at_phase_boundary"] = value
+    started = _start_cli(_paused_repo(tmp_path, budget), "research")
+    assert started.returncode == 0, started.stderr
+    assert "PAUSED" not in started.stderr
+
+
+def test_pause_ignores_a_checkout_cursor_without_a_session_run(tmp_path):
+    """A supervised `/sigma-goal` has no session run block; a stale checkout clock must not pause it."""
+    sdlc = _paused_repo(tmp_path, {"max_minutes": 1, "check_at_phase_boundary": True}, run_block=False)
+    (sdlc / "state" / "STATE.md").write_text(
+        "iteration: 0\nrun_iteration: 0\nlast_run: none\nrun_started_at: 1000\n")
+    started = _start_cli(sdlc, "research")
+    assert started.returncode == 0, started.stderr

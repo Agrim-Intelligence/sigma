@@ -108,6 +108,27 @@ Codex plugin and launches a fresh Codex session without changing Claude's instal
 Run **`/sigma-status`** any time for backlog counts (pending / in-progress / done / parked / failed) + whether the
 review queue needs attention.
 
+### Start headroom
+
+A new goal also needs room under `max_tokens`: with less than `budget.start_headroom_tokens`
+left in the run (75,000 unless set; a flat value, not derived from the machine) the pick answers
+`BUDGET` and nothing is claimed. It is a floor, not a guarantee against overshoot. A `max_tokens`
+smaller than the floor starts no goal at all. `0` turns it off.
+
+### Stopping inside a goal
+
+By default a ceiling is checked when a goal is picked, so a goal that has started runs to its end.
+With `"budget": {"check_at_phase_boundary": true}`, `phase_report.py start` also checks it: over a
+ceiling it writes nothing, exits 3 and prints the `loop.py release` command that returns the goal to
+the queue. Its limits:
+
+- It acts only inside a session run (`loop.py start`), so a supervised `/sigma-goal` is never paused.
+- Once the goal has a PR it is left to finish, and `retro` always runs.
+- The next run resumes the goal from its dossier, plan and worktree. With `action_log.enabled` on,
+  `loop.py phases` also names the next step. It may need a fresh verify.
+- While the goal's retained agent marker is alive another session is refused it;
+  `loop.py agent-reclaim` applies only once that agent is dead.
+
 | | `/sigma-goal` (interactive) | `/sigma-goal <N> --land` (unattended) | `/sigma-loop` (autonomous) |
 |---|---|---|---|
 | Scope | one goal | one named GitHub issue, only if the loop would pick it | the whole `.sdlc/goals/` backlog |

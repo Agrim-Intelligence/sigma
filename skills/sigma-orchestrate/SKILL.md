@@ -226,14 +226,14 @@ nothing written.
 3. Move `goals.json` into `$T`; write `$T/state.json` (`{}`) and `$T/tracker.md`. At `unattended`, push them:
    `python3 "${CLAUDE_SKILL_DIR}/scripts/batch_state.py" publish . <batch> "$T"` (ops branch `sigma-batch-state`, never forced);
    a supervisor that starts without `$T` runs `batch_state.py fetch`, or, with no branch, rebuilds from the
-   `orchestrate:<batch>` labels (`batch_state.py rebuild`) and re-derives blockers with the goal-list builder.
-4. Go to step 7. Promotion happens per goal, right before its launch, so other loops on the same account
-   cannot take an unlabelled goal early.
+   `orchestrate:<batch>` labels (`batch_state.py rebuild`) and re-derives blockers.
+4. Go to step 7. Promotion is per goal, just before launch, so another loop
+   cannot take one early.
 
 ## 7. Run
 
 Follow [run](references/run.md) every wake until step 9's stop condition. In short: refresh each goal's
-state from GitHub; merge what is approved ([run § merge](references/run.md#merge)); release the blocked dependents of every merged goal (`release_dependents.py`, [run § unblocking](references/run.md#unblocking); a parked dependent still goes through `/sigma-unpark`);
+state; merge what is approved ([run § merge](references/run.md#merge)); release every merged goal's blocked dependents (`release_dependents.py`, [run § unblocking](references/run.md#unblocking); a parked one still needs `/sigma-unpark`);
 then `python3 "${CLAUDE_SKILL_DIR}/scripts/waves.py" ready "$T/goals.json" "$T/state.json"
 [--seats N] --facts facts.json` and launch what it lists ([launch](references/launch.md)); write the tracker; at
 `unattended` publish the state again and **re-arm the next check with the host's own tool** (never a child's note), recording
@@ -242,9 +242,8 @@ cycle is not over.
 
 ## 8. Follow-ups stay in their goal
 
-Follow-up work never becomes a new goal on its own: `handoff.py track` routes it, and the session adds it to its goal's plan
-as a slice with `work.py add-slice`. A separate goal appears only for another feature or past the slice cap, with its
-reason recorded. Details: [follow-ups](references/follow-ups.md).
+A follow-up is not a new goal: `handoff.py track` routes it and `work.py add-slice` adds it to its goal's plan. Only
+another feature, or the slice cap, makes a separate goal, with the reason recorded. Details: [follow-ups](references/follow-ups.md).
 
 ## 9. Stop and report
 

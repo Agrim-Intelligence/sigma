@@ -156,7 +156,8 @@ def test_a_code_review_send_back_is_recorded_against_the_implement_phase(tmp_pat
 
 
 def test_recording_is_best_effort_and_never_changes_the_answer(tmp_path):
-    d = _sdlc(tmp_path, model_selection="auto")          # ledger, journal, action log all off
+    d = _sdlc(tmp_path, model_selection="auto",          # ledger, journal, action log all off
+              action_log={"enabled": False})
     code, out, _ = _escalate(d, "7", "haiku")
     assert code == 0 and out.startswith("ESCALATE sonnet"), out
     assert _events(d) == [] and _trace(d, "7") == []

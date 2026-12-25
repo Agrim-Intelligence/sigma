@@ -12,10 +12,20 @@ choice, every subagent dispatch. That is a separate, local-only mechanism:
 "action_log": { "enabled": true }
 ```
 
-The code default is off when the key is absent; the config that `/sigma-init` scaffolds turns it on. From then on, `.sdlc/state/log/<goal-stem>.jsonl` fills up with one line per event — millisecond
+The code default is off when the key is absent, with one exception: two spend records, `phase_cost` (one row per
+`phase_report.py end`) and `model_choice` (one per automatic model selection that names a goal), are
+written unless the key is `false`. The config that `/sigma-init` scaffolds turns the full log on. From then on, `.sdlc/state/log/<goal-stem>.jsonl` fills up with one line per event — millisecond
 timestamps, since two slice subagents can write to the same goal's log in the same wave. It's
 gitignored by default (matches the existing `RUNTIME_IGNORES`, no setup needed) and never imported
 by the ledger — the two mechanisms can't leak into each other even if both are on.
+
+`python3 <installed-sigma>/skills/sigma-loop/scripts/phase_report.py cost .sdlc <goal>` prints a goal's cost
+per phase and in total. With the key absent, that and `log.py goal <id>` are the readers that show the two
+records: `log.py slots` and `status` list a goal only once it has a `claimed` row, which needs the key on.
+A stream holding only these two kinds is pruned 90 days after it was last written, by age (a surviving
+goal branch keeps it longer). With `action_log.enabled: true`, `phase_cost` rows are part of the phase log
+that `work.py commit` copies into the goal branch; with the key absent they are left out of it. After
+switching from `true` back to absent, an older branch copy of a phase log is not restored over local rows.
 
 Read it with the `sigma-log` skill (or directly):
 

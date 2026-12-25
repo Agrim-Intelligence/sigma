@@ -1,22 +1,33 @@
-"""Cost per goal and per lane (#2019), read-only, from phase events the loop already records.
+"""Cost per goal and per lane (#2019), read-only, from phase rows the loop already records.
 
 `phase_report.py end` appends one `phase` / `end` row to the goal's action log
 (`<sdlc>/state/log/<goal>.jsonl`) whose `cost` field is the figure its banner printed (`$0.31`) or
-`unavailable`. This module only READS those rows. It makes no model call, no GitHub call and writes nothing.
+`unavailable`, and (#395) a `phase_cost` row carrying the tokens and price. This module only READS those rows,
+through `actionlog.cost_records`, which counts each phase attempt once. It makes no model call, no GitHub call and writes nothing.
 
 A goal with no priced phase row is `not measured`, never `$0.00`: an unavailable cost is an absence, not a zero.
 A lane is the `lane:` frontmatter of `<sdlc>/goals/<goal>.md` when that file exists; otherwise `not recorded`.
 Totals count only priced phases, and the phase counts say how many were priced of how many ended.
 """
+import importlib.util
 import json
 import os
+import pathlib
 import re
 import sys
 
 NOT_MEASURED = "not measured"
 NO_LANE = "not recorded"
-_COST = re.compile(r"^\$(\d+(?:\.\d+)?)$")
 _LANE = re.compile(r"^lane:\s*(\w+)\s*$", re.M)
+
+
+def _actionlog():
+    """The one aggregation and dedupe rule (`actionlog.cost_records`), loaded as siblings are."""
+    spec = importlib.util.spec_from_file_location(
+        "actionlog", pathlib.Path(__file__).resolve().parent / "actionlog.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def _lane(sdlc_dir, goal):
@@ -36,28 +47,25 @@ def goal_costs(sdlc_dir):
         names = sorted(os.listdir(base))
     except OSError:
         return out
+    actionlog = _actionlog()
     for name in names:
         if not name.endswith(".jsonl"):
             continue
         goal = name[:-6]
-        priced = ended = 0
-        total = 0.0
+        rows = []
         try:
             with open(os.path.join(base, name), encoding="utf-8", errors="replace") as f:
                 for raw in f:
                     try:
-                        row = json.loads(raw)
+                        rows.append(json.loads(raw))
                     except ValueError:
                         continue
-                    if not isinstance(row, dict) or row.get("kind") != "phase" or row.get("state") != "end":
-                        continue
-                    ended += 1
-                    m = _COST.match(str(row.get("cost", "")).strip())
-                    if m:
-                        priced += 1
-                        total += float(m.group(1))
         except OSError:
             continue
+        records = actionlog.cost_records(rows)
+        ended = len(records)
+        priced = sum(1 for r in records if r["usd"] is not None)
+        total = sum(r["usd"] for r in records if r["usd"] is not None)
         if ended:
             out[goal] = {"lane": _lane(sdlc_dir, goal), "priced": priced, "ended": ended,
                          "usd": total if priced else None}

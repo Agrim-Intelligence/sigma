@@ -36,16 +36,8 @@ POSIX shell — a haiku signal counts only in the title, #2827) and pipe that te
 `predict.py resolve - .sdlc "$goal"` (stdin), never the bare `"$goal"` or a shell string. Whatever tier you end up with
 (`haiku`/`sonnet`/`opus`/`fable`) is the GOAL's ceiling; `signal` (from either the stderr line or
 your own fallback `why`/`resolve` call) is the literal text the regex matched (`migrat`, `secur`)
-— WHY it's that tier, which no reader can check without it (#880). You do not need to separately
-record the goal-level LEDGER choice — that already happened. **You DO still need to log this same
-tier+signal to the LOCAL action-log copy yourself** (a different destination this issue did not
-automate — `.sdlc/state/log/`, not the ledger): `python3 "${CLAUDE_SKILL_DIR}/scripts/loop.py" log
-.sdlc "$goal" model_choice --model <tier> --signal <signal>`. **Use the SAME tier+signal you just
-established above — never a fresh, separate `why "$goal"` call here**: in github mode that bare
-`"$goal"` is exactly the wrong input this whole paragraph exists to steer you away from, and
-logging a second, differently-computed value here would silently contradict the one just
-recorded. A defaulted tier matches nothing and correctly carries no signal — pass it empty or
-omit it. **Per-step `resolve-step` below is UNCHANGED** — it stays prose-invoked, since a plan
+— WHY it's that tier, which no reader can check without it (#880). The pick has already
+recorded it, in the ledger and the local action log; do not log it again. **Per-step `resolve-step` below is UNCHANGED** — it stays prose-invoked, since a plan
 step's free text has no structured, goal-agnostic artifact code could read on its own.
 **`agent_dispatch --role phase/goal-slot/slice` below stays prose-invoked:** whether a phase ran as a subagent or inline is the host's decision. A silent regression to inline breaks maker≠checker, so since #684 `loop.py record ... done` refuses a goal whose action log lacks the phases (below). The goal-slot tier is captured at pick time, like the phase tier (`references/picking.md` step 1a).
 Then run **each phase as its own subagent** with that host's model override.  Reviewer phases: `predict.py resolve-phase <phase> <tier> .sdlc` (#2020). Before dispatch, hold
@@ -87,15 +79,18 @@ recorded; `loop.py phases <dir> <goal>` lists them and the next step (run it aft
 research,retro --reason "<why>"` (recorded; nothing else waivable). Gate: `gates.phase_record.enabled`.
 If model selection prints `off` (the default), pass `off` to the Codex resolver. It selects the
 versioned ordinary-work mapping (`sonnet` → Terra), never the current parent-session model.
+**Budget pause** (`budget.check_at_phase_boundary`): `start` exits 3, having written nothing. Run the printed
+`loop.py release <dir> <goal> "<reason>" --note "Paused at a phase boundary (budget)"` and end the slot;
+a goal with a PR is never paused. Resume: the next run picks it from dossier, plan and worktree (`phases`
+names the next step only with `action_log` on; it may need a fresh verify). Another session is refused it
+while its agent marker lives; `loop.py agent-reclaim` only once that agent is dead.
 **Per-STEP downgrade:** once the plan exists, resolve each plan
 step too — `python3 "${CLAUDE_SKILL_DIR}/../sigma-model/scripts/predict.py" resolve-step "<step
 text>" .sdlc "$goal"` prints `model=<tier> effort=<low|medium|high>` (the trailing `"$goal"` is
 new, #1030 -- resolve-step's own step text can never double as a goal identifier the way a
 goal-level call's text can, so this is the one call in this skill that needs it spelled out
-explicitly; resolve-step now also records the choice internally, see sigma-model's own SKILL.md)
-— log its portable tier and effort too (`python3
-"${CLAUDE_SKILL_DIR}/scripts/loop.py" log .sdlc "$goal" model_choice --model <tier> --effort <effort>
---phase <phase>`) — and run a MECHANICAL step (run the
+explicitly; resolve-step records the choice itself, ledger and action log, see sigma-model's own SKILL.md)
+— and run a MECHANICAL step (run the
 tests, a watcher/poll, lint) in a subagent at ITS cheaper tier/effort instead of the goal
 ceiling. Before a Codex step dispatch, resolve the `resolve-step` result's `<tier>` while preserving
 its `<effort>` with `python3 "${CLAUDE_SKILL_DIR}/../sigma-model/scripts/predict.py" host-model codex "<tier-or-off>" .sdlc --effort "<effort>"` and
