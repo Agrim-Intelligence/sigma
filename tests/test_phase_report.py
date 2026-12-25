@@ -4298,6 +4298,185 @@ def test_cost_verb_prints_per_phase_and_total(tmp_path):
     assert _mod("actionlog").cost_summary(str(sdlc), "44")["total"]["tokens"] == 6
 
 
+# --------------------------------------------------------------- #2522: the per-phase token split
+
+_SPLIT_FIELDS_2522 = ("uncached_input", "cache_read", "cache_write_5m", "cache_write_1h",
+                      "tokens_out", "first_turn_context", "turns", "model")
+_SIX_2522 = ("uncached_input", "cache_read", "cache_write_5m", "cache_write_1h",
+             "first_turn_context", "turns")
+_NA = "unavailable"
+#: The hand count of `_turns_2522`: m1 (its second line wins for output), m2, m3.
+_HAND_2522 = {"uncached_input": "110", "cache_read": "3640", "cache_write_5m": "240",
+              "cache_write_1h": "530", "tokens_out": "121", "first_turn_context": "1330",
+              "turns": "3", "model": "claude-sonnet-5", "tokens_in": "110", "tokens": "231"}
+
+
+def _line_2522(mid, inp, read, w5m, w1h, out, ts="2099-01-01T00:00:00Z"):
+    line = _assistant_line(input_tokens=inp, output_tokens=out, cache_read=read, cache_5m=w5m,
+                           cache_1h=w1h, ts=ts)
+    line["message"]["id"] = mid
+    line["message"]["usage"]["cache_creation_input_tokens"] = w5m + w1h
+    return line
+
+
+def _turns_2522():
+    """m1 spans two lines with a growing output count; then m2 and m3."""
+    return [_line_2522("m1", 100, 1000, 200, 30, 5), _line_2522("m1", 100, 1000, 200, 30, 50),
+            _line_2522("m2", 7, 1300, 40, 0, 60), _line_2522("m3", 3, 1340, 0, 500, 11)]
+
+
+def _row_2522(tmp_path, lines, inline=False, config=None):
+    """Run the documented `start` / `end` gesture over a fixture transcript -> the one row."""
+    sdlc = _sdlc(tmp_path, config or {"journal": {"enabled": False}})
+    env = _cost_env(tmp_path, lines=lines)
+    if inline:
+        projects = tmp_path / "home" / ".claude" / "projects" / "-slug"
+        _write_transcript(projects / "sess-395.jsonl", lines)
+    pid = ["--pid", str(os.getpid())]
+    assert _cli(env, "start", str(sdlc), "42", "research", *pid).returncode == 0
+    agent = [] if inline else ["--agent-id", "abc"]
+    ended = _cli(env, "end", str(sdlc), "42", "research", *agent, *pid)
+    assert ended.returncode == 0, ended.stderr
+    (row,) = _log_rows(sdlc, kind="phase_cost")
+    return row
+
+
+def _picked_2522(row):
+    return {key: row.get(key) for key in _HAND_2522}
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["subagent", "inline"])
+def test_phase_cost_row_matches_a_hand_count_of_a_claude_transcript(tmp_path, inline):
+    synthetic = _line_2522("s1", 9999, 9999, 9999, 9999, 9999)
+    synthetic["message"]["model"] = "<synthetic>"
+    lines = _turns_2522() + [synthetic, "not a turn"]
+    if inline:      # an earlier phase's turn in the same session transcript
+        lines.insert(0, _line_2522("m0", 5000, 5000, 5000, 5000, 5000, ts="2000-01-01T00:00:00Z"))
+    assert _picked_2522(_row_2522(tmp_path, lines, inline=inline)) == _HAND_2522
+
+
+_PATHS_2522 = {"input": ("input_tokens",), "output": ("output_tokens",),
+               "cache_read": ("cache_read_input_tokens",),
+               "cache_write_5m": ("cache_creation", "ephemeral_5m_input_tokens"),
+               "cache_write_1h": ("cache_creation", "ephemeral_1h_input_tokens")}
+
+
+def _without_2522(counter, mid):
+    lines = _turns_2522()
+    *parents, leaf = _PATHS_2522[counter]
+    for line in lines:
+        if line["message"]["id"] != mid:
+            continue
+        node = line["message"]["usage"]
+        for key in parents:
+            node = node[key]
+        del node[leaf]
+    return lines
+
+
+def _flat_only_2522():
+    lines = _turns_2522()
+    for line in lines:
+        del line["message"]["usage"]["cache_creation"]
+    return lines
+
+
+def _zeros_2522(without=None):
+    """Three all-zero turns, optionally with one counter deleted from each."""
+    lines = [_line_2522(mid, 0, 0, 0, 0, 0) for mid in ("m1", "m2", "m3")]
+    for line in lines:
+        if without:
+            del line["message"]["usage"][_PATHS_2522[without][0]]
+    return lines
+
+
+_HAND_ZEROS_2522 = {key: "0" for key in _HAND_2522 if key not in ("turns", "model")}
+
+
+def _no_usage_2522():
+    lines = _turns_2522()
+    for line in lines:
+        del line["message"]["usage"]
+    return lines
+
+
+#: case -> (transcript lines, what differs from the hand count; a None value means "no field")
+_MISSING_2522 = {
+    "input-later": (lambda: _without_2522("input", "m3"),
+                    {"uncached_input": _NA, "tokens_in": _NA, "tokens": "228"}),
+    "input-first": (lambda: _without_2522("input", "m1"),
+                    {"uncached_input": _NA, "tokens_in": _NA, "first_turn_context": _NA,
+                     "tokens": "131"}),
+    "output-later": (lambda: _without_2522("output", "m3"), {"tokens_out": _NA, "tokens": "220"}),
+    "output-first": (lambda: _without_2522("output", "m1"), {"tokens_out": _NA, "tokens": "181"}),
+    "read-later": (lambda: _without_2522("cache_read", "m3"), {"cache_read": _NA}),
+    "read-first": (lambda: _without_2522("cache_read", "m1"),
+                   {"cache_read": _NA, "first_turn_context": _NA}),
+    "5m-later": (lambda: _without_2522("cache_write_5m", "m3"), {"cache_write_5m": _NA}),
+    "5m-first": (lambda: _without_2522("cache_write_5m", "m1"),
+                 {"cache_write_5m": _NA, "first_turn_context": _NA}),
+    "1h-later": (lambda: _without_2522("cache_write_1h", "m3"), {"cache_write_1h": _NA}),
+    "1h-first": (lambda: _without_2522("cache_write_1h", "m1"),
+                 {"cache_write_1h": _NA, "first_turn_context": _NA}),
+    "flat-only": (_flat_only_2522,
+                  {"cache_write_5m": _NA, "cache_write_1h": _NA, "first_turn_context": _NA}),
+    "no-usage": (_no_usage_2522,
+                 {**{key: _NA for key in _HAND_2522 if key not in ("turns", "model")},
+                  "tokens": None}),
+    "no-transcript": (lambda: [], {**{key: _NA for key in _HAND_2522}, "tokens": None}),
+    "real-zeros": (_zeros_2522, _HAND_ZEROS_2522),
+    # a zero `tokens` with a counter missing is not a reported zero, so the field is left out
+    "zeros-without-input": (lambda: _zeros_2522("input"),
+                            {**_HAND_ZEROS_2522, "uncached_input": _NA, "tokens_in": _NA,
+                             "first_turn_context": _NA, "tokens": None}),
+    "zeros-without-output": (lambda: _zeros_2522("output"),
+                             {**_HAND_ZEROS_2522, "tokens_out": _NA, "tokens": None}),
+}
+
+
+@pytest.mark.parametrize("case", list(_MISSING_2522))
+def test_phase_cost_row_says_unavailable_for_an_unreported_counter(tmp_path, case):
+    lines, differs = _MISSING_2522[case]
+    row = _row_2522(tmp_path, lines())
+    assert _picked_2522(row) == {**_HAND_2522, **differs}
+    assert set(_SPLIT_FIELDS_2522) <= set(row)
+
+
+def _codex_2522(*records):
+    return [_model_1452("gpt-5.6-sol"), *[_record_1452(10 + i, u) for i, u in enumerate(records)]]
+
+
+_REQUESTS_2522 = (_usage_1452(1000, 900, 200, 0), _usage_1452(1500, 1400, 50, 0))
+_CODEX_HAND_2522 = {"uncached_input": "200", "cache_read": "2300", "cache_write_5m": _NA,
+                    "cache_write_1h": _NA, "tokens_out": "250", "first_turn_context": "1000",
+                    "turns": "2", "model": "gpt-5.6-sol", "tokens_in": "2500", "tokens": "2750"}
+_CODEX_CASES_2522 = {
+    "all-reported": (_codex_2522(*_REQUESTS_2522), {}),
+    "cached-on-one-only": (
+        _codex_2522(_REQUESTS_2522[0], _usage_1452(1500, None, 50, 0)),
+        {"uncached_input": _NA, "cache_read": _NA}),
+    "unreadable-row": (
+        _codex_2522(*_REQUESTS_2522, {"input_tokens": "x", "output_tokens": 1}),
+        {**{key: _NA for key in _CODEX_HAND_2522 if key != "model"}, "tokens": "2750"}),
+}
+
+
+@pytest.mark.parametrize("case", list(_CODEX_CASES_2522))
+def test_phase_cost_row_holds_the_codex_split(tmp_path, case):
+    lines, differs = _CODEX_CASES_2522[case]
+    sdlc, proc, _events = _codex_end_1452(tmp_path, lines)
+    assert proc.returncode == 0, proc.stderr
+    (row,) = _log_rows(sdlc, kind="phase_cost")
+    assert _picked_2522(row) == {**_CODEX_HAND_2522, **differs}
+
+
+@pytest.mark.parametrize("config", [{"journal": {"enabled": False}}, {"project": "no journal key"}],
+                         ids=["journal-off", "journal-absent"])
+def test_phase_cost_split_is_written_with_the_journal_off(tmp_path, config):
+    row = _row_2522(tmp_path, _turns_2522(), config=config)
+    assert {key: row.get(key) for key in _SIX_2522} == {key: _HAND_2522[key] for key in _SIX_2522}
+
+
 # ---- #395: the opt-in budget pause at a phase start -------------------------------------------
 
 def _pause_env():

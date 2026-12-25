@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+**Phase records keep the token split, first-turn context and turn count (#2522).** Each `phase_cost` row now also holds `uncached_input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `first_turn_context` and `turns`. Behaviour change: in that row, `tokens_in` and `tokens_out` read `unavailable` where they used to be `0`, a partial sum or absent, and `model` reads `unavailable` when none was observed. Tested on fixture transcripts, not on a paid host run; Cursor, macOS and Windows are not measured. See [the action log](docs/action-log-and-ledger.md).
+
 **Counters and supervising-session cost in the rollup (#2520).** `phase_report.py cost --all` now also prints parks, send-backs, escalations, review rounds and first verify result per merged goal, decides merged goals from the action log as well as the journal (goals it cannot decide read `unknown`), and runs without `journal.enabled` (costs then read unavailable). New `--batch <name>` keeps one orchestrate batch and prices its supervising session, which `batch_state.py supervisor` records and `/sigma-orchestrate` now runs. Records on this machine only. Tested offline on written records on Linux; not run against a real batch, and Cursor, Codex, macOS and Windows are not measured. See [Cost per merged goal](docs/running-the-loop.md#cost-per-merged-goal).
 
 **The orchestrator context report now splits cost by cause and by agent role (#2523).** Five causes

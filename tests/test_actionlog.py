@@ -627,3 +627,13 @@ def test_cost_summary_counts_an_attempt_once(tmp_path):
     assert "at least $5.50" in text and "plan" in text
     assert "no phase cost recorded" in actionlog.format_cost_summary(
         "159", actionlog.cost_summary(d, "159"))
+
+
+def test_phase_cost_allow_list_keeps_the_split_fields(tmp_path):
+    d = _sdlc(tmp_path, {})
+    split = {"uncached_input": "110", "cache_read": "3640", "cache_write_5m": "240",
+             "cache_write_1h": "530", "first_turn_context": "1330", "turns": "3"}
+    entry = actionlog.safe_append(d, "158", "phase_cost", "loop", phase="research", **split)
+    assert entry is not None, "a split field is not in the allow-list, so the whole row was dropped"
+    on_disk = json.loads(actionlog.log_path(d, "158").read_text().strip())
+    assert {key: on_disk.get(key) for key in split} == split
