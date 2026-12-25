@@ -114,6 +114,10 @@
       "role": "library"
     },
     {
+      "path": "skills/sigma-loop/scripts/goal_worker.py",
+      "role": "gesture"
+    },
+    {
       "path": "skills/sigma-loop/scripts/sealed_tests.py",
       "role": "library"
     },
