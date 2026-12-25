@@ -8,7 +8,7 @@ All notable changes to Sigma are recorded here, newest first.
 
 You can now see where tokens go per goal, run only related tests while a feature's goals land, and hold new goals to recorded decisions.
 
-Before you upgrade: goal decisions are now recorded locally by default, research can park a goal and a merge can be held, the new-infrastructure review gate is on by default, and a repository with accepted ADRs is gated at once. Details below. Whether token cost falls is not yet measured; this release adds the figures to measure it.
+Before you upgrade: goal decisions are now recorded locally by default, research can park a goal and a merge can be held, the new-infrastructure review gate is on by default, and a repository with accepted ADRs is gated at once. With `budget.max_tokens` set, a pick now needs 75,000 tokens of headroom by default. Three identical verify failures with no change between them park a goal. Feature and bug goals with uncheckable acceptance criteria are stopped, and every machine sharing a repository must update the plugin. Details below. Whether token cost falls is not yet measured; this release adds the figures to measure it.
 
 Before you upgrade: **research can now park a goal and a merge can be held.** A goal whose footprint overlaps another goal in flight or a recorded decision must answer that candidate before research closes or planning starts, also with `contention.mode` unset (`shadow`) and also for dossiers written before this release; set it to `off` to disable. Not measured: model accuracy, a live GitHub run, two machines, Cursor, Codex.
 
