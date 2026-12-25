@@ -967,8 +967,8 @@ def _feature_branch_id(goal):
 def _feature_branch_questions(rec, config):
     """#2535: offer one feature branch for the set, so its goals verify affected tests only and the full verify
     runs when the unit lands. Asked only while every condition holds: a usable `verify.affected` command; what landing
-    needs, `upkeep.enabled` and the git-local shell grant (`rec["shell_grant"]`, measured by `plan`, so a change to either counts from the next
-    `plan`); a wait
+    needs, `upkeep.enabled`, `work.base`, one `verify.command` and the git-local shell grant (`rec["shell_grant"]`,
+    measured by `plan`, so a change to it or to `upkeep.enabled` counts from the next `plan`); a wait
     between two members; a LIVE plan (the map holds labels only, so a body's declaration cannot be seen); no
     member with a unit or an ambiguous declaration; a chain not yet approved. An answered one stays listed."""
     goal, rows = rec["goal"], rec["members"]
@@ -980,6 +980,8 @@ def _feature_branch_questions(rec, config):
         numbers = {r["number"] for r in rows}
         if not usable or "command" not in usable or rec.get("source") != "live" \
                 or not rec.get("shell_grant") \
+                or not _load("feature_rebase").base_of(config) \
+                or len(_load("state").declared_verify_commands("", config, None)) != 1 \
                 or not _load("feature_upkeep").evaluate(config, "project")["open"] \
                 or not any(numbers & set(r.get("waits_on") or []) for r in rows) \
                 or any(r.get("unit") or r.get("unit_ambiguous") for r in rows):

@@ -30,6 +30,7 @@ def _config(base, verify):
     cfg = json.loads(path.read_text())
     cfg["verify"] = verify
     cfg["upkeep"] = {"enabled": True}
+    cfg["work"] = dict(cfg.get("work") or {}, base="main")
     path.write_text(json.dumps(cfg))
     return cfg
 
@@ -45,9 +46,10 @@ def _rec(tmp_path, issues=None, **edit):
     return rec
 
 
-def _asked(rec, verify=USABLE, upkeep={"enabled": True}):
+def _asked(rec, verify=USABLE, upkeep={"enabled": True}, work={"base": "main"}):
     ch = tsheet._chain()
-    return [q for q in ch.questions_of(rec, {"verify": verify, "upkeep": upkeep}) if q["id"] == QID]
+    cfg = {"verify": verify, "upkeep": upkeep, "work": work}
+    return [q for q in ch.questions_of(rec, cfg) if q["id"] == QID]
 
 
 def test_asked_when_the_set_has_a_wait_and_selection_is_usable(tmp_path):
@@ -66,6 +68,24 @@ def test_not_asked_without_a_usable_affected_command(tmp_path, verify):
 @pytest.mark.parametrize("upkeep", [None, {}, {"enabled": False}])
 def test_not_asked_when_the_repo_cannot_land_without_upkeep(tmp_path, upkeep):
     assert _asked(_rec(tmp_path), upkeep=upkeep) == []
+
+
+@pytest.mark.parametrize("work", [None, {}, {"base": ""}])
+def test_not_asked_when_the_repo_cannot_land_without_a_work_base(tmp_path, work):
+    assert _asked(_rec(tmp_path), work=work) == []
+
+
+def test_not_asked_when_the_repo_cannot_land_without_a_verify_command(tmp_path):
+    assert _asked(_rec(tmp_path), verify={"affected": USABLE["affected"]}) == []      # affected alone cannot land
+
+
+def test_a_plan_without_upkeep_does_not_read_the_grant(tmp_path):
+    _grant(tmp_path)                                                     # granted, so an ungated read says True
+    base, fk = tsheet._scene(tmp_path)
+    path = pathlib.Path(base) / "config.json"
+    path.write_text(json.dumps(dict(_config(base, USABLE), upkeep={"enabled": False})))
+    tsheet._chain().plan(base, 1, run=fk, now=tsheet.NOW)
+    assert tsheet._rec(base)["shell_grant"] is False
 
 
 def test_not_asked_when_the_repo_cannot_land_without_the_shell_grant(tmp_path):

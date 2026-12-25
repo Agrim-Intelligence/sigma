@@ -15,7 +15,7 @@ All notable changes to Sigma are recorded here, newest first.
 **Related tests per goal, one full verify at landing (#2535).** Before you upgrade: nothing changes until you act.
 
 - **Affected-only verify can run under the operator's environment approval**: a second variable, printed by `doctor.py verify-approval --affected`, approves the affected command; without it, or on any doubt, the full command runs.
-- **One feature branch for a set of goals**: `sigma-chain` asks, and `sigma-orchestrate` offers, to put the set on one `feature/` branch (`define.py adopt`); landing runs the full verify once. Offered only where `upkeep.enabled` and the git-local shell grant are both set, which landing needs.
+- **One feature branch for a set of goals**: `sigma-chain` asks, and `sigma-orchestrate` offers, to put the set on one `feature/` branch (`define.py adopt`); landing runs the full verify once. Offered only where `upkeep.enabled`, `work.base`, `verify.command` and the git-local shell grant are all set; landing can still refuse on GitHub settings (merge queue, merge commits disallowed, delete-branch-on-merge).
 - `/sigma-doctor` gains a row saying whether a goal on a `feature/` base would run only its related tests.
 
 **Count what a session is told to read, and measure characters per token (#2521).**
