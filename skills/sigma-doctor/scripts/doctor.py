@@ -6976,6 +6976,71 @@ def _rate_card_coverage_state(base, now=None):
             "nothing could be checked")
 
 
+def _spend_attribution_state(base, cfg):
+    """#395: can this repo say where its tokens went? Cross-goal attribution is read from the
+    journal, so journal off with tier selection or a ceiling configured is escalated."""
+    budget = _block(cfg, "budget")
+    spends = []
+    if isinstance(cfg, dict) and cfg.get("model_selection") == "auto":
+        spends.append("automatic model selection")
+    if any(budget.get(k) for k in ("max_tokens", "max_codex_raw_tokens", "max_minutes",
+                                   "max_iterations")):
+        spends.append("a budget ceiling")
+    try:
+        journal = _load_loop_script("ledger").journal_on(base, cfg)
+    except Exception:                      # noqa: BLE001 - a doctor row never breaks the report
+        return "COULD NOT CHECK — the journal switch did not load; not an all-clear"
+    opted_out = _block(cfg, "action_log").get("enabled") is False
+    local = ('; action_log.enabled is false, so no phase_cost or model_choice row is written — '
+             'fix: "action_log": {"enabled": true}, or drop the key' if opted_out else
+             "; per-goal cost is kept locally (`phase_report.py cost <dir> <goal>`)")
+    if journal:
+        return "ok — the journal is on" + local
+    if spends:
+        return ("UNATTRIBUTED — the journal is off with %s configured, so spend cannot be "
+                "attributed across goals" % " and ".join(spends)) + local
+    return "off — no tier selection or budget ceiling to attribute" + local
+
+
+def _action_log_state(cfg):
+    """The action-log row. #395: `phase_cost` and `model_choice` are written while the key is unset."""
+    enabled = _block(cfg, "action_log").get("enabled")
+    if enabled is True:
+        return ("ON — file/model-choice/dispatch/note calls persist to "
+                ".sdlc/state/log/<goal>.jsonl (read via /sigma-log)")
+    if enabled is False:
+        return "off"
+    return "off (the local spend records, phase_cost and model_choice, are still written)"
+
+
+def _start_headroom_state(cfg):
+    """#395: the least `max_tokens` may have left for a new goal. Mirrors loop.py's
+    `_start_headroom` (skills do not import each other's Python)."""
+    budget = _block(cfg, "budget")
+    raw = budget.get("start_headroom_tokens")
+    invalid = raw is not None and (isinstance(raw, bool) or not isinstance(raw, (int, float))
+                                   or not raw >= 0)
+    floor = 75000 if raw is None or invalid else raw
+    if not floor:
+        return "off (budget.start_headroom_tokens is 0)"
+    how = ("default" if raw is None
+           else "default; the configured value is invalid" if invalid else "configured")
+    text = "%s tokens (%s; flat value, not machine-derived)" % (floor, how)
+    ceiling = budget.get("max_tokens")
+    if not ceiling:
+        return text + "; idle until budget.max_tokens is set"
+    if isinstance(ceiling, (int, float)) and ceiling < floor:
+        return text + "; max_tokens is below it, so no goal starts in any run"
+    return text
+
+
+def _phase_pause_state(cfg):
+    """#395: the opt-in budget pause at a phase start. Only a JSON `true` turns it on."""
+    if _block(cfg, "budget").get("check_at_phase_boundary") is True:
+        return "ON — `phase_report.py start` exits 3 in a session run that is over a ceiling"
+    return "off (default) — ceilings are checked when a goal is picked"
+
+
 def _budget_enforcement_state(base, cfg, now=None):
     """#2515 -- a SIBLING to the existing "budgets" row, not a rewrite of it. That row answers "is
     `budget.max_tokens` CONFIGURED" (a config read, always true/false, cheap); this one answers the
@@ -7912,6 +7977,15 @@ def features(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None):
          '`state.add_tokens` directly with each phase\'s real cost-equivalent tokens, '
          'unconditional on the journal being on; this row corroborates that via the '
          'journal\'s phase/spend events when it IS on, and says so honestly when it is not'),
+        ("budget start headroom",
+         _start_headroom_state(cfg),
+         'config: "budget": {"start_headroom_tokens": N}; "start_headroom_tokens": 0 turns it off'),
+        ("budget pause at a phase boundary",
+         _phase_pause_state(cfg),
+         'config: "budget": {"check_at_phase_boundary": true}; drop the key to turn it off'),
+        ("spend attribution",
+         _spend_attribution_state(base, cfg),
+         'config: "journal": {"enabled": true}  (local only, nothing is sent)'),
         ("hand-off (context bound, resets the session after N goals or at the context threshold)",
          _handoff_row_state(cfg),
          'config: "handoff": {"enabled": false}  (or set "after_goals" / "after_context_tokens")'),
@@ -7966,9 +8040,7 @@ def features(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None):
          '`journal.enabled`, which beats the config either way. Written to .sdlc/events/, '
          'local and gitignored; nothing publishes it anywhere'),
         ("local action-log trace (per-goal audit trail, #2741)",
-         "ON — file/model-choice/dispatch/note calls persist to .sdlc/state/log/<goal>.jsonl "
-         "(read via /sigma-log)"
-         if _block(cfg, "action_log").get("enabled") is True else "off",
+         _action_log_state(cfg),
          'config: "action_log": {"enabled": true}'),
         ("dispatch compliance (agent_dispatch/agent_done vs ledger phase boundaries, #1779)",
          _dispatch_compliance_state(base, cfg),

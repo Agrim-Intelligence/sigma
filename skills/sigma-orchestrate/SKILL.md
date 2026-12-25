@@ -220,7 +220,8 @@ Offer [one feature branch](references/one-branch.md) here when it applies.
    `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/deps.py" mark "$S" <N> <ref> "<reason>"`. This is what keeps other loops on the
    same account from taking an already-labelled goal before its blocker lands. `mark` refuses a goal with no
    Sigma label and a reference that is not open; skip those (the batch's own ordering still holds them).
-3. Move `goals.json` into `$T`; write `$T/state.json` (`{}`) and `$T/tracker.md`. At `unattended`, push them:
+3. Move `goals.json` into `$T`; write `$T/state.json` (`{}`) and `$T/tracker.md`; run
+   `python3 "${CLAUDE_SKILL_DIR}/scripts/batch_state.py" supervisor "$T"` (records this session for `cost --batch`). At `unattended`, push them:
    `python3 "${CLAUDE_SKILL_DIR}/scripts/batch_state.py" publish . <batch> "$T"` (ops branch `sigma-batch-state`, never forced);
    a supervisor that starts without `$T` runs `batch_state.py fetch`, or, with no branch, rebuilds from the
    `orchestrate:<batch>` labels (`batch_state.py rebuild`) and re-derives blockers with the goal-list builder.

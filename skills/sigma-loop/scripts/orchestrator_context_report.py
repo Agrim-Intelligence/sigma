@@ -19,12 +19,20 @@ the #2531 research dossier's Constraints). Absence of this shape degrades to an 
 never a guess.
 
 DEDUP BY message.id (never the JSONL line's own `uuid` — that is per-CONTENT-BLOCK, not per-API-
-call): group raw assistant-type lines by message.id; ts = MIN across the group; usage = the LAST
-line's usage IN FILE ORDER. This is NOT "assume duplicates are identical" — it is the same
-documented GRAIN rule a downstream transcript reader uses ("usage updates PROGRESSIVELY...
-only the last is the complete, correct total"), which stays correct even where a future duplicate
-group's usage genuinely differs across lines, not just on the byte-identical samples measured on
-this host so far.
+call): group raw assistant-type lines by message.id; ts = MIN across the group; usage = the latest
+non-null value of each counter IN FILE ORDER (phase_report.merge_usage_into). Usage updates
+progressively, so a later snapshot wins, and a counter that only an earlier one had is kept.
+
+CAUSES AND ROLES (#2523), whole session: each priced call's list price is split into startup (the
+input side of a transcript's first call), reread (cache reads), reload (re-written after the cache
+expired), new_content (other input and cache writes, web fees) and output; and totalled by role
+(goal or main session, and each subagent's phase). LIMITS: the split is derived here, not recorded
+by the host. Compaction, or a cache break without a wait, falls in new_content. The rate card has no
+web_fetch rows, so a call with a fetch is unpriced. A first call's web search fee is in new_content.
+A session reads as a goal session only from a sigma-goal `--land` launch record: a `work.py start`
+run through "$PY", `timeout` or an env prefix is missed by the command signal, a session stopped
+before any signal reads as the main session, and a heredoc line that starts with the exact command
+would match. A subagent whose transcript and meta are both gone cannot be noticed.
 
 RAW-LINE READING IS AN ADDITIVE REUSE OF phase_report.iter_assistant_turns, NOT A FRESH PARSING
 SHELL (deviates from this goal's own Plan §1a, which proposed a fresh ~25-line function because
@@ -49,6 +57,7 @@ Never fabricates a number: a missing session, an empty transcript, or an unprice
 an honest reason (`unavailable`, `(partial — N of M unpriced)`), matching phase_report.py's own
 module-wide rule.
 """
+import copy
 import datetime
 import json
 import os
@@ -93,23 +102,24 @@ def _load(name):
     return m
 
 
-def iter_raw_assistant_calls(path):
+def iter_raw_assistant_calls(path, stats=None):
     """Yield {'ts': norm_ts(...), 'model': str, 'message_id': str|None, 'usage': dict} for each
     RAW type=='assistant' line -- one entry PER LINE, no grouping (dedup_calls does that below).
     A thin pass-through over phase_report.iter_assistant_turns, which now also yields
     'message_id' (see module docstring) -- kept as this module's own named entry point (not a
     bare re-export) so callers here read one stable name regardless of where the parsing actually
-    lives, and so this module's own tests exercise it directly."""
+    lives, and so this module's own tests exercise it directly. `stats` is passed through (#2523):
+    it counts the files and lines that could not be read."""
     pr = _load("phase_report")
-    yield from pr.iter_assistant_turns(path)
+    yield from pr.iter_assistant_turns(path, stats)
 
 
 def dedup_calls(raw_calls):
     """Group by message_id (None never grouped -- each such line stays its own call, since a
     missing id cannot be safely merged with an unrelated line). ts = MIN across the group;
-    usage/model = the LAST call's, IN INPUT ORDER (the same GRAIN rule a downstream transcript
-    reader uses -- Plan §1b: usage updates progressively across a multi-block turn, so the last
-    line is the complete, correct total, never assumed identical to the first). Returns a list
+    model = the LAST call's and usage = the latest non-null value of each counter, IN INPUT ORDER
+    (usage updates progressively across a multi-block turn, and a later snapshot may omit a counter
+    an earlier one carried; #2523). The input is not mutated. Returns a list
     shaped {'ts', 'model', 'usage'} -- exactly phase_report.price_turn's own expected `turn`
     argument, unmodified.
 
@@ -156,10 +166,13 @@ def dedup_calls(raw_calls):
         groups.setdefault(key, []).append(call)
     out = []
     for members in groups.values():
+        usage = {}
+        for m in members:
+            pr.merge_usage_into(usage, copy.deepcopy(m["usage"]))
         out.append({
             "ts": min(m["ts"] for m in members),
             "model": members[-1]["model"],
-            "usage": members[-1]["usage"],
+            "usage": usage,
         })
     return out
 
@@ -638,6 +651,257 @@ def goal_windows(session_dir, top_level_path, classified=None):
     return rows
 
 
+# --------------------------------------------------------------------------- causes (#2523)
+
+CAUSES = ("startup", "reread", "reload", "new_content", "output")
+_WRITE_KINDS = ("cache_write_5m", "cache_write_1h")
+
+
+def price_aggregate(model, tokens, ts, rates):
+    """(usd, {rate_kind: usd}, lower_bound) for token counts summed over many calls. Each kind is
+    priced at the BASE tier: a summed count says nothing about any one prompt's length, so
+    `lower_bound` is True when the model also has a long-prompt tier. usd is None when a non-zero
+    kind has no rate."""
+    pr = _load("phase_report")
+    lower_bound = any(r["model"] == model and r["min_prompt_tokens"] for r in rates)
+    by_kind = {}
+    for kind, units in tokens.items():
+        per_request = pr.RATE_KIND_USAGE[kind][1]
+        usd = pr.price_units(units, pr.select_rate(rates, model, kind, ts, 0), per_request)
+        if usd is None:
+            return None, {}, lower_bound
+        by_kind[kind] = usd
+    return sum(by_kind.values()), by_kind, lower_bound
+
+
+def _kinds(call, rates):
+    """({rate_kind: units}, {rate_kind: usd}) of one call that price_turn could price."""
+    pr = _load("phase_report")
+    usage = call["usage"]
+    prompt = pr.prompt_tokens(usage)
+    units, usd = {}, {}
+    for kind, (path, per_request) in pr.RATE_KIND_USAGE.items():
+        units[kind] = pr.usage_value(usage, path) or 0
+        rate = pr.select_rate(rates, call["model"], kind, call["ts"], prompt)
+        usd[kind] = pr.price_units(units[kind], rate, per_request)
+    return units, usd
+
+
+def _wrote_cache(usage):
+    """The lifetime in seconds of what this call wrote to the cache, or None if it wrote nothing."""
+    pr = _load("phase_report")
+    five, hour = (pr.usage_value(usage, pr.RATE_KIND_USAGE[k][0]) or 0 for k in _WRITE_KINDS)
+    if not (five or hour or pr.usage_value(usage, ("cache_creation_input_tokens",))):
+        return None
+    return 3600 if hour else 300
+
+
+def _seconds_between(a, b):
+    """b - a in seconds, or None when either ts does not parse."""
+    try:
+        return (datetime.datetime.fromisoformat(b) - datetime.datetime.fromisoformat(a)).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def split_causes(calls, rates):
+    """[(call, cost|None, {cause: usd})] for ONE transcript's deduped calls, in ts order. cost is
+    price_turn's, and the causes sum to it. An unpriced call has no causes but still counts as the
+    previous call."""
+    pr = _load("phase_report")
+    rows, prev, ttl = [], None, 300
+    for call in sorted(calls, key=lambda c: c["ts"]):
+        cost = pr.price_turn(call, rates)
+        causes = {}
+        if cost is not None:
+            units, usd = _kinds(call, rates)
+            causes = dict.fromkeys(CAUSES, 0.0)
+            causes["output"] = usd["output"]
+            fees = usd["web_search"] + usd["web_fetch"]
+            writes = ("input",) + _WRITE_KINDS
+            if prev is None:
+                causes["startup"] = sum(usd[k] for k in writes + ("cache_read",))
+                causes["new_content"] = fees
+            else:
+                causes["reread"] = usd["cache_read"]
+                written = sum(usd[k] for k in writes)
+                gap = _seconds_between(prev["ts"], call["ts"])
+                total = sum(units[k] for k in writes)
+                if gap is not None and gap >= ttl and total:
+                    growth = max(0, context_tokens(call["usage"]) - context_tokens(prev["usage"]))
+                    causes["reload"] = written * max(0, total - growth) / total
+                causes["new_content"] = written - causes["reload"] + fees
+        rows.append((call, cost, causes))
+        ttl = _wrote_cache(call["usage"]) or ttl
+        prev = call
+    return rows
+
+
+# --------------------------------------------------------------------------- roles (#2523)
+
+_PHASE_ROLE_RE = re.compile(r"^#\d+\s+(P\d+\s+[A-Z]+(?:-[A-Z]+)*)")
+_GOAL_SLOT_ROLE_RE = re.compile(r"^#\d+\s+goal-slot")
+#: `work.py start` at the start of a shell command segment; group 1 is the rest of that segment.
+_START_RE = re.compile(
+    r"""(?:^|[;&|(\n]|\bthen\b|\bdo\b)[ \t]*(?:[^\s"';&|()]*/)?python[\d.]*"""
+    r"""\s+["']?[^\s"';&|]*work\.py["']?\s+start\b([^;&|\n)]*)""")
+_COMMAND_NAME_RE = re.compile(r"<command-name>(.*?)</command-name>", re.S)
+_COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+
+
+def subagent_role(description):
+    text = _load("phase_report").as_str(description) or ""
+    m = _PHASE_ROLE_RE.match(text)
+    if m:
+        return " ".join(m.group(1).split())
+    return "goal-slot" if _GOAL_SLOT_ROLE_RE.match(text) else "other subagent"
+
+
+def _is_sigma_goal(name):
+    return name.strip().split(":")[-1].strip("/") == "sigma-goal"
+
+
+def _launches_goal(block):
+    """True for a tool_use block that starts a goal to land (the Skill call or the command)."""
+    pr = _load("phase_report")
+    if not isinstance(block, dict) or block.get("type") != "tool_use":
+        return False
+    given = pr.get_dict(block, "input") or {}
+    if block.get("name") == "Skill":
+        return (_is_sigma_goal(pr.get_str(given, "skill") or "")
+                and "--land" in (pr.get_str(given, "args") or "").split())
+    if block.get("name") == "Bash":
+        command = (pr.get_str(given, "command") or "").replace("\\\n", " ")
+        return any("--land" in m.group(1).split() for m in _START_RE.finditer(command))
+    return False
+
+
+def _typed_goal(text):
+    """True for a slash-command record: a user message that BEGINS with the command tags."""
+    if not (isinstance(text, str) and text.startswith(("<command-message>", "<command-name>"))):
+        return False
+    name, args = _COMMAND_NAME_RE.search(text), _COMMAND_ARGS_RE.search(text)
+    return bool(name and args and _is_sigma_goal(name.group(1)) and "--land" in args.group(1).split())
+
+
+def is_goal_session(path):
+    """Whether a main transcript holds a `sigma-goal ... --land` launch record. Prose that merely
+    mentions the command never counts. An unreadable file is False."""
+    pr = _load("phase_report")
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "--land" not in line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                message = pr.get_dict(obj, "message") or {}
+                content = message.get("content")
+                blocks = content if isinstance(content, list) else []
+                if obj.get("type") == "assistant" and any(map(_launches_goal, blocks)):
+                    return True
+                if obj.get("type") == "user":
+                    texts = [content] + [b.get("text") for b in blocks
+                                         if isinstance(b, dict) and b.get("type") == "text"]
+                    if any(map(_typed_goal, texts)):
+                        return True
+    except OSError:
+        return False
+    return False
+
+
+def _subagent_files(session_id, home, stats):
+    """{agent_id: {'jsonl': [paths], 'meta': [paths]}} from every project folder that holds this
+    session, at any depth under subagents/. Symlinked directories are not followed."""
+    pr = _load("phase_report")
+    found = {}
+    if _load("state").unsafe_goal_reason(session_id):
+        return found
+    pending = []
+    for root in pr.claude_projects_roots(home):
+        try:
+            if root.is_dir():
+                pending += [f / session_id / "subagents" for f in root.iterdir()]
+        except OSError:
+            stats["files"] += 1
+    while pending:
+        folder = pending.pop()
+        try:
+            if not folder.is_dir():
+                continue
+            entries = list(folder.iterdir())
+        except OSError:
+            stats["files"] += 1
+            continue
+        for entry in entries:
+            if entry.is_dir():
+                if not entry.is_symlink():
+                    pending.append(entry)
+                continue
+            for suffix, kind in ((".meta.json", "meta"), (".jsonl", "jsonl")):
+                if entry.name.startswith("agent-") and entry.name.endswith(suffix):
+                    agent_id = entry.name[len("agent-"):-len(suffix)]
+                    found.setdefault(agent_id, {"jsonl": [], "meta": []})[kind].append(entry)
+    return found
+
+
+def session_agents(session_id, home, stats):
+    """[(role, deduped calls)], one per subagent. One agent filed under two project folders is read
+    once: a call with no message id that an earlier file already had is dropped."""
+    out = []
+    for agent_id, files in sorted(_subagent_files(session_id, home, stats).items()):
+        role = None
+        for path in sorted(files["meta"]):
+            try:
+                meta = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = None
+            if not isinstance(meta, dict):
+                stats["files"] += 1
+            elif role is None:
+                role = subagent_role(meta.get("description"))
+        if not files["jsonl"]:
+            stats["files"] += 1
+        raw, earlier = [], set()
+        for path in sorted(files["jsonl"]):
+            here = set()
+            for call in iter_raw_assistant_calls(path, stats):
+                if call["message_id"] is None:
+                    key = (call["ts"], call["model"], json.dumps(call["usage"], sort_keys=True))
+                    if key in earlier:
+                        continue
+                    here.add(key)
+                raw.append(call)
+            earlier |= here
+        out.append((role or "other subagent", dedup_calls(raw)))
+    return out
+
+
+def _cause_and_role_totals(scopes, rates, since_ts, until_ts):
+    """(causes|None, by_role) over [(role, calls)]. Classified over each scope's full history, THEN
+    windowed, so a window's first call is not mistaken for a startup."""
+    causes, by_role, priced = dict.fromkeys(CAUSES, 0.0), {}, False
+    for role, calls in scopes:
+        entry = by_role.setdefault(role, {"calls": 0, "cost_usd": None, "unpriced_calls": 0})
+        keep = {id(c) for c in _filter_calls(calls, since_ts, until_ts)}
+        for call, cost, split in split_causes(calls, rates):
+            if id(call) not in keep:
+                continue
+            entry["calls"] += 1
+            if cost is None:
+                entry["unpriced_calls"] += 1
+                continue
+            priced = True
+            entry["cost_usd"] = (entry["cost_usd"] or 0.0) + cost
+            for key, usd in split.items():
+                causes[key] += usd
+    return (causes if priced else None), by_role
+
+
 # --------------------------------------------------------------------------- report assembly
 
 
@@ -646,6 +910,18 @@ def _scope_totals(calls, rates):
     return {"calls": len(calls), "peak_context": peak_context(calls),
             "volume_total": volume_totals(calls), "cost_usd": cost_usd,
             "unpriced_calls": unpriced}
+
+
+def _agent_scope(path, rates, absent_reason):
+    """One subagent transcript's totals, or why there are none. An unreadable file is never zeros."""
+    # "reason" (code review finding): render_text can only show a reason it was actually given.
+    if path is None:
+        return {"source": "unavailable", "reason": absent_reason}
+    stats = {"files": 0, "lines": 0}
+    calls = dedup_calls(list(iter_raw_assistant_calls(path, stats)))
+    if stats["files"]:
+        return {"source": "unavailable", "reason": "transcript unreadable"}
+    return _scope_totals(calls, rates)
 
 
 def _floor_to_whole_second(ts):
@@ -759,11 +1035,17 @@ def build_report(sdlc_dir, session_id, since=None, until=None, goal=None, detail
     # test_build_report_gives_each_goal_slot_its_own_correct_window_after_the_read_is_shared and
     # the open()-counting control,
     # test_build_report_top_level_transcript_reads_stay_constant_as_goal_slots_grow).
-    top_level_calls = dedup_calls(list(iter_raw_assistant_calls(top_level)))
+    missing = {"files": 0, "lines": 0}
+    top_level_calls = dedup_calls(list(iter_raw_assistant_calls(top_level, missing)))
     orch_calls = _filter_calls(top_level_calls, since_norm, until_norm)
     report = {"session": session_id, "since": since_norm, "until": until_norm,
               "orchestrator": _scope_totals(orch_calls, rate_rows), "goals": [], "source": "ok",
               "rewrites_by_gap": rewrites_by_gap(orch_calls)}
+    main_role = "goal session" if is_goal_session(top_level) else "main session"
+    scopes = [(main_role, top_level_calls)] + session_agents(session_id, home, missing)
+    report["causes"], report["by_role"] = _cause_and_role_totals(scopes, rate_rows,
+                                                                 since_norm, until_norm)
+    report["records_missing"] = missing
     if session_dir is None:
         return report                       # orchestrator-only: no subagents/ tree to walk
     # Hoisted OUT of the per-window loop below (code review finding): walking every meta.json and
@@ -825,11 +1107,7 @@ def build_report(sdlc_dir, session_id, since=None, until=None, goal=None, detail
         row = {"goal": window["goal"], "agent_id": window["agent_id"],
                "dispatch_ts": g_since, "until_ts": g_until}
         subagent_path = pr.find_claude_agent_transcript(session_id, window["agent_id"], home=home)
-        if subagent_path is not None:
-            row["subagent"] = _scope_totals(dedup_calls(list(iter_raw_assistant_calls(subagent_path))),
-                                             rate_rows)
-        else:
-            row["subagent"] = {"source": "unavailable", "reason": "no subagent transcript found"}
+        row["subagent"] = _agent_scope(subagent_path, rate_rows, "no subagent transcript found")
         # Guarded (code review, fifth fix round) to match the subagent/phase rows' own
         # unavailable/reason convention immediately above and below this line. UNGUARDED, this
         # called _filter_calls(top_level_calls, g_since, g_until) unconditionally -- and
@@ -905,14 +1183,7 @@ def build_report(sdlc_dir, session_id, since=None, until=None, goal=None, detail
                 # the same honest way every OTHER malformed field in this row already does -- see
                 # render_text's matching `.get('description') or '?'` fallback below.
                 phase_row = {"agent_id": agent_id, "description": pr.get_str(meta, "description")}
-                if phase_path is not None:
-                    phase_row.update(_scope_totals(
-                        dedup_calls(list(iter_raw_assistant_calls(phase_path))), rate_rows))
-                else:
-                    # "reason" added (code review finding) to match the subagent row's own
-                    # convention above -- render_text can only show a reason it was actually given.
-                    phase_row["source"] = "unavailable"
-                    phase_row["reason"] = "no phase transcript found"
+                phase_row.update(_agent_scope(phase_path, rate_rows, "no phase transcript found"))
                 row["phases"].append(phase_row)
         report["goals"].append(row)
     return report
@@ -1104,6 +1375,17 @@ def render_text(report):
         lines.append("RE-WRITES BY IDLE GAP  " + "  ".join(
             f"{row['gap']}: {row['rewrites']} of {row['turns']} turns ({row['rewrite_tokens']:,} tokens)"
             for row in report["rewrites_by_gap"]))
+    if "by_role" in report:
+        causes = report["causes"]
+        lines.append("BY CAUSE (whole session, --goal does not narrow)  " + (
+            "  ".join(f"{k} ${causes[k]:.2f}" for k in CAUSES) if causes
+            else "cost: unavailable on this host (no priced calls)"))
+        for role, scope in report["by_role"].items():
+            lines.append(f"BY ROLE  {role}  calls={scope['calls']}  {_cost_field(scope)}")
+    missing = report.get("records_missing") or {}
+    if missing.get("files") or missing.get("lines"):
+        lines.append(f"PARTIAL: {missing['files']} record file(s) and {missing['lines']} line(s) "
+                     "could not be read; not in any total")
     for row in report["goals"]:
         lines.append("")
         lines.append(f"#{row['goal']} goal-slot (agent {row['agent_id']})  "

@@ -16840,6 +16840,16 @@
    "skills/sigma-loop/scripts/witness.py",
    "skills/sigma-loop/scripts/work.py"
   ],
+  "tests/test_goal_worker_agent.py": [
+   "agents/goal-worker.md"
+  ],
+  "tests/test_goal_worker_resolver.py": [
+   "docs/configuration.md",
+   "skills/sigma-init/templates/config.json.tmpl",
+   "skills/sigma-loop/references/picking.md",
+   "skills/sigma-loop/scripts/codex_runtime.py",
+   "skills/sigma-loop/scripts/goal_worker.py"
+  ],
   "tests/test_golden_t3.py": [
    "evals/README.md",
    "evals/bench/__init__.py",

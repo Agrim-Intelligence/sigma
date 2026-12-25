@@ -203,7 +203,8 @@ installs ship `auto`; a config without the key stays `off`. Saving: not measured
 `resolve`/`resolve_step` don't just predict — under `auto`, each also **records**, in code, before
 returning. Internally, once a real tier is being returned, they run the equivalent of
 `python3 "${CLAUDE_SKILL_DIR}/../sigma-loop/scripts/loop.py" emit .sdlc "$goal" model_choice --model <tier> --signal <signal>`,
-writing a `model_choice` ledger event so a downstream model-tier effectiveness metric has a
+writing a `model_choice` ledger event (and the same choice to the local action log, written unless
+`action_log.enabled` is `false`, when `<goal>` is an issue number or a local goal) so a downstream model-tier effectiveness metric has a
 real `model_choice` event row to join against outcome + cost. This is **not** a second
 instruction for a calling skill to remember — every current caller (`sigma-loop`, `sigma-goal`) and
 every future one gets it automatically, the same way `resolve`'s own tier prediction is automatic

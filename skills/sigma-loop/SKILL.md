@@ -82,9 +82,7 @@ Then repeat until the helper says stop:
    line shaped `sigma: model tier for <goal> resolved to <tier> (signal=<signal>)` — never
    recompute it, **especially in github mode**: `"$goal"` there is the bare issue number, and a
    manual `predict.py resolve "$goal" .sdlc` classifies that digit string, not the issue.
-   **Still log this same tier+signal to the LOCAL action-log copy yourself**:
-   `python3 "${CLAUDE_SKILL_DIR}/scripts/loop.py" log .sdlc "$goal" model_choice --model <tier>
-   --signal <signal>`. **Never a fresh `why "$goal"` call.** Never run a step ABOVE the goal
+   The pick also records it in the action log; do not log it again. **Never a fresh `why "$goal"` call.** Never run a step ABOVE the goal
    ceiling. The fallback when that stderr line is missing, and the per-step `resolve-step`
    downgrade: `references/running.md`.
 
@@ -156,6 +154,8 @@ Then repeat until the helper says stop:
    python3 "${CLAUDE_SKILL_DIR}/scripts/phase_report.py" end .sdlc "$goal" <phase> --agent-id <agentId> --pid "$PPID"
    # <phase>: goal|research|plan|plan_review|implement|review|retro
    ```
+
+   `start` exit 3 is a budget pause: release, never record or park (`references/running.md`).
 
    First, `before_run.py record`.
 

@@ -298,7 +298,7 @@ UNKNOWN_LINE = "action log state unknown -- slot detail unavailable"
 #: demoting a goal's marker.
 CODE_WRITTEN_KINDS = ("claimed", "worktree_start", "verify_run", "recorded", "gate",
                       "merge_armed", "merged", "decompose_check", "released", "agent_reclaimed",
-                      "phase", "verdict", "phase_waived")
+                      "phase", "verdict", "phase_waived", "phase_cost")
 
 #: The §2 phase vocabulary (`ledger.PHASE_KINDS`, and the kind half of `render.PHASE_TOKENS`).
 #: Copied for the same reason; pinned by `test_phase_kinds_match_the_renderers_own_table`. Values
@@ -387,6 +387,7 @@ BOUNDED_FIELDS = {
     "phase": ("phase", "state"),
     "verdict": ("phase", "verdict", "route"),
     "phase_waived": ("phase",),
+    "phase_cost": ("phase", "model", "cost_usd"),
     "file": ("path", "op"),
     "model_choice": ("model",),
     "agent_dispatch": ("role", "phase"),
@@ -544,22 +545,36 @@ def is_closed(entries):
 def phase_kind(entries):
     """The newest §2 SDLC phase this goal's log records, or `None`. `None` is not a defect and it
     is never defaulted: §2 says work with no nameable phase does not belong in a slot line, and
-    nothing in a `claimed` row says which phase the loop enters next."""
+    nothing in a `claimed` row says which phase the loop enters next. A `phase_cost` row names the
+    phase it priced, not one the goal is in (#395), so it is skipped."""
     for entry in reversed(entries):
         phase = entry.get("phase")
-        if phase in PHASE_KINDS:
+        if phase in PHASE_KINDS and entry.get("kind") != "phase_cost":
             return phase
     return None
+
+
+#: `tier_escalation.SIGNAL_PREFIX` and `PRICE_ORDER`, copied for the same format-only reason as the
+#: kinds above and pinned by `test_a_later_prediction_does_not_displace_an_escalated_tier`.
+ESCALATION_PREFIX = "escalated: "
+TIER_ORDER = ("haiku", "sonnet", "opus", "fable")
 
 
 def model_tier(entries):
     """The newest agent-recorded model tier, or `None` (which render.py prints as an explicit
     `model tier unrecorded`). It is rendered carrying BOTH of render.py's labels — predicted, and
-    agent-set — because `model_choice` is an `AGENT_KINDS` row."""
-    for entry in reversed(entries):
-        if entry.get("kind") == "model_choice" and entry.get("model"):
-            return entry["model"]
-    return None
+    agent-set — because `model_choice` is an `AGENT_KINDS` row. A later pick-time or per-step
+    prediction never displaces a higher escalated tier (#395)."""
+    rows = [e for e in reversed(entries) if e.get("kind") == "model_choice" and e.get("model")]
+    if not rows:
+        return None
+    newest = rows[0]["model"]
+    escalated = next((e["model"] for e in rows
+                      if str(e.get("signal") or "").startswith(ESCALATION_PREFIX)
+                      and e["model"] in TIER_ORDER), None)
+    if escalated and newest in TIER_ORDER and TIER_ORDER.index(escalated) > TIER_ORDER.index(newest):
+        return escalated
+    return newest
 
 
 def _value(text):
