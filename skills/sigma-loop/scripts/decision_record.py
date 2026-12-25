@@ -12,10 +12,15 @@ Posting goes through the source's own comment method (the existing gh helper pat
 adds no direct gh call site. A store failure never blocks the comment: the error is reported back.
 """
 import datetime
+import functools
+import hashlib
 import importlib.util
 import json
 import os
 import pathlib
+import posixpath
+import re
+import stat
 import sys
 
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -39,7 +44,7 @@ _LOG_ONLY = {"park": "autonomous", "failed": "autonomous", "waive": "autonomous"
              "rule-auto-approve": "autonomous"}
 _LOG_ONLY.update(dict.fromkeys(("chain-answer", "chain-approve", "chain-arm", "chain-resume", "chain-stop",
                                 "quality-waive", "accept-inline", "rule-approve", "rule-retire", "rule-reject",
-                                "land-approve", "spend-approve", "footprint-allow"), "human"))
+                                "land-approve", "spend-approve", "footprint-allow", "goal-check-resolve"), "human"))
 GESTURES.update(_LOG_ONLY)
 
 
@@ -376,3 +381,329 @@ def outbox_status(sdlc_dir):
     times = [t for t in (decision_store._id_time(n) for n in names) if t]
     oldest = (datetime.datetime.now(datetime.timezone.utc) - min(times)).total_seconds() / 86400 if times else None
     return _log_on(primary), len(names), oldest
+
+
+#: #2485: the gestures by which a person decides what a goal does; `agent` is what an agent records.
+PERSON_DECISIONS = ("unpark", "keep-parked", "chain-answer")
+
+
+def human_records(sdlc_dir, config):
+    """#2485: (records, errors): the outbox and, with `rulebook.records` on, the store. A record is kept when a
+    person decided it (`how` human and a PERSON_DECISIONS gesture) or an agent recorded it (gesture `agent`).
+    A missing outbox or store reads as empty; what exists and cannot be read is named in `errors`."""
+    found, errors = {}, []
+    try:
+        folder = os.path.join(_primary(sdlc_dir), *OUTBOX)
+        for name in sorted(os.listdir(folder)) if os.path.lexists(folder) else ():
+            if not name.endswith(".json"):
+                continue
+            try:
+                record = json.loads(pathlib.Path(folder, name).read_text(encoding="utf-8"))
+                found[str(record["id"])] = record
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                errors.append("%s: %s" % (name, type(exc).__name__))
+    except Exception as exc:                            # noqa: BLE001 - said by the caller
+        errors.append("decision log: %s" % exc)
+    try:
+        for record in decision_store.list_by(sdlc_dir, config):
+            found.setdefault(str(record.get("id")), record)
+    except Exception as exc:                            # noqa: BLE001 - said by the caller
+        errors.append("decision store: %s" % exc)
+    return [r for r in found.values()
+            if (r.get("gesture") in PERSON_DECISIONS if r.get("how") == "human" else r.get("gesture") == "agent")], errors
+
+
+# --- #2490: every goal decision, for the local graph and its link check -----------------------------
+# Reads files only: no write, lock, network or `gh`, and nothing depends on a switch being on. A record's own text
+# (`choice`, `reason`, a raw `issue`, an odd file name) is never put in a record, a fault or a message returned here.
+
+RECORD_KIND = "GoalDecision"
+RECORD_CAP = 1024 * 1024                                # one loose record; a yearly archive has the caller's bound
+_RECORD_ID = re.compile(r"[0-9]{8}T[0-9]{6}-[0-9a-f]{8}")               # what `decision_store.new_id` writes
+_ARCHIVE = re.compile(r"archive-[0-9]{4}\.json")
+_ISSUE_NUMBER = re.compile(r"#?([1-9][0-9]{0,8})")
+_LOCAL_GOAL = r"[0-9]{4,}-[A-Za-z0-9_-]{1,80}"
+_LOCAL_ISSUE = re.compile(r"(%s|0[0-9]{3,80})|(?:(?:.*/)?goals/)?(%s)\.md" % (_LOCAL_GOAL, _LOCAL_GOAL))
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+class CannotTell(Exception):
+    """The goal decisions could not be read. Never to be read as "there are none"."""
+
+
+class _Unread(Exception):
+    """One file is not read as a record (clause 1); the text says why."""
+
+
+class _OverCap(Exception):
+    """A regular file is larger than the bytes the caller allows."""
+
+
+@functools.lru_cache(maxsize=None)
+def _decisions():
+    """The owner of the fault shape, loaded once. Lazy: `decisions` loads this module too."""
+    return _load("decisions")
+
+
+def store_folder(main_sdlc):
+    """The tracked store's folder, relative to a checkout. `main_sdlc` is the MAIN checkout's `.sdlc`, whose config
+    names it; an absent config means the default."""
+    path = os.path.join(str(main_sdlc), "config.json")
+    config = {}
+    if os.path.lexists(path):
+        try:
+            config = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError) as exc:
+            raise CannotTell("config.json is not readable JSON (%s)" % type(exc).__name__)
+        if not isinstance(config, dict):
+            raise CannotTell("config.json is not a JSON object")
+    return ".sdlc/" + decision_store.settings(config)["store_dir"]
+
+
+def _is_record_file(name):
+    return name.endswith(".json") and not name.startswith("_")
+
+
+def _names(sdlc, folder):
+    """The record file names in `folder` (`.sdlc/...`) of the checkout holding `sdlc`; none where it does not exist."""
+    here = str(sdlc)
+    for part in folder.split("/")[1:]:
+        here = os.path.join(here, part)
+        if os.path.islink(here):
+            raise CannotTell("%s is behind a symbolic link" % folder)
+    if not os.path.lexists(here):
+        return []
+    try:
+        return sorted(name for name in os.listdir(here) if _is_record_file(name))
+    except OSError as exc:
+        raise CannotTell("%s cannot be listed (%s)" % (folder, exc.strerror or type(exc).__name__))
+
+
+def _file_bytes(full, cap):
+    """The bytes of the regular file `full`, at most `cap`; a link is not followed and a FIFO is not waited on."""
+    try:
+        if not stat.S_ISREG(os.lstat(full).st_mode):
+            raise _Unread("not a regular file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(full, flags), "rb") as handle:
+            if os.fstat(handle.fileno()).st_size > cap:
+                raise _OverCap()
+            data = handle.read(cap + 1)
+    except OSError as exc:
+        raise _Unread("unreadable (%s)" % (exc.strerror or type(exc).__name__))
+    if len(data) > cap:
+        raise _OverCap()
+    return data
+
+
+def _json_object(data):
+    """The JSON object in `data`, or None."""
+    try:
+        found = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _goal_files(folders):
+    """The local goal ids that have a goal file in any of `folders`."""
+    found = set()
+    for folder in folders:
+        if os.path.lexists(str(folder)):
+            try:
+                found.update(name[:-3] for name in os.listdir(str(folder)) if name.endswith(".md"))
+            except OSError as exc:
+                raise CannotTell("the goals folder cannot be listed (%s)" % (exc.strerror or type(exc).__name__))
+    return found
+
+
+def named_goal(issue):
+    """(usable, goal) for a stored `issue`. Writers store what they were given: a number, that number as text or
+    `#12`, a local goal id, or a goal file. `goal` is text, or None for a repository-wide record."""
+    if issue is None:
+        return True, None
+    if isinstance(issue, int):                          # a bool becomes "True", which names nothing
+        issue = str(issue)
+    if not isinstance(issue, str):
+        return False, None
+    number = _ISSUE_NUMBER.fullmatch(issue)
+    if number:
+        return True, number.group(1)
+    local = _LOCAL_ISSUE.fullmatch(issue)
+    return (True, local.group(1) or local.group(2)) if local else (False, None)
+
+
+def _odd_key(value):
+    """The `key` of a record with no record id: the file name without `.json`, or an archive entry's `id` (else the
+    entry). `decision_store.archive` gives a folded entry its file name as id, so both forms have one key."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _blank_record(path, file, rid, name, archived=False):
+    """`path` is what is printed, `file` the real file, `key` what tells the record apart in another version of the
+    store (the gate's comparison). `id` is None for a file whose own name is not shown."""
+    return {"kind": RECORD_KIND, "path": path, "file": file, "id": rid, "name": name, "key": rid or name,
+            "archived": archived, "unread": False, "unplaced": False, "how": None, "date": None, "goal": None,
+            "blob": None}
+
+
+class _Reader:
+    """Collects records and faults; one record per id, the first one offered wins."""
+
+    def __init__(self, goals_dirs, bound, blob_of):
+        self.goals_dirs, self.bound, self.blob_of = goals_dirs, bound, blob_of
+        self.records, self.faults, self.seen = [], [], set()
+        self._cap = self._goals = None
+
+    def _fault(self, one, clause, reason, why):
+        one["unplaced"] = True
+        one["unread"] = one["unread"] or clause == 1
+        self.faults.append(_decisions()._fault(clause, reason, [one], why))
+
+    def _add(self, one):
+        self.records.append(one)
+        return one
+
+    def loose(self, folder, name, read):
+        """One record per listed file, made before the file is opened so that no parser can lose one."""
+        rid, file = name[:-len(".json")], posixpath.join(folder, name)
+        known = _RECORD_ID.fullmatch(rid) is not None
+        if known:
+            if rid in self.seen:
+                return
+            self.seen.add(rid)
+            one = self._add(_blank_record(file, file, rid, rid))
+        else:                                           # the folder is hashed too: one name in two folders is two files
+            code = hashlib.sha256(os.fsencode(file)).hexdigest()[:16]
+            one = self._add(_blank_record("%s/<unrecognised:%s>" % (folder, code), file, None, code))
+            one["key"] = _odd_key(rid)
+        try:
+            data = read(RECORD_CAP)
+        except _Unread as exc:
+            return self._fault(one, 1, "unread", "not read as a record: %s" % exc)
+        except _OverCap:
+            return self._fault(one, 1, "unread", "not read as a record: over the %d-byte read cap" % RECORD_CAP)
+        one["blob"] = self.blob_of(data) if self.blob_of else None
+        if not known:
+            return self._fault(one, 1, "name", "not read as a record: the file is not named <record id>.json")
+        body = _json_object(data)
+        if body is None:
+            return self._fault(one, 1, "unread", "not read as a record: not a JSON object")
+        if body.get("id") != rid:
+            return self._fault(one, 1, "id", "not read as a record: its id is not its file name")
+        self._judge(one, body)
+
+    def archive(self, folder, name, read):
+        """The entries of one yearly archive, or one record for an archive that cannot be read."""
+        file = posixpath.join(folder, name)
+        if self._cap is None:
+            self._cap = self.bound()
+            if self._cap is None:
+                raise CannotTell("no memory reading on this machine, so the yearly archives are not read")
+        data = body = None
+        why = 'not an archive: {"records": [...]}'
+        try:
+            data = read(self._cap)
+        except _Unread as exc:
+            why = str(exc)
+        except _OverCap:
+            raise CannotTell("%s is over what this machine's free memory allows (%d bytes)" % (file, self._cap))
+        blob = self.blob_of(data) if self.blob_of and data is not None else None
+        if data is not None:
+            body = _json_object(data)
+        entries = body.get("records") if body else None
+        if not isinstance(entries, list):
+            one = self._add(dict(_blank_record(file, file, name, name, True), blob=blob))
+            return self._fault(one, 1, "archive", "not read as records: %s" % why)
+        for index, entry in enumerate(entries):
+            rid = entry.get("id") if isinstance(entry, dict) else None
+            if isinstance(rid, str) and _RECORD_ID.fullmatch(rid):
+                if rid not in self.seen:
+                    self.seen.add(rid)
+                    one = self._add(dict(_blank_record("%s/%s" % (file, rid), file, rid, rid, True), blob=blob))
+                    self._judge(one, entry)
+                continue
+            where = "%s/file/%d" % (name, index)
+            one = self._add(dict(_blank_record("%s/%s" % (folder, where), file, where, where, True), blob=blob))
+            one["key"] = _odd_key(rid if isinstance(rid, str) else entry)       # a fold moves it to another index
+            self._fault(one, 1, "entry", "not read as a record: not an object with a record id")
+
+    def _judge(self, one, body):
+        when = body.get("time")
+        if isinstance(when, str) and _DATE.fullmatch(when[:10]):
+            one["date"] = when[:10]
+        if body.get("how") not in decision_store.HOW:
+            return self._fault(one, 1, "how", "not read as a record: how is not one of %s"
+                               % ", ".join(decision_store.HOW))
+        one["how"] = body["how"]
+        usable, goal = named_goal(body["issue"]) if "issue" in body else (False, None)
+        if not usable:
+            return self._fault(one, 2, "issue", "its issue names no goal and is not null")
+        if goal is not None and not _ISSUE_NUMBER.fullmatch(goal):      # a GitHub number is never judged: no network
+            if self._goals is None:
+                self._goals = _goal_files(self.goals_dirs)
+            if goal not in self._goals:
+                return self._fault(one, 3, "goal", "it names a local goal that has no goal file")
+        one["goal"] = goal
+
+    def read(self, folder, names, reader, store):
+        """`reader(name)` gives the `read(cap)` of one file. Only the tracked `store` has archives, after its loose
+        files, the lowest year first."""
+        archives = [name for name in names if store and _ARCHIVE.fullmatch(name)]
+        for name in names:
+            if name not in archives:
+                self.loose(folder, name, reader(name))
+        for name in archives:
+            self.archive(folder, name, reader(name))
+
+
+def report(main_sdlc, store_sdlc, goals_dirs, bound, digest=None, outbox=True):
+    """Every goal decision as `decisions.LinkReport`: records, faults of clauses 1 to 3, a note.
+
+    `main_sdlc` is the MAIN checkout's `.sdlc` (config and the local outbox; `outbox=False` leaves that out),
+    `store_sdlc` the view's (the tracked store). `bound()` is the most bytes one yearly archive may have, or None when
+    the machine's memory cannot be read; it is asked only when there is an archive. `digest(bytes)` fills `blob`.
+    Cost: one read and one parse per record. Raises CannotTell only."""
+    folder, local = store_folder(main_sdlc), posixpath.join(".sdlc", *OUTBOX)
+    reader = _Reader(goals_dirs, bound, digest)
+    places = [(folder, store_sdlc, True)] + ([(local, main_sdlc, False)] if outbox else [])
+    try:
+        for where, sdlc, store in places:
+            base = os.path.join(str(sdlc), *where.split("/")[1:])
+            reader.read(where, _names(sdlc, where),
+                        lambda name, base=base: functools.partial(_file_bytes, os.path.join(base, name)), store)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise CannotTell("the goal decisions could not be read (%s)" % type(exc).__name__)
+    return _decisions().LinkReport(reader.records, reader.faults, "")
+
+
+def store_faults_at(repo_root, ref, main_sdlc, goals_dirs, bound):
+    """{(clause, record key)} of the tracked store committed at `ref`, so a gate can tell an old fault from a new one."""
+    decisions, folder = _decisions(), store_folder(main_sdlc)
+    listed = {}
+    try:
+        out = decisions._git(repo_root, ["ls-tree", "-l", "-z", "--full-tree", ref, "--", folder + "/"])
+        for entry in out.split(b"\0"):
+            if entry:
+                meta, _, path = entry.partition(b"\t")
+                name = os.fsdecode(path).rsplit("/", 1)[-1]
+                if _is_record_file(name):
+                    listed[name] = meta.split()                         # mode, type, object id, size
+        small = [name for name, (mode, _type, _oid, size) in listed.items()
+                 if mode.startswith(b"100") and int(size) <= RECORD_CAP]
+        blobs = dict(zip(small, decisions._cat(repo_root, [listed[name][2].decode("ascii") for name in small])))
+
+        def committed(name, cap):
+            mode, _type, oid, size = listed[name]
+            if not mode.startswith(b"100"):
+                raise _Unread("not a regular file")
+            if int(size) > cap:
+                raise _OverCap()
+            return blobs[name] if name in blobs else decisions._cat(repo_root, [oid.decode("ascii")])[0]
+
+        reader = _Reader(goals_dirs, bound, None)
+        reader.read(folder, sorted(listed), lambda name: functools.partial(committed, name), True)
+    except (decisions.CannotTell, OSError, ValueError, RecursionError) as exc:
+        raise CannotTell("the goal decisions at the merge base could not be read (%s)" % exc)
+    key_of_path = {one["path"]: one["key"] for one in reader.records}
+    return {(fault.clause, key_of_path[fault.paths[0]]) for fault in reader.faults}

@@ -465,9 +465,15 @@ def test_old_records_are_pruned_but_not_in_flight_ones(tmp_path):
 
 # ---------------------------------------------------------------- after research: start plan
 
+def _goal_check_answered(d):
+    """#2485: `start plan` also asks goal 2 to compare itself with #1, which shares a file."""
+    with open(pathlib.Path(d) / "research" / "2.md", "a") as fh:
+        fh.write("\n## Goal check\n- 1: compatible -- different functions\n")
+
 def test_start_plan_refuses(tmp_path, monkeypatch, capsys):
     cfg = _cfg()
     d, gh = _two(tmp_path, cfg)
+    _goal_check_answered(d)
     fp.save_record(d, "1", {"cleared": True, "accepted": 1})
     _fake_subprocess(monkeypatch, gh)
     pr = _mod("phase_report")
@@ -482,6 +488,7 @@ def test_start_plan_refuses(tmp_path, monkeypatch, capsys):
 def test_start_plan_passes_in_shadow_and_clears(tmp_path, monkeypatch):
     cfg = _cfg("shadow")
     d, gh = _two(tmp_path, cfg)
+    _goal_check_answered(d)
     fp.save_record(d, "1", {"cleared": True, "accepted": 1})
     _fake_subprocess(monkeypatch, gh)
     assert _mod("phase_report").main(["phase_report.py", "start", d, "2", "plan", "--model", "off"]) == 0

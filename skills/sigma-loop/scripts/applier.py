@@ -264,6 +264,7 @@ def _park_info(source, issue):
                 > datetime.timedelta(days=_load("qkind").MAX_RESET_DAYS):
             reset = None                     # #1641: the parser's far-future bound, applied on this read path too
         return {"labels": data.get("labels"), "qkind": declared, "park": u.park_stamp(comments),
+                "person_only": _load("goal_check").MARKER in last_body,          # #2485: any machine sees it
                 "park_at": park_at, "reset_at": reset}
     except Exception:
         return None
@@ -328,6 +329,8 @@ def open_for_park(sdlc_dir, config, issue, qkind_, source=None, now=None, info=N
         if info is None and source is not None:
             info = _park_info(source, issue)
         info = info or {}
+        if info.get("person_only") or _load("goal_check").person_only(sdlc_dir, issue):   # #2485
+            return None
         area = _load("decision_record").area_of(info.get("labels")) if info.get("labels") is not None else "repo"
         park, park_at = info.get("park"), info.get("park_at")
         # a person already answered this park (keep-parked, unpark or promote): the person wins, so no ask
@@ -873,6 +876,13 @@ def _prune(sdlc_dir, asks, now, config=None):
                 continue
 
 
+def _goal_check_park(sdlc_dir, source, issue):
+    """#2485: this checkout holds an open question the goal raised, or its newest park carries the marker."""
+    if _load("goal_check").person_only(sdlc_dir, issue):
+        return True
+    return bool((_park_info(source, issue) or {}).get("person_only"))
+
+
 def apply(action, sdlc_dir, config, now, source=None, run=None, clock=None):
     """Perform one action; returns done, failed or skipped. Never raises. The only GitHub writes are
     the atomic swap through `triage.apply_actions` (unpark) or `promote.promote`, then one comment."""
@@ -917,6 +927,10 @@ def apply(action, sdlc_dir, config, now, source=None, run=None, clock=None):
             source = _load("sources").GitHubSource(config, run=run)
             source.record_dir = sdlc_dir                 # #2484: used only to record a park
         issue = action["issue"]
+        if action["kind"] != "promote" and _goal_check_park(sdlc_dir, source, issue):   # #2485
+            ask.update(state="answered", answer="goal check: a person answers this", answered_at=now.isoformat())
+            _write_atomic(_ask_path(sdlc_dir, ask["id"]), ask)
+            return "skipped"
         if action["kind"] == "arm":                 # #1499 M-03: the window starts now, and one notice says so
             if ask.get("armed_at") is not None:
                 return "skipped"

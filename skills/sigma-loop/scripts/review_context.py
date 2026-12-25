@@ -393,9 +393,11 @@ def _git_out(root, args):
     reasons: a brief that lost one input is a working reviewer while a crash is a skipped review,
     and a wedged git (an `index.lock`, a network filesystem, a credential helper waiting on a
     terminal) must not freeze the phase that called it."""
+    # #2485: a plan or dossier committed with non-UTF-8 bytes still reads; an acceptance record keeps failing loudly.
+    errors = "replace" if args[0] == "show" and "/acceptance/" not in args[-1] else "strict"
     try:
         proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                              timeout=10)
+                              errors=errors, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     return proc.stdout if proc.returncode == 0 else None
@@ -816,6 +818,17 @@ def _known_flakes_facts(sdlc_dir, goal):
         return ""
 
 
+def _goal_check_section(sdlc_dir, goal, phase):
+    """#2485: what the plan reviewer compares, "" for another phase or with nothing to compare."""
+    if phase != "plan-review":
+        return ""
+    try:
+        text = _load("goal_check").brief_text(sdlc_dir, goal, reviewer=True)
+    except Exception as exc:                          # noqa: BLE001 - said, never silently skipped
+        return "goal check: not run (%s)" % exc
+    return text if "## Goal check" in text else ""
+
+
 _DECISION_PHASES = ("plan-review", "code-review", "pr-review")
 _FINDINGS_FIRST = "State findings first, then end with "
 _DECISIONS_FIRST = ("State `## Governing decisions` first, answering every id, then findings, then end with ")
@@ -904,6 +917,9 @@ def brief(sdlc_dir, goal, phase, artifact="", repo_root=".", source=None):
             parts.append(identity)
     if decision_section:
         parts.append(decision_section)
+    goal_check = _goal_check_section(sdlc_dir, number or goal, phase)     # #2485
+    if goal_check:
+        parts.append(goal_check)
     if project:
         parts.append("## What the project is for (judge the change against this)\n%s" % project)
     if goal_text:

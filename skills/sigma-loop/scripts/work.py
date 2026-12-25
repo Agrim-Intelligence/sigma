@@ -152,6 +152,24 @@ ENFORCEMENT_GATES = (
      "condition": "holds only when `contention.mode` is written `on`, the goal has a `## Footprint` list and Sigma "
                   "would merge (`auto_merge` not `off`); a hand merge is not stopped; `footprint.py allow` lets a "
                   "pair through"},
+    {"control": "Goal check question holds the merge", "function": "_goal_check_merge_hold",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled", "contention.mode"), "settings": (),
+     "mechanism": "`work.py merge` prints `PR #N opened — held: ...` and merges nothing while a goal check question "
+                  "naming the goal (opposing outcomes, or a person's decision undone) is unanswered",
+     "condition": "`shadow` (the default) holds too; only `contention.mode: off` does not; a person answers with "
+                  "`goal_check.py resolve`; a hand merge or an already armed auto-merge is not stopped"},
+    {"control": "Goal check answered before a plan passes", "function": "_goal_check_review_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("contention.mode",), "settings": (),
+     "mechanism": "`work.py record-plan-review` refuses an approving verdict (exit 2) while a shortlisted goal or "
+                  "record is unanswered, a question this goal raised is open, or the reviewer names a conflict; "
+                  "`phase_report.py end research` and `start plan` refuse the same",
+     "condition": "only `contention.mode: off` switches it off; a goal with no `## Footprint` and no `decisions:` "
+                  "line has no candidate; model accuracy is unmeasured"},
+    {"control": "Decision record words stay local", "function": "_goal_check_commit_refusal",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled", "contention.mode"), "settings": (),
+     "mechanism": "`work.py commit` refuses (nothing committed) when the goal's plan, research, acceptance or "
+                  "evidence files repeat a matched record's words",
+     "condition": "sees copied words, not paraphrase; not a raw `git commit` or a comment an agent writes"},
     {"control": "Accepted decision records change only through a person", "function": "_adr_record_refusal",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
      "settings": ("architecture.system_root",),
@@ -168,8 +186,10 @@ ENFORCEMENT_GATES = (
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
      "settings": ("architecture.system_root", "product.decisions_dir"),
      "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) when a decision record the branch added or changed "
-                  "fails a clause of `graph.py check`, or the branch adds a supersession fault the merge base does not "
-                  "have; every other fault is a warning; cannot tell refuses a branch that touches a record folder",
+                  "fails a clause of `graph.py check` (ADRs, PDRs and the goal decisions in the tracked store), or the "
+                  "branch adds a supersession or yearly-archive fault the merge base does not have; every other fault "
+                  "is a warning; cannot tell refuses a branch that touches a record folder; the local, git-ignored "
+                  "goal decisions are never read here",
      "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
                   "`system_root`, `decisions_dir` and the feature registry come from the owning checkout"},
     {"control": "Applicable decision records are answered before a plan passes", "function": "_decision_review_refusal",
@@ -2068,6 +2088,33 @@ def _decision_review_refusal(sdlc_dir, goal, reviewed, route, review_output, run
             "plan-review)" % ("; ".join(problems), hint)), []
 
 
+def _goal_check_review_refusal(sdlc_dir, goal, reviewed, route, review_output, reason, approving):
+    """#2485: "" or why this plan-review verdict may not be recorded: a plan, dossier or `--reason` that repeats a
+    record's words (any verdict), and for an approving one an unanswered candidate, an open question or a conflict the
+    reviewer names."""
+    goal_check = _load("goal_check")
+    plan = pathlib.Path(reviewed).read_text(encoding="utf-8", errors="replace")
+    refusals = goal_check.leak_refusals(sdlc_dir, goal, [
+        ("the plan", plan, False), ("the research dossier", _load("reuse").dossier_text(sdlc_dir, goal), False),
+        ("--reason", reason, False)])
+    if refusals:
+        return "; ".join(refusals)
+    if not approving:
+        return ""
+    text = ""
+    try:
+        if route.get("mechanism") in ("process", "command"):
+            state_of, got = _load("reviewer")._read_receipt(sdlc_dir, goal, "plan_review")
+            text = str(got.get("findings") or "") if state_of == "ok" else ""
+        elif review_output:
+            with open(review_output, "rb") as fh:
+                text = fh.read(1024 * 1024)[:1024 * 1024].decode("utf-8", "replace")
+    except Exception as exc:                # noqa: BLE001 - unreadable reviewer text is not a pass
+        return "the goal check could not read the reviewer's text: %s" % exc
+    refused = goal_check.seam(sdlc_dir, goal, (text,))
+    return "the goal check is not answered, so Plan-Review cannot pass: " + refused if refused else ""
+
+
 def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", run=None, agent_id="",
                        review_output=""):
     """Record a plan-review verdict against the exact plan bytes the reviewer was briefed on (#258).
@@ -2154,6 +2201,10 @@ def record_plan_review(sdlc_dir, config, goal, verdict, plan_sha256, reason="", 
         refusal, answered = _decision_review_refusal(sdlc_dir, goal, reviewed, route, review_output, run or _run)
         if refusal:
             raise ValueError(refusal)
+    refusal = _goal_check_review_refusal(sdlc_dir, goal, reviewed, route, review_output, reason,
+                                         mapped in _PLAN_REVIEW_APPROVING)    # #2485
+    if refusal:
+        raise ValueError(refusal)
     plan_rel = (_relative_posix(main, project_root(sdlc_dir)) if main
                 else _relative_posix(branch, rec["worktree"]))
     command = reviewer.verdict_command(sdlc_dir, goal, "plan_review", route,
@@ -4560,6 +4611,20 @@ def _hs_diff_stop(config, run, path, argv, only):
     return f"REFUSED: {v.reason}" if v.blocked else ""
 
 
+def _goal_check_commit_refusal(sdlc_dir, goal, worktree):
+    """#2485: "" or a refusal naming the record whose words a file about to be committed repeats: the goal's plan,
+    research and acceptance files in the worktree, and its evidence copies."""
+    ref, base = stem(goal), pathlib.Path(worktree) / ".sdlc"
+    paths = []
+    for folder in ("plans", "research", "acceptance"):
+        paths += [base / folder / (ref + ".md"), *sorted((base / folder).glob(ref + "-*.md"))]
+    paths += sorted((base / "evidence" / "goals" / ref).glob("*"))
+    documents = [(p.relative_to(worktree).as_posix(), p.read_text(encoding="utf-8", errors="replace"),
+                  p.parent.name == "acceptance") for p in paths if p.is_file()]
+    refusals = _load("goal_check").leak_refusals(sdlc_dir, goal, documents)
+    return "REFUSED: %s (nothing committed)" % "; ".join(refusals) if refusals else ""
+
+
 def commit(sdlc_dir, config, goal, run=None, message=""):
     """Stage and commit everything in THIS GOAL'S worktree — unless what got staged is a credential.
 
@@ -4601,6 +4666,9 @@ def commit(sdlc_dir, config, goal, run=None, message=""):
         scrub_note, refusal = _load("artifact_paths").scrub_goal(sdlc_dir, path, goal)
     except Exception as exc:                                    # noqa: BLE001 - fail closed: a leak must not ship unchecked
         scrub_note, refusal = "", f"REFUSED: could not check the artifacts for absolute local paths ({exc}) (nothing committed)"
+    if refusal:
+        return refusal
+    refusal = _goal_check_commit_refusal(sdlc_dir, goal, path)   # #2485: before anything is staged
     if refusal:
         return refusal
     run(path, ["git", "add", "-A"])
@@ -5491,6 +5559,9 @@ def _durable_plan_copy(sdlc_dir, config, goal, doc, run, root):
         # #2243: the plan is posted to a public issue, so a home path in it is scrubbed first, as `commit` does
         plan_text = _load("artifact_paths").scrub_text(
             doc.read_bytes().decode("utf-8", errors="replace"), (root, project_root(sdlc_dir)))[0]
+        refusals = _load("goal_check").leak_refusals(sdlc_dir, goal, [("the plan", plan_text, False)])   # #2485
+        if refusals:
+            return "", "durable copy FAILED: %s" % "; ".join(refusals)
         bodies = _plan_copy_bodies(ref, plan_text)
         api = _pr_api_run(run, root)
         have = {}
@@ -5805,11 +5876,65 @@ def _as_record_paths(path, folders, names):
     return found
 
 
+def _goal_decision_faults(sdlc_dir, rec, run, unknown):
+    """#2490: `_decision_link_refusal` for the goal decisions in the worktree's tracked store: (blocking fault messages,
+    None), or (None, the `unknown(why)` refusal). A fault in a yearly archive blocks only when the merge base does not
+    have it, since a fold moves old records. The local record is never read here. No tracked record, no `run` call."""
+    records, path, remote, base = _load("decision_record"), rec["worktree"], rec["remote"], rec["base"]
+    store = os.path.join(path, ".sdlc")
+    goals = [os.path.join(store, "goals"), os.path.join(str(sdlc_dir), "goals")]
+
+    def bound():                              # asked only when the store holds an archive
+        candidates = _load("reuse_candidates")
+        return candidates._load("graph", candidates.GRAPH_SCRIPTS)._archive_bound()
+
+    cannot = report = None
+    try:
+        folder = records.store_folder(sdlc_dir)
+    except records.CannotTell as exc:         # the folder cannot be named, so nor can what "touched" means
+        return None, unknown(exc)
+    try:
+        report = records.report(sdlc_dir, store, goals, bound, outbox=False)
+        if not report.records:
+            return [], None
+    except records.CannotTell as exc:
+        cannot = exc
+    try:
+        touched = _as_record_paths(path, [folder], _branch_paths(path, f"{remote}/{base}", "HEAD", run))
+    except Exception as exc:                  # noqa: BLE001 - an unjudged record change is never pushed
+        return None, unknown(cannot or exc)
+    blocking, warnings, before = [], [], None
+    try:
+        if cannot:
+            raise cannot
+        if any("\ufffd" in name for name in touched):        # it cannot be matched against a record's file
+            raise records.CannotTell("a file name in the goal decision store is not UTF-8")
+        by_path = {one["path"]: one for one in report.records}
+        for fault in report.faults:
+            one = by_path[fault.paths[0]]
+            mine = any(one["file"] == name or one["file"].startswith(name + "/") for name in touched)
+            if mine and one["archived"]:
+                if before is None:
+                    merge_base = run(path, ["git", "merge-base", f"{remote}/{base}", "HEAD"])
+                    before = records.store_faults_at(path, merge_base, sdlc_dir, goals, bound)
+                mine = (fault.clause, one["key"]) not in before
+            (blocking if mine else warnings).append(fault.message)
+    except Exception as exc:                  # noqa: BLE001 - as above
+        if touched:
+            return None, unknown(exc)
+        print(f"work: pr: warning: cannot tell, so goal decisions were not checked: "
+              f"{_load('decisions').escaped(str(exc))}", file=sys.stderr)
+    for line in warnings:
+        print(f"work: pr: warning, a goal decision this branch did not break: {line}", file=sys.stderr)
+    return blocking, None
+
+
 def _decision_link_refusal(sdlc_dir, rec, run):
     """#2490: None or the refusal for a branch that breaks a decision link: a fault (`decisions.link_report`) naming a
     record the branch touched, or a supersession fault (clause 4) that the merge base does not have. Every other fault
     is a warning: a goal cannot repair an accepted record through `pr`. Cannot tell refuses a branch that touches a
-    record folder and warns otherwise. No record file, no `run` call."""
+    record folder and warns otherwise. No record file, no `run` call. The goal decisions in the tracked store are judged
+    first (`_goal_decision_faults`): most repositories that keep them have no ADR or PDR."""
     decisions = _load("decisions")
     path, remote, base = rec["worktree"], rec["remote"], rec["base"]
     tail = f" (nothing pushed). Unattended: run `git fetch {remote}`, then park the goal; do not retry."
@@ -5818,6 +5943,9 @@ def _decision_link_refusal(sdlc_dir, rec, run):
         return (f"REFUSED: cannot tell whether this branch breaks a decision link: "
                 f"{decisions.escaped(str(why))}{tail}")
 
+    goal_faults, refusal = _goal_decision_faults(sdlc_dir, rec, run, unknown)
+    if refusal or goal_faults:
+        return refusal or f"REFUSED: this branch breaks a decision link: {'; '.join(goal_faults)}{tail}"
     cannot, folders = None, []
     try:
         folders = [folder for _, folder in decisions.record_folders(sdlc_dir, path)[0]]
@@ -10346,6 +10474,15 @@ def _contention_merge_hold(sdlc_dir, config, goal, stage, rec, run):
         return None
 
 
+def _goal_check_merge_hold(sdlc_dir, config, goal, rec):
+    """#2485: the hold line while a goal check question naming this goal is unanswered. Independent of the overlap
+    hold, its mode `shadow` and its footprint."""
+    try:
+        return _load("goal_check").merge_hold(sdlc_dir, config, goal, rec["pr"])
+    except Exception as exc:                        # noqa: BLE001 - cannot tell: hold
+        return "PR #%s opened — held: the goal check could not be read: %s" % (rec["pr"], exc)
+
+
 def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
     """Three questions in the order that matters: may we merge, should we, and is anything actually
     enforcing the answer.
@@ -10537,6 +10674,9 @@ def merge(sdlc_dir, config, goal, run=None, sleep=time.sleep):
     review_hold = _independent_review_hold(sdlc_dir, goal, rec["pr"], (ci["head_sha"] or "").strip())
     if review_hold:
         return f"PARK: holding PR #{rec['pr']}: {review_hold}"
+    question_hold = _goal_check_merge_hold(sdlc_dir, config, goal, rec)     # #2485
+    if question_hold:
+        return question_hold
     contention_hold = _contention_merge_hold(sdlc_dir, config, goal, "merge", rec, run)     # #544
     if contention_hold:                              # not a PARK: the PR waits for the earlier goal
         return contention_hold

@@ -44,6 +44,9 @@ except the `QualityAttribute` slug below.
 - `Repo:<repo>`
 - `Feature:<repo>#<unit name>`
 - `<ADR|PDR>:<repo>/file/<file name>` for a file in a record folder that is not named as a record
+- `GoalDecision:<repo>/file/<hash>` for a goal decision file that is not named as a record (the name is not shown),
+  `GoalDecision:<repo>/archive-<year>.json` for an archive that cannot be read, and
+  `GoalDecision:<repo>/archive-<year>.json/file/<index>` for an entry in one that has no record id
 - `Requirement:<repo>#<issue>/FR-<n>`
 - `QualityScenario:<repo>#<issue>/<slug>`
 - `QualityAttribute:<slug>`
@@ -55,7 +58,8 @@ The `<slug>` of a `QualityAttribute` id must be one of `performance_efficiency`,
 
 `graph.py` marks a decision node with `unplaced` (badly linked), `unread` (the file was not read), `incomplete`
 (a required attribute is missing; the validator then does not demand it, and still checks every attribute present)
-and `no_successor` (the record says `superseded` and nothing supersedes it, so `status` is left out).
+and `no_successor` (the record says `superseded` and nothing supersedes it, so `status` is left out). It never fills
+`choice`, `reason` or `status` on a `GoalDecision` ([what it reads](knowledge-graph.md#goal-decisions-in-the-graph)).
 
 ## Node attributes
 

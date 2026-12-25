@@ -116,36 +116,90 @@ def _declared_entries(values):
     return [v for v in bare if v and v.lower() not in _PLACEHOLDERS]
 
 
-def parse_footprint(text):
-    """-> (({"paths": [...], "contracts": [...]} or None), rejection or ""). The LAST `## Footprint` section.
-    None with "" means no section or no entries; a rejection also means no declared list."""
+def section(text):
+    """The lines of the LAST `## Footprint` section, or None when there is none."""
     lines = text.splitlines()
     starts = [i for i, l in enumerate(lines) if l.rstrip() == "## Footprint"]
     if not starts:
-        return None, ""
-    found = {"blast_radius": [], "contracts": []}
-    key = None
+        return None
+    out = []
     for line in lines[starts[-1] + 1:]:
         if line.startswith("## "):
             break
+        out.append(line)
+    return out
+
+
+def _entries(lines):
+    """(paths, contracts) as declared, before any entry is judged."""
+    found = {"blast_radius": [], "contracts": []}
+    key = None
+    for line in lines:
         s = line.strip()
         if s.endswith(":") and s[:-1] in found:
             key = s[:-1]
         elif s.startswith("- ") and key:
             found[key].append(s[2:].strip())
-    paths, contracts = _declared_entries(found["blast_radius"]), _declared_entries(found["contracts"])
+    return _declared_entries(found["blast_radius"]), _declared_entries(found["contracts"])
+
+
+def _reject_contract(entry):
+    return "" if _CONTRACT_RE.fullmatch(entry) else "contract name %r" % entry
+
+
+def parse_footprint(text):
+    """-> (({"paths": [...], "contracts": [...]} or None), rejection or ""). The LAST `## Footprint` section.
+    None with "" means no section or no entries; a rejection also means no declared list."""
+    lines = section(text)
+    if lines is None:
+        return None, ""
+    paths, contracts = _entries(lines)
     if len(paths) + len(contracts) > MAX_ENTRIES:
         return None, "more than %d entries" % MAX_ENTRIES
-    for entry in paths:
-        why = _reject_path(entry)
+    for why in [_reject_path(e) for e in paths] + [_reject_contract(e) for e in contracts]:
         if why:
             return None, why
-    for entry in contracts:
-        if not _CONTRACT_RE.fullmatch(entry):
-            return None, "contract name %r" % entry
     if not (paths or contracts):
         return None, ""
     return {"paths": paths, "contracts": contracts}, ""
+
+
+def valid_footprint(text):
+    """#2485: -> (footprint or None, reasons). `parse_footprint`'s rules, but a bad entry is dropped and named
+    instead of rejecting the list, and over MAX_ENTRIES the first MAX_ENTRIES are kept."""
+    lines = section(text)
+    if lines is None:
+        return None, []
+    paths, contracts = _entries(lines)
+    reasons = []
+    if len(paths) + len(contracts) > MAX_ENTRIES:
+        reasons.append("entries past %d" % MAX_ENTRIES)
+        paths = paths[:MAX_ENTRIES]
+        contracts = contracts[:MAX_ENTRIES - len(paths)]
+    kept = []
+    for entries, reject in ((paths, _reject_path), (contracts, _reject_contract)):
+        reasons += [why for why in map(reject, entries) if why]
+        kept.append([e for e in entries if not reject(e)])
+    if not (kept[0] or kept[1]):
+        return None, reasons
+    return {"paths": kept[0], "contracts": kept[1]}, reasons
+
+
+_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,200}")
+
+
+def parse_goal_lines(text):
+    """#2485: {"outcome": str, "decisions": [id]} from the single `outcome:` and `decisions:` lines of the LAST
+    `## Footprint` section. Never bullets, so an install without this reads nothing from them."""
+    out = {"outcome": "", "decisions": []}
+    for line in section(text) or ():
+        key, colon, value = line.strip().partition(":")
+        if colon and key == "outcome":
+            out["outcome"] = value.strip()[:500]
+        elif colon and key == "decisions":
+            ids = [v.strip().strip("`") for v in value.split(",")]
+            out["decisions"] = [v for v in ids if _ID_RE.fullmatch(v) and v.lower() not in _PLACEHOLDERS]
+    return out
 
 
 def filter_shared(paths, shared):
@@ -451,7 +505,7 @@ def _in_flight(sdlc, source, session_goals, cache):
     return out
 
 
-def _rival(sdlc, cfg, source, stem, row, cache, cached):
+def _rival(sdlc, cfg, source, stem, row, cache, cached, read=None):
     """What is known about one in-flight goal, or None when it has no declared list."""
     goal = row["ref"]
     rec = load_record(sdlc, goal)
@@ -462,7 +516,7 @@ def _rival(sdlc, cfg, source, stem, row, cache, cached):
                        else read_comment(source, goal))
         except Exception as exc:                # noqa: BLE001
             _say("could not read the footprint comment of %s: %s" % (_name(stem), exc))
-    local = declared(sdlc, goal)
+    local = (read or declared)(sdlc, goal)
     if local is None and comment and (comment["paths"] or comment["contracts"]):
         local = {"paths": comment["paths"], "contracts": comment["contracts"]}
     if local is None:

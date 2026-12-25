@@ -1633,6 +1633,46 @@
       "risk": "low"
     },
     {
+      "path": "skills/sigma-loop/scripts/goal_check.py",
+      "function": "_create_question",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "contention.mode not `off` (default `shadow`, so on by default); reached only when a goal check at `phase_report.py`, `work.py` or `phase_gate.py` accepts a judged conflict; exclusive create of one question file under .sdlc/state/goal-check/ in the primary checkout, after a symlink refusal",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/goal_check.py",
+      "function": "_prune",
+      "rule": "fs-remove",
+      "count": 2,
+      "gate": "contention.mode not `off`; reached only from `remember`; of .sdlc/state/goal-check/ files unchanged for 90 days: unlinks answers and saved footprints of a goal with no open question, and moves resolved question files to .sdlc/state/goal-check-resolved/ (never deleted); after a symlink refusal",
+      "risk": "high"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/goal_check.py",
+      "function": "_prune",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "contention.mode not `off`; reached only from `remember`; creates .sdlc/state/goal-check-resolved/ before a resolved question file is moved into it, after a symlink refusal",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/goal_check.py",
+      "function": "_update_question",
+      "rule": "fs-write",
+      "count": 1,
+      "gate": "explicit `goal_check.py resolve` with --reason on an existing open question; rewrites that one file under .sdlc/state/goal-check/ after a symlink refusal",
+      "risk": "medium"
+    },
+    {
+      "path": "skills/sigma-loop/scripts/goal_check.py",
+      "function": "remember",
+      "rule": "fs-write",
+      "count": 2,
+      "gate": "contention.mode not `off` (default `shadow`, so on by default) and the goal has a declared footprint; writes only .sdlc/state/goal-check/footprint~<goal>.json after a symlink refusal",
+      "risk": "medium"
+    },
+    {
       "path": "skills/sigma-loop/scripts/goal_python.py",
       "function": "_build",
       "rule": "fs-remove",
