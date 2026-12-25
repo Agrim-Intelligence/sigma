@@ -927,6 +927,14 @@ def brief(sdlc_dir, goal, phase, artifact="", repo_root=".", source=None):
             parts.append(_load("review_tests").facts(sdlc_dir, goal))
         except Exception as exc:                      # noqa: BLE001 - the brief is fail-open
             parts.append("## Test-trust facts\n- unreachable (%s)" % type(exc).__name__)
+        # #2492: functions the goal added that look like existing ones. A list for the reviewer, never a finding,
+        # nothing when there is nothing to say, and one line when it could not be worked out.
+        try:
+            resembling = _load("reuse_resemble").section(sdlc_dir, number or goal)
+        except Exception as exc:                      # noqa: BLE001 - the brief is fail-open
+            resembling = "## Resemblance\nresemblance unavailable: %s" % type(exc).__name__
+        if resembling:
+            parts.append(resembling)
 
     if phase == "pr-review":
         exception = _test_first_exception(sdlc_dir, goal)
