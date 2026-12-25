@@ -431,3 +431,12 @@ def test_a_young_tombstone_is_kept_for_its_grace_window(sdlc, tmp_path):
     made = _files(sdlc, "10", age=time.time(), families=("sealed/{g}.retired.json",))
     _sweep(tmp_path)
     assert made[0].exists()
+
+
+def test_late_phase_cost_row_does_not_unclose_a_done_goal(sdlc, tmp_path):
+    """#395: a phase `end` after `record done` writes a local spend record; the goal stays terminal."""
+    _log(sdlc, "11", ("claimed", {}), ("recorded", {"result": "done"}),
+         ("phase_cost", {"phase": "retro"}), ("model_choice", {"model": "sonnet"}))
+    made = _files(sdlc, "11")
+    _sweep(tmp_path)
+    assert not any(p.exists() for p in made)

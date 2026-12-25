@@ -367,6 +367,7 @@ Settings live in `.sdlc/config.json`, which `/sigma-init` writes for you. The on
 | `work.enabled` | on | One worktree, branch and pull request per goal. |
 | `work.auto_merge` | `"off"` | `"protected"` or `"always"` lets the loop merge a clean, reviewed PR. |
 | `budget.max_iterations` / `max_minutes` / `max_tokens` | 20 / 480 / 100,000,000 | Per-run limits on goals, wall-clock time and spend. |
+| `budget.start_headroom_tokens` / `check_at_phase_boundary` | 75,000 / off | No new goal starts with less than this left of `max_tokens` (0 turns it off); `true` also stops an over-budget run before its next phase. |
 | `model_selection` | off | `"auto"` picks a model tier per goal (haiku, sonnet, opus or fable). |
 | `ledger.enabled` | off | A shared, committed record of what each person's loop did. |
 | `ledger.host_alias` / `salt_host_token` | `null` / `false` | Keep the host name hash out of ledger file names, or replace it with a label. |

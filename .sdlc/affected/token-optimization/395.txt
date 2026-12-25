@@ -1,0 +1,5 @@
+tests/test_budget_caps_gesture.py
+tests/test_contract_generation.py
+tests/test_doctor.py
+tests/test_log.py
+tests/test_phase_report.py

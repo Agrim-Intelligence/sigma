@@ -54,7 +54,8 @@ def _sdlc(tmp_path, goals=3, budget=None):
 
 
 def _tokens(limit=1000):
-    return {"max_iterations": 10, "max_tokens": limit}
+    # #395: these ceilings are far below the default start headroom, which is off here.
+    return {"max_iterations": 10, "max_tokens": limit, "start_headroom_tokens": 0}
 
 
 def _start(lp, base, pid):
