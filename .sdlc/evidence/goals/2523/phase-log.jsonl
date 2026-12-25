@@ -29,3 +29,4 @@
 {"actor": "agent", "goal": "2523", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-25T08:14:27.783Z"}
 {"actor": "agent", "goal": "2523", "kind": "agent_done", "phase": "implement", "result": "done", "role": "phase", "thread": "main", "ts": "2026-12-25T08:24:54.510Z"}
 {"actor": "loop", "agent_id": "acebdefddc6195aff", "cost": "unavailable", "goal": "2523", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-25T08:24:54.810Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2523", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-25T08:25:22.720Z"}

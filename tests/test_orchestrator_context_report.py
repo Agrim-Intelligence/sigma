@@ -2248,9 +2248,22 @@ def test_dedup_does_not_mutate_its_input():
     raw = [{"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"x": 1}}},
            {"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"y": 2}}}]
     before = json.loads(json.dumps(raw))
+    ocr.dedup_calls(raw)
+    assert raw == before
+
+
+def test_dedup_merges_nested_cache_counters():
+    raw = [{"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"x": 1}}},
+           {"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"y": 2}}}]
     [call] = ocr.dedup_calls(raw)
     assert call["usage"] == {"cache_creation": {"x": 1, "y": 2}}
-    assert raw == before
+
+
+def test_dedup_merges_nested_cache_counters():
+    raw = [{"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"x": 1}}},
+           {"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"y": 2}}}]
+    [call] = ocr.dedup_calls(raw)
+    assert call["usage"] == {"cache_creation": {"x": 1, "y": 2}}
 
 
 @pytest.mark.parametrize("usage", ["lots", [1], 5])
