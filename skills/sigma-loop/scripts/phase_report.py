@@ -386,7 +386,7 @@ def usage_value(usage, path):
     return value if value >= 0 else None
 
 
-def _merge_usage_into(existing, new):
+def merge_usage_into(existing, new):
     """Deep-merge `new` (a raw `message.usage` dict) into `existing` in place: a leaf overwrites
     only when the new value is not `None` ("latest non-null value for each usage counter"); a
     nested dict (e.g. `cache_creation`) merges key-by-key instead of replacing the whole sub-dict,
@@ -395,25 +395,25 @@ def _merge_usage_into(existing, new):
     carries — not limited to RATE_KIND_USAGE's 7 known paths — so a consumer reading a field
     RATE_KIND_USAGE doesn't track (orchestrator_context_report.py's `peak_context`/`volume_totals`
     read the flat `cache_creation_input_tokens` legacy field, never one of RATE_KIND_USAGE's own
-    nested paths) still sees it merged correctly."""
+    nested paths) still sees it merged correctly. A `new` that is not a dict (a damaged line)
+    adds nothing."""
+    if not isinstance(new, dict):
+        return
     for key, value in new.items():
         if value is None:
             continue
         if isinstance(value, dict) and isinstance(existing.get(key), dict):
-            _merge_usage_into(existing[key], value)
+            merge_usage_into(existing[key], value)
         else:
             existing[key] = value
 
 
-def iter_assistant_turns(path):
+def iter_assistant_turns(path, stats=None):
     """Yield {'ts': norm_ts(...), 'model': str, 'message_id': str|None, 'usage': dict} for each
     RAW real assistant turn in a Claude Code transcript JSONL file — one entry PER LINE, no
-    grouping by `message.id` (a caller that needs turns grouped dedupes its own way: see
-    `_dedup_turns_by_message_id` below for `price_transcript`'s own use, and
-    orchestrator_context_report.py's `dedup_calls` for its different, independently-justified
-    "last full snapshot wins" semantics — the two are deliberately not the same merge rule, so
-    this function stays a single, shared, undeduped source both build on rather than picking a
-    merge rule that would only suit one of them). A line counts only when type=='assistant' AND
+    grouping by `message.id` (a caller that needs turns grouped does so itself, with
+    `merge_usage_into`: see `_dedup_turns_by_message_id` below and
+    orchestrator_context_report.py's `dedup_calls`). A line counts only when type=='assistant' AND
     message.role=='assistant' (the same assistant-line filter a downstream transcript
     reader uses) — `<synthetic>`-model lines (locally-synthesized error
     placeholders) are excluded, matching that same module. A malformed line is skipped, never
@@ -429,14 +429,22 @@ def iter_assistant_turns(path):
     `timestamp` was previously only truthiness-guarded (`if not ts: continue`), so a TRUTHY
     non-string value (a JSON number, bool, or non-empty list/dict) reached `norm_ts`'s `.strip()`
     and crashed with AttributeError — reachable from this module's own `price_transcript`/`cmd_end`
-    path and, additively, from orchestrator_context_report.py's `iter_raw_assistant_calls`."""
+    path and, additively, from orchestrator_context_report.py's `iter_raw_assistant_calls`.
+
+    `stats` (#2523), when given, is a dict with `files` and `lines` counters that this adds to: a
+    file that raises OSError, and each line `_read_turn` calls bad. Without it nothing is counted,
+    which is what every pricing caller here does."""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for raw_line in fh:
-                turn = assistant_turn(raw_line)
+                turn, bad = _read_turn(raw_line)
+                if bad and stats is not None:
+                    stats["lines"] += 1
                 if turn is not None:
                     yield turn
     except OSError:
+        if stats is not None:
+            stats["files"] += 1
         return
 
 
@@ -444,33 +452,44 @@ def assistant_turn(raw_line):
     """One transcript line -> `iter_assistant_turns`' turn dict, or None when the line is not a
     real assistant turn or is malformed. Split out (#2026) so the context meter applies the same
     line rule to a bounded tail that this module applies to a whole file."""
+    return _read_turn(raw_line)[0]
+
+
+def _read_turn(raw_line):
+    """(turn or None, bad). `bad` (#2523) marks a non-blank line something is missing from: not a
+    JSON object, an assistant line (not `<synthetic>`) with no model or no timestamp, or one whose
+    usage is present and is not an object (its turn is still returned)."""
     raw_line = raw_line.strip()
     if not raw_line:
-        return None
+        return None, False
     try:
         obj = json.loads(raw_line)
     except ValueError:
-        return None
-    if not isinstance(obj, dict) or obj.get("type") != "assistant":
-        return None
+        return None, True
+    if not isinstance(obj, dict):
+        return None, True
+    if obj.get("type") != "assistant":
+        return None, False
     message = get_dict(obj, "message")
     if message is None or message.get("role") != "assistant":
-        return None
+        return None, False
     model = get_str(message, "model")
-    if not model or model == _SYNTHETIC_MODEL:
-        return None
+    if model == _SYNTHETIC_MODEL:
+        return None, False
     ts = get_str(obj, "timestamp")
-    if not ts:
-        return None
+    if not model or not ts:
+        return None, True
+    usage = message.get("usage")
+    bad = usage is not None and not isinstance(usage, dict)
     return {"ts": norm_ts(ts), "model": model, "message_id": get_str(message, "id"),
-            "usage": message.get("usage") or {}}
+            "usage": usage or {}}, bad
 
 
 def _dedup_turns_by_message_id(turns):
     """Group raw `iter_assistant_turns` entries sharing a real string `message_id` into one turn
     per id — Claude writes progressive usage snapshots under one id, and summing every one of them
     independently would double/triple-count the same turn's cost (#2515). Per group: earliest
-    timestamp, last model, latest non-null value for each usage counter via `_merge_usage_into`
+    timestamp, last model, latest non-null value for each usage counter via `merge_usage_into`
     (never a whole-snapshot replacement — an earlier snapshot's field absent from the last one,
     e.g. `server_tool_use`, must survive; see `test_claude_progressive_usage_lines_count_once_by_
     message_id`). A missing/non-string id is never grouped with another line, same rule
@@ -494,7 +513,7 @@ def _dedup_turns_by_message_id(turns):
         else:
             entry["ts"] = min(entry["ts"], turn["ts"])
             entry["model"] = turn["model"]
-        _merge_usage_into(entry["usage"], turn["usage"])
+        merge_usage_into(entry["usage"], turn["usage"])
     return [groups[key] for key in order]
 
 

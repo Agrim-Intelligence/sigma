@@ -1,0 +1,561 @@
+{
+ "collected_on": "2026-12-25",
+ "source": "cloud session list and session result events (total_cost_usd, modelUsage, subagent_stats), read only; list prices from skills/sigma-loop/rates/anthropic_list_prices.csv",
+ "limits": [
+  "Totals are the host's own cumulative session totals, read from the last result event. That they survive a process restart, and that the rate card matches the host figure, were each checked directly on one session only. The never-decreases check covers only the result events read (at least two per session, or all of them).",
+  "Repricing uses per-model session totals at the base price tier, so it is a lower bound for a model with a long-prompt price.",
+  "Cause split and role split were not collected. They need every event of every session paged, per-call assistant events carry only a partial streaming output count, and whether subagent events are returned with their parent is unverified. This is not a claim that the source lacks them.",
+  "Supervisor sessions are excluded. Unfinished, running and deleted sessions are absent. Sessions for other repositories are excluded. A session whose title does not match the rule (for example one naming a stage) is excluded.",
+  "Subagent counts are the highest value of a counter seen in the results read. The counter reads 0 after some restarts, so a count is a floor.",
+  "List price, not a bill. A small recent sample from one repository, not representative."
+ ],
+ "sample_size": 29,
+ "date_from": "2026-12-23",
+ "date_to": "2026-12-25",
+ "not_readable": 0,
+ "total_decreased": 0,
+ "sessions": [
+  {
+   "goal": 619,
+   "date": "2026-12-25",
+   "host_cost_usd": 12.478734,
+   "repriced_usd": 12.478734,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 41322,
+     "output": 241168,
+     "cache_read": 32509341,
+     "cache_write_5m": 1431027,
+     "cache_write_1h": 788977
+    }
+   },
+   "subagents": 16
+  },
+  {
+   "goal": 116,
+   "date": "2026-12-24",
+   "host_cost_usd": 1.743961,
+   "repriced_usd": 1.743961,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 1822,
+     "output": 35570,
+     "cache_read": 5386422,
+     "cache_write_5m": 75350,
+     "cache_write_1h": 164400
+    }
+   },
+   "subagents": 1
+  },
+  {
+   "goal": 2532,
+   "date": "2026-12-25",
+   "host_cost_usd": 19.749956,
+   "repriced_usd": 19.749957,
+   "lower_bound": true,
+   "models": {
+    "claude-haiku-5-5": {
+     "input": 72609,
+     "output": 4633,
+     "cache_read": 0,
+     "cache_write_5m": 0,
+     "cache_write_1h": 0
+    },
+    "claude-sonnet-5-6": {
+     "input": 109706,
+     "output": 356327,
+     "cache_read": 50149306,
+     "cache_write_5m": 2756961,
+     "cache_write_1h": 1012591
+    }
+   },
+   "subagents": 2
+  },
+  {
+   "goal": 2521,
+   "date": "2026-12-24",
+   "host_cost_usd": 8.342964,
+   "repriced_usd": 8.198363,
+   "lower_bound": true,
+   "models": {
+    "claude-haiku-5-5": {
+     "input": 52,
+     "output": 3688,
+     "cache_read": 3031728,
+     "cache_write_5m": 174435,
+     "cache_write_1h": 0
+    },
+    "claude-opus-5-6": {
+     "input": 56,
+     "output": 2843,
+     "cache_read": 3618864,
+     "cache_write_5m": 200906,
+     "cache_write_1h": 0
+    },
+    "claude-sonnet-5-6": {
+     "input": 20143,
+     "output": 120720,
+     "cache_read": 15358519,
+     "cache_write_5m": 758334,
+     "cache_write_1h": 419958
+    }
+   },
+   "subagents": 6
+  },
+  {
+   "goal": 2533,
+   "date": "2026-12-24",
+   "host_cost_usd": 2.583892,
+   "repriced_usd": 2.583892,
+   "lower_bound": true,
+   "models": {
+    "claude-haiku-5-5": {
+     "input": 36363,
+     "output": 3154,
+     "cache_read": 0,
+     "cache_write_5m": 0,
+     "cache_write_1h": 0
+    },
+    "claude-sonnet-5-6": {
+     "input": 3748,
+     "output": 43405,
+     "cache_read": 6333747,
+     "cache_write_5m": 182212,
+     "cache_write_1h": 262057
+    }
+   },
+   "subagents": 1
+  },
+  {
+   "goal": 2519,
+   "date": "2026-12-24",
+   "host_cost_usd": 10.590802,
+   "repriced_usd": 10.590802,
+   "lower_bound": true,
+   "models": {
+    "claude-haiku-5-5": {
+     "input": 75443,
+     "output": 4416,
+     "cache_read": 0,
+     "cache_write_5m": 0,
+     "cache_write_1h": 0
+    },
+    "claude-sonnet-5-6": {
+     "input": 233547,
+     "output": 183415,
+     "cache_read": 37067533,
+     "cache_write_5m": 984293,
+     "cache_write_1h": 528080
+    }
+   },
+   "subagents": 0
+  },
+  {
+   "goal": 2493,
+   "date": "2026-12-24",
+   "host_cost_usd": 6.185695,
+   "repriced_usd": 6.185695,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 51950,
+     "output": 162350,
+     "cache_read": 13840723,
+     "cache_write_5m": 838742,
+     "cache_write_1h": 244342
+    }
+   },
+   "subagents": 5
+  },
+  {
+   "goal": 2493,
+   "date": "2026-12-24",
+   "host_cost_usd": 0.393069,
+   "repriced_usd": 0.393069,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 14,
+     "output": 1922,
+     "cache_read": 644414,
+     "cache_write_5m": 0,
+     "cache_write_1h": 77345
+    }
+   },
+   "subagents": 0
+  },
+  {
+   "goal": 2485,
+   "date": "2026-12-25",
+   "host_cost_usd": 25.980629,
+   "repriced_usd": 25.980629,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 10586,
+     "output": 462125,
+     "cache_read": 69681346,
+     "cache_write_5m": 3789877,
+     "cache_write_1h": 1223845
+    }
+   },
+   "subagents": 19
+  },
+  {
+   "goal": 2492,
+   "date": "2026-12-24",
+   "host_cost_usd": 18.62788,
+   "repriced_usd": 18.62788,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 641,
+     "output": 319502,
+     "cache_read": 53635962,
+     "cache_write_5m": 2615004,
+     "cache_write_1h": 882618
+    }
+   },
+   "subagents": 12
+  },
+  {
+   "goal": 2491,
+   "date": "2026-12-24",
+   "host_cost_usd": 15.085643,
+   "repriced_usd": 15.085643,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 4832,
+     "output": 226918,
+     "cache_read": 37541128,
+     "cache_write_5m": 2566868,
+     "cache_write_1h": 658879
+    }
+   },
+   "subagents": 14
+  },
+  {
+   "goal": 2490,
+   "date": "2026-12-25",
+   "host_cost_usd": 39.744869,
+   "repriced_usd": 39.744869,
+   "lower_bound": false,
+   "models": {
+    "claude-opus-5-6": {
+     "input": 124,
+     "output": 111335,
+     "cache_read": 10570570,
+     "cache_write_5m": 1399325,
+     "cache_write_1h": 0
+    },
+    "claude-sonnet-5-6": {
+     "input": 104159,
+     "output": 532443,
+     "cache_read": 84638711,
+     "cache_write_5m": 3239889,
+     "cache_write_1h": 1577648
+    }
+   },
+   "subagents": 6
+  },
+  {
+   "goal": 681,
+   "date": "2026-12-24",
+   "host_cost_usd": 21.981201,
+   "repriced_usd": 21.981201,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 15325,
+     "output": 395739,
+     "cache_read": 49301206,
+     "cache_write_5m": 4347781,
+     "cache_write_1h": 548397
+    }
+   },
+   "subagents": 10
+  },
+  {
+   "goal": 2508,
+   "date": "2026-12-24",
+   "host_cost_usd": 7.169746,
+   "repriced_usd": 7.169746,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 3505,
+     "output": 116580,
+     "cache_read": 19556096,
+     "cache_write_5m": 994956,
+     "cache_write_1h": 388484
+    }
+   },
+   "subagents": 8
+  },
+  {
+   "goal": 2506,
+   "date": "2026-12-24",
+   "host_cost_usd": 17.383981,
+   "repriced_usd": 17.383981,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 7657,
+     "output": 214468,
+     "cache_read": 36983108,
+     "cache_write_5m": 3174269,
+     "cache_write_1h": 897501
+    }
+   },
+   "subagents": 8
+  },
+  {
+   "goal": 2505,
+   "date": "2026-12-24",
+   "host_cost_usd": 10.266758,
+   "repriced_usd": 10.266758,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 6572,
+     "output": 216477,
+     "cache_read": 24162138,
+     "cache_write_5m": 1760625,
+     "cache_write_1h": 317767
+    }
+   },
+   "subagents": 9
+  },
+  {
+   "goal": 2484,
+   "date": "2026-12-24",
+   "host_cost_usd": 23.627645,
+   "repriced_usd": 23.627645,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 10139,
+     "output": 285554,
+     "cache_read": 49745039,
+     "cache_write_5m": 5428747,
+     "cache_write_1h": 551364
+    }
+   },
+   "subagents": 10
+  },
+  {
+   "goal": 2511,
+   "date": "2026-12-24",
+   "host_cost_usd": 5.891776,
+   "repriced_usd": 5.891776,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 4557,
+     "output": 85513,
+     "cache_read": 16792518,
+     "cache_write_5m": 743832,
+     "cache_write_1h": 372175
+    }
+   },
+   "subagents": 7
+  },
+  {
+   "goal": 2509,
+   "date": "2026-12-24",
+   "host_cost_usd": 14.720546,
+   "repriced_usd": 14.720546,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 7159,
+     "output": 250618,
+     "cache_read": 40770054,
+     "cache_write_5m": 2121358,
+     "cache_write_1h": 704912
+    }
+   },
+   "subagents": 11
+  },
+  {
+   "goal": 535,
+   "date": "2026-12-24",
+   "host_cost_usd": 19.522882,
+   "repriced_usd": 19.522882,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 6708,
+     "output": 240373,
+     "cache_read": 36561767,
+     "cache_write_5m": 4544190,
+     "cache_write_1h": 522271
+    }
+   },
+   "subagents": 11
+  },
+  {
+   "goal": 2504,
+   "date": "2026-12-23",
+   "host_cost_usd": 6.446951,
+   "repriced_usd": 6.446951,
+   "lower_bound": true,
+   "models": {
+    "claude-haiku-5-5": {
+     "input": 36971,
+     "output": 1118,
+     "cache_read": 0,
+     "cache_write_5m": 0,
+     "cache_write_1h": 0
+    },
+    "claude-sonnet-5-6": {
+     "input": 4045,
+     "output": 105019,
+     "cache_read": 19516115,
+     "cache_write_5m": 736091,
+     "cache_write_1h": 398144
+    }
+   },
+   "subagents": 8
+  },
+  {
+   "goal": 2503,
+   "date": "2026-12-23",
+   "host_cost_usd": 7.866344,
+   "repriced_usd": 7.866344,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 4643,
+     "output": 146445,
+     "cache_read": 22657487,
+     "cache_write_5m": 876907,
+     "cache_write_1h": 483648
+    }
+   },
+   "subagents": 9
+  },
+  {
+   "goal": 2482,
+   "date": "2026-12-24",
+   "host_cost_usd": 23.545893,
+   "repriced_usd": 23.545893,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 9707,
+     "output": 387468,
+     "cache_read": 57826789,
+     "cache_write_5m": 4136704,
+     "cache_write_1h": 881840
+    }
+   },
+   "subagents": 13
+  },
+  {
+   "goal": 2488,
+   "date": "2026-12-24",
+   "host_cost_usd": 24.859391,
+   "repriced_usd": 24.859391,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 9805,
+     "output": 487063,
+     "cache_read": 67404967,
+     "cache_write_5m": 3536948,
+     "cache_write_1h": 1096571
+    }
+   },
+   "subagents": 15
+  },
+  {
+   "goal": 2497,
+   "date": "2026-12-23",
+   "host_cost_usd": 4.433135,
+   "repriced_usd": 4.433135,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 2368,
+     "output": 49014,
+     "cache_read": 13136193,
+     "cache_write_5m": 464992,
+     "cache_write_1h": 365540
+    }
+   },
+   "subagents": 7
+  },
+  {
+   "goal": 2487,
+   "date": "2026-12-23",
+   "host_cost_usd": 10.912117,
+   "repriced_usd": 10.912117,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 4487,
+     "output": 130865,
+     "cache_read": 33760624,
+     "cache_write_5m": 1021158,
+     "cache_write_1h": 916384
+    }
+   },
+   "subagents": 1
+  },
+  {
+   "goal": 1981,
+   "date": "2026-12-23",
+   "host_cost_usd": 18.378877,
+   "repriced_usd": 18.378877,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 6731,
+     "output": 275344,
+     "cache_read": 45967699,
+     "cache_write_5m": 2260599,
+     "cache_write_1h": 1340927
+    }
+   },
+   "subagents": 2
+  },
+  {
+   "goal": 544,
+   "date": "2026-12-23",
+   "host_cost_usd": 30.397493,
+   "repriced_usd": 30.397493,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 6083,
+     "output": 474127,
+     "cache_read": 88552168,
+     "cache_write_5m": 3662173,
+     "cache_write_1h": 1908352
+    }
+   },
+   "subagents": 3
+  },
+  {
+   "goal": 665,
+   "date": "2026-12-23",
+   "host_cost_usd": 33.914359,
+   "repriced_usd": 33.91436,
+   "lower_bound": false,
+   "models": {
+    "claude-sonnet-5-6": {
+     "input": 14948,
+     "output": 586213,
+     "cache_read": 93824305,
+     "cache_write_5m": 5486606,
+     "cache_write_1h": 1230847
+    }
+   },
+   "subagents": 4
+  }
+ ]
+}
