@@ -1,0 +1,40 @@
+{
+  "_comment": [
+    "Characters per token by exact model id, measured by evals/chars_per_token.py from session records on one machine.",
+    "A null figure is unmeasured. Advisory only: no gate verdict reads these figures. Re-measure by running that script and editing this file."
+  ],
+  "models": {
+    "claude-haiku-5-5": {
+      "chars_per_token": null,
+      "samples": 0,
+      "provisional": true,
+      "samples_from": "Zero samples: one measurement subagent run made for #2521 yielded no accepted sample (the host adds a total_tokens_reminder attachment between calls), so unmeasured.",
+      "method": "Per interval between two assistant calls in one record: characters of the text tool results / (context tokens of the second call - context tokens of the first - output tokens of the first), pooled over accepted intervals of 6000+ characters. Rejection rules: evals/chars_per_token.py docstring.",
+      "limits": "Mixed tool output, not skill prose; read output carries line-number prefixes; thinking retained in later contexts can bias the subtraction; one machine, one day."
+    },
+    "claude-opus-5-6": {
+      "chars_per_token": 2.56,
+      "samples": 26,
+      "provisional": false,
+      "date_range": [
+        "2026-12-24",
+        "2026-12-24"
+      ],
+      "samples_from": "All 26 from one measurement subagent run made for #2521 (sequential large file reads of this repository), not ordinary work.",
+      "method": "Per interval between two assistant calls in one record: characters of the text tool results / (context tokens of the second call - context tokens of the first - output tokens of the first), pooled over accepted intervals of 6000+ characters. Rejection rules: evals/chars_per_token.py docstring.",
+      "limits": "Mixed tool output, not skill prose; read output carries line-number prefixes; thinking retained in later contexts can bias the subtraction; one machine, one day."
+    },
+    "claude-sonnet-5-6": {
+      "chars_per_token": 2.47,
+      "samples": 13,
+      "provisional": true,
+      "date_range": [
+        "2026-12-24",
+        "2026-12-24"
+      ],
+      "samples_from": "All 13 from ordinary work on #2521: 3 from the orchestrating session, 10 from its phase subagents. No measurement run.",
+      "method": "Per interval between two assistant calls in one record: characters of the text tool results / (context tokens of the second call - context tokens of the first - output tokens of the first), pooled over accepted intervals of 6000+ characters. Rejection rules: evals/chars_per_token.py docstring.",
+      "limits": "Mixed tool output, not skill prose; read output carries line-number prefixes; thinking retained in later contexts can bias the subtraction; one machine, one day."
+    }
+  }
+}

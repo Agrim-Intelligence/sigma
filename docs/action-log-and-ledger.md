@@ -12,10 +12,46 @@ choice, every subagent dispatch. That is a separate, local-only mechanism:
 "action_log": { "enabled": true }
 ```
 
-The code default is off when the key is absent; the config that `/sigma-init` scaffolds turns it on. From then on, `.sdlc/state/log/<goal-stem>.jsonl` fills up with one line per event — millisecond
+The code default is off when the key is absent, with one exception: two spend records, `phase_cost` (one row per
+`phase_report.py end`) and `model_choice` (one per automatic model selection that names a goal), are
+written unless the key is `false`. The config that `/sigma-init` scaffolds turns the full log on. From then on, `.sdlc/state/log/<goal-stem>.jsonl` fills up with one line per event — millisecond
 timestamps, since two slice subagents can write to the same goal's log in the same wave. It's
 gitignored by default (matches the existing `RUNTIME_IGNORES`, no setup needed) and never imported
 by the ledger — the two mechanisms can't leak into each other even if both are on.
+
+`python3 <installed-sigma>/skills/sigma-loop/scripts/phase_report.py cost .sdlc <goal>` prints a goal's cost
+per phase and in total. With the key absent, that and `log.py goal <id>` are the readers that show the two
+records: `log.py slots` and `status` list a goal only once it has a `claimed` row, which needs the key on.
+A stream holding only these two kinds is pruned 90 days after it was last written, by age (a surviving
+goal branch keeps it longer). With `action_log.enabled: true`, `phase_cost` rows are part of the phase log
+that `work.py commit` copies into the goal branch; with the key absent they are left out of it. After
+switching from `true` back to absent, an older branch copy of a phase log is not restored over local rows.
+
+A `phase_cost` row holds `phase`, `model` (observed), `tokens_in`, `tokens_out`, `tokens`, `cost_usd`,
+`reason`, `attempt`, `window`, `agent_id` and the token split: `uncached_input`, `cache_read`,
+`cache_write_5m`, `cache_write_1h`, `first_turn_context` and `turns`. A turn is one Claude message id
+or one Codex request. `first_turn_context` is the first counted turn's full prompt: for Claude,
+uncached input, cache reads and both cache writes; for Codex, its `input_tokens`.
+
+`model`, `tokens_in`, `tokens_out` and the six split fields read `unavailable` when the host did not
+report the value, never `0`; one counted turn without a counter makes that total `unavailable`, not a
+partial sum. `tokens` is different: it sums the readable counts, so it can be a lower bound, and is
+left out when nothing but a missing counter would make it `0`. `cost_usd` is left out when no turn was
+priced. Codex reports no cache-write lifetime, so `cache_write_5m` and `cache_write_1h` are always
+`unavailable` there; `uncached_input` and `cache_read` need every request to report cached input, and a
+rollout with an unreadable usage row gives `unavailable` for every token and turn field. Rows written
+by earlier versions are not rewritten.
+
+Limits:
+
+- `tokens_in` differs by host: Claude excludes cache, Codex includes it.
+- Whether Codex cache-write tokens are part of its input count is unverified.
+- A skipped transcript line (not parseable, or a Claude turn with no model or timestamp; a garbled
+  Codex line) does not mark a total incomplete, so the row can hold a partial sum.
+- An inline phase's `first_turn_context` includes the prior conversation in the same session.
+- A resumed agent's transcript is read whole, so it reports the agent's original first turn.
+- Context compaction can shrink the context part way through a phase.
+- With `action_log.enabled: false` no row is written.
 
 Read it with the `sigma-log` skill (or directly):
 
@@ -89,8 +125,8 @@ a goal's merge commit belongs to that goal alone; a revert of a revert (a re-lan
   one git child. A shallow clone is `unmeasured`. On this repo's own history 26 of the 29 fix commits
   counted were attributed to two or more goals, so per-goal rows still overlap: read `totals` first.
 
-The cost rollup `phase_report.py cost --all` reads the journal (`.sdlc/events/`, `journal.enabled`),
-not this action log. See [Cost per merged goal](running-the-loop.md#cost-per-merged-goal).
+The cost rollup `phase_report.py cost --all` takes prices from the journal (`.sdlc/events/`, `journal.enabled`)
+and reads this action log for which goals merged and for the parks, send-backs and review rounds. See [Cost per merged goal](running-the-loop.md#cost-per-merged-goal).
 
 ## The team ledger (optional, off by default)
 

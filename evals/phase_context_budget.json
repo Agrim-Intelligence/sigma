@@ -3,13 +3,18 @@
     "Instruction payloads measured by evals/phase_context_budget.py against examples/hello-sdlc/.",
     "Each ceiling is a down-only ratchet: measured values cannot exceed it, and it may be no more",
     "than five percent above the current measurement. To shrink a ceiling, change this record only",
-    "after the corresponding prompt/reference reduction is measured. Do not raise it to absorb growth."
+    "after the corresponding prompt/reference reduction is measured. Do not raise it to absorb growth.",
+    "2026-12-24, #2521: land-session added and goal-slot reset, each at the measured value. No prompt",
+    "grew to cause it: goal-slot now counts every file a slot is told to read on every run (it counted",
+    "three files, one of which a slot is not told to read), and land-session was not measured before.",
+    "measured_at and commit below belong to the other ceilings, which are unchanged."
   ],
   "measured_at": "2026-10-18",
   "commit": "2ed837a6988dfc0614cc9c5bf150899c9b0df6ac",
   "phases": {
     "orchestrator": {"ceiling": {"words": 19527, "est_tokens": 32422}},
-    "goal-slot": {"ceiling": {"words": 7456, "est_tokens": 12453}},
+    "land-session": {"ceiling": {"words": 24052, "est_tokens": 40377}},
+    "goal-slot": {"ceiling": {"words": 19111, "est_tokens": 32226}},
     "research": {"ceiling": {"words": 1958, "est_tokens": 3012}},
     "plan": {"ceiling": {"words": 745, "est_tokens": 1250}},
     "plan-review": {"ceiling": {"words": 2255, "est_tokens": 3661}},

@@ -565,3 +565,75 @@ def test_actionlog_cli_refuses_a_path_traversal_goal_and_writes_nothing_outside_
     assert proc.returncode == 2
     assert "unsafe goal" in proc.stderr
     assert not escaped_path.exists()
+
+
+# --------------------------------------------------------------------- local default-on kinds (#395)
+
+
+def test_local_default_kinds_gate(tmp_path):
+    assert set(getattr(actionlog, "LOCAL_DEFAULT_KINDS", ())) == {"phase_cost", "model_choice"}
+    for name, config, local_written in (
+            ("absent", {}, True), ("empty", {"action_log": {}}, True),
+            ("on", ON, True), ("off", OFF, False)):
+        d = _sdlc(tmp_path / name, config)
+        cost = actionlog.append(d, "158", "phase_cost", "loop", phase="research", attempt="a")
+        choice = actionlog.append(d, "158", "model_choice", "loop", model="sonnet")
+        other = actionlog.append(d, "158", "phase", "loop", phase="research", state="end")
+        assert (cost is not None, choice is not None) == (local_written, local_written), name
+        assert (other is not None) == (name == "on"), name
+
+
+def _cost_row(**fields):
+    return {"kind": "phase_cost", "phase": "research", **fields}
+
+
+def test_cost_summary_counts_an_attempt_once(tmp_path):
+    d = _sdlc(tmp_path, {})
+    path = pathlib.Path(d) / "state" / "log" / "158.jsonl"
+    path.parent.mkdir(parents=True)
+    rows = [
+        _cost_row(attempt="a", tokens="10", cost_usd="1.000000"),
+        _cost_row(attempt="a", reason="stale"),                       # never displaces a priced row
+        _cost_row(attempt="b", phase="plan", reason="unavailable"),
+        _cost_row(attempt="b", phase="plan", tokens="7", reason="no price"),
+        _cost_row(attempt="c", phase="plan", tokens="5", cost_usd="2.000000"),
+        _cost_row(attempt="c", phase="plan", tokens="6", cost_usd="3.000000"),   # equal rank: last
+        _cost_row(attempt="d", phase="review", tokens="nan", cost_usd="oops"),
+        {"kind": "phase", "state": "end", "phase": "research", "attempt": "a", "cost": "$9.00"},
+        {"kind": "phase", "state": "end", "phase": "retro", "cost": "$0.50"},      # older row
+        {"kind": "phase", "state": "start", "phase": "retro", "cost": "$7.00"},
+        # an unmeasured re-run for a window that was priced adds nothing: without an agent id by
+        # its window, with one by the same agent. Another agent's unmeasured row still counts.
+        _cost_row(attempt="e", phase="goal", window="w", agent_id="A", tokens="3", cost_usd="1.000000"),
+        _cost_row(attempt="f", phase="goal", window="w", reason="stale"),
+        _cost_row(attempt="g", phase="goal", agent_id="A", reason="marker gone"),
+        _cost_row(attempt="h", phase="goal", window="w", agent_id="B", reason="no transcript"),
+        # none of these repeats a measurement, so each counts: the same agent in another window or
+        # phase; no agent and no window; another phase's window.
+        _cost_row(attempt="i", phase="goal", window="w2", agent_id="A", reason="no transcript"),
+        _cost_row(attempt="j", phase="implement", agent_id="A", reason="no transcript"),
+        _cost_row(attempt="k", reason="no transcript"),
+        _cost_row(attempt="l", phase="implement", window="w", reason="no transcript"),
+    ]
+    path.write_text("not json\n[1]\n" + "".join(json.dumps(r) + "\n" for r in rows))
+    assert getattr(actionlog, "cost_summary", None) is not None
+    summary = actionlog.cost_summary(d, "158")
+    assert summary["phases"].get("goal") == {"tokens": 3, "usd": 1.0, "priced": 1, "unpriced": 2}
+    assert summary["total"] == {"tokens": 26, "usd": 5.5, "priced": 4, "unpriced": 7}
+    assert summary["phases"]["research"] == {"tokens": 10, "usd": 1.0, "priced": 1, "unpriced": 1}
+    assert summary["phases"]["implement"] == {"tokens": 0, "usd": None, "priced": 0, "unpriced": 2}
+    assert summary["phases"]["plan"] == {"tokens": 13, "usd": 3.0, "priced": 1, "unpriced": 1}
+    text = actionlog.format_cost_summary("158", summary)
+    assert "at least $5.50" in text and "plan" in text
+    assert "no phase cost recorded" in actionlog.format_cost_summary(
+        "159", actionlog.cost_summary(d, "159"))
+
+
+def test_phase_cost_allow_list_keeps_the_split_fields(tmp_path):
+    d = _sdlc(tmp_path, {})
+    split = {"uncached_input": "110", "cache_read": "3640", "cache_write_5m": "240",
+             "cache_write_1h": "530", "first_turn_context": "1330", "turns": "3"}
+    entry = actionlog.safe_append(d, "158", "phase_cost", "loop", phase="research", **split)
+    assert entry is not None, "a split field is not in the allow-list, so the whole row was dropped"
+    on_disk = json.loads(actionlog.log_path(d, "158").read_text().strip())
+    assert {key: on_disk.get(key) for key in split} == split

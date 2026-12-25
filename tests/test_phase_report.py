@@ -113,7 +113,7 @@ REQUIRED_RATE_COLUMNS = ("model", "rate_kind", "usd_per_mtok", "usd_per_request"
                          "effective_from", "effective_to", "source")
 
 
-def _assert_rate_card_shape(csv_path):
+def _assert_rate_card_shape(csv_path, optional=()):
     """The core's rate card is well-formed enough to price a phase.
 
     This matters MORE since #2573/S1-G9's degrade fix than it did before it: a missing card used
@@ -124,7 +124,7 @@ def _assert_rate_card_shape(csv_path):
     """
     with open(csv_path, newline="", encoding="utf-8") as fh:
         cols = csv.DictReader(fh).fieldnames or []
-    assert sorted(cols) == sorted(REQUIRED_RATE_COLUMNS), f"rate card columns: {cols}"
+    assert sorted(cols) == sorted(REQUIRED_RATE_COLUMNS + tuple(optional)), f"rate card columns: {cols}"
 
     rows = pr.load_rate_rows(csv_path)
     assert rows, f"expected at least one row from {csv_path}"
@@ -143,7 +143,8 @@ def _assert_rate_card_shape(csv_path):
 
 
 def test_rate_card_shape_of_the_real_csv():
-    rows = _assert_rate_card_shape(pr.DEFAULT_RATES_CSV)
+    # the SHIPPED card carries the tier column (#2519); a custom `--rates` card need not
+    rows = _assert_rate_card_shape(pr.DEFAULT_RATES_CSV, optional=("min_prompt_tokens",))
     sonnet_input = [r for r in rows if r["model"] == "claude-sonnet-5" and r["rate_kind"] == "input"]
     assert len(sonnet_input) == 2, "sonnet-5 has an intro + standard vintage for input"
     for r in sonnet_input:
@@ -1944,12 +1945,21 @@ def test_phase_report_loads_no_network_capable_sibling_module():
     # `decisions` and `reuse` joined it with #2482: a phase start prints the applicable decision records and `end
     # research` judges the dossier's answers. `decisions` is network-capable through ONE call, `work._default_branch`
     # (`gh api`), made only in a git repository with a remote; `reuse` supplies the dossier text.
+    # `loop` joined it with #395 (the opt-in budget pause), fenced: only `_pause_reason` loads it,
+    # after `budget.check_at_phase_boundary` is found to be `true`. It opens nothing at import; the
+    # heartbeat refresh already executes the same file at every boundary.
     # `goal_check` joined it with #2485: `end research` compares the goal with others. It reads GitHub only for a
     # goal whose dossier has a `## Footprint` or `decisions:` line, never on the banner path.
     # `cost_rollup` joined it with #619: the pure library behind `cost --all`; stdlib only, no I/O.
     assert loaded == {"state", "work", "ledger", "frontmatter", "timing_store", "sources",
-                      "actionlog", "phase_gate", "invocation", "decisions", "reuse", "goal_check",
+                      "actionlog", "phase_gate", "invocation", "decisions", "reuse", "loop", "goal_check",
                       "cost_rollup"}, loaded
+    loop_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+                    for call in ast.walk(fn)
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id == "_load" and call.args
+                    and isinstance(call.args[0], ast.Constant) and call.args[0].value == "loop"}
+    assert loop_callers == {"_pause_reason"}, loop_callers
     sources_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                        for call in ast.walk(fn)
                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
@@ -4161,3 +4171,464 @@ def test_1452_claude_and_unmeasured_phases_write_no_split_fields(tmp_path):
     assert [carries(claude_phases), carries(unmeasured_phases), carries(unreported_phases),
             carries(reported_phases)] == [[False], [False], [False], [True]]
     assert [any(k in e for k in _SPLIT_KEYS_1452) for e in claude_spends] == [False]
+
+
+# --------------------------------------------------------------- #395: the local spend record
+
+
+def _cost_env(tmp_path, agent="abc", lines=None, session="sess-395"):
+    """A fake host transcript store holding one subagent transcript. -> env"""
+    home = tmp_path / "home"
+    subagents = home / ".claude" / "projects" / "-slug" / session / "subagents"
+    subagents.mkdir(parents=True, exist_ok=True)
+    if lines is None:
+        lines = [_assistant_line(input_tokens=1_000_000, output_tokens=1_000_000,
+                                 ts="2099-01-01T00:00:00Z")]
+    _write_transcript(subagents / f"agent-{agent}.jsonl", lines)
+    return {**os.environ, "HOME": str(home), "CLAUDE_CODE_SESSION_ID": session,
+            "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}
+
+
+def _cli(env, *args):
+    return subprocess.run([sys.executable, str(S / "phase_report.py"), *args],
+                          capture_output=True, text=True, env=env)
+
+
+def _log_rows(sdlc, goal="42", kind=None):
+    path = pathlib.Path(sdlc) / "state" / "log" / f"{goal}.jsonl"
+    rows = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+    return [r for r in rows if kind is None or r["kind"] == kind]
+
+
+def test_end_writes_phase_cost_with_journal_off(tmp_path):
+    sdlc = _sdlc(tmp_path, {"journal": {"enabled": False}})
+    env = _cost_env(tmp_path)
+    assert _cli(env, "start", str(sdlc), "42", "research", "--model", "sonnet").returncode == 0
+    ended = _cli(env, "end", str(sdlc), "42", "research", "--agent-id", "abc")
+    assert ended.returncode == 0, ended.stderr
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 1, rows
+    (row,) = rows
+    assert (row["phase"], row["model"]) == ("research", "claude-sonnet-5")
+    assert (row["tokens_in"], row["tokens_out"], row["tokens"]) == ("1000000", "1000000", "2000000")
+    assert float(row["cost_usd"]) == 12.0
+    assert "reason" not in row and row["attempt"]
+    # a model id carrying a newline must not cost the row
+    env = _cost_env(tmp_path, agent="nl", lines=[_assistant_line(
+        model="claude-odd\nmodel", ts="2099-01-01T00:00:00Z")])
+    _cli(env, "start", str(sdlc), "43", "plan")
+    _cli(env, "end", str(sdlc), "43", "plan", "--agent-id", "nl")
+    (odd,) = _log_rows(sdlc, "43", "phase_cost")
+    assert odd["model"] == "claude-odd model" and odd["tokens"] and odd["reason"]
+    assert "cost_usd" not in odd
+
+
+def test_phase_cost_rows_on_every_path(tmp_path):
+    sdlc = _sdlc(tmp_path, {"budget": {"max_codex_raw_tokens": 60},
+                            "action_log": {"enabled": True}})
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    env = {**os.environ, "HOME": str(empty), "CLAUDE_CODE_SESSION_ID": "sess-none",
+           "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}
+    _cli(env, "start", str(sdlc), "42", "implement")
+    assert _cli(env, "step", str(sdlc), "42", "implement", "--num", "1", "--total", "2",
+                "--brief", "t").returncode == 0
+    assert _log_rows(sdlc, kind="phase_cost") == []
+    assert _cli(env, "end", str(sdlc), "42", "implement").returncode == 0
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 1, rows
+    (row,) = rows
+    assert row["reason"] and "cost_usd" not in row and "tokens" not in row
+    kinds = [r["kind"] for r in _log_rows(sdlc)]
+    assert kinds[-2:] == ["phase_cost", "phase"]        # the newest entry stays the phase row
+    assert _log_rows(sdlc, kind="phase")[-1]["attempt"] == row["attempt"]
+    # an uncredited Codex end exits 2 and still records what happened
+    env = {**env, "CODEX_THREAD_ID": "01a03637-7800-7000-8000-000000000001",
+           "CLAUDE_CODE_SESSION_ID": ""}
+    pr.write_marker(sdlc, "43", "research", "sonnet", now=1787616000,
+                    host_model="gpt-5.6-sol", expect_agent_id=True)
+    refused = _cli(env, "end", str(sdlc), "43", "research", "--agent-id",
+                   "01a03637-7800-7000-8000-000000000002")
+    assert refused.returncode == 2, refused.stderr
+    (row,) = _log_rows(sdlc, "43", "phase_cost")
+    assert row["reason"] and "cost_usd" not in row
+
+
+def test_cost_verb_prints_per_phase_and_total(tmp_path):
+    sdlc = _sdlc(tmp_path, {"journal": {"enabled": False}})
+    env = _cost_env(tmp_path)
+    _cli(env, "start", str(sdlc), "42", "research", "--model", "sonnet", "--pid", str(os.getpid()))
+    assert _cli(env, "end", str(sdlc), "42", "research", "--agent-id", "abc",
+                "--pid", str(os.getpid())).returncode == 0
+    # the same attempt ended again from a caller that does not own the marker: unavailable
+    again = _cli(env, "end", str(sdlc), "42", "research", "--pid", "1")
+    assert again.returncode == 0, again.stderr
+    rows = _log_rows(sdlc, kind="phase_cost")
+    assert len(rows) == 2, rows
+    first, second = rows
+    assert first.get("window") and first.get("window") == second.get("window")
+    assert "cost_usd" not in second
+    out = _cli(env, "cost", str(sdlc), "42")
+    assert out.returncode == 0, out.stderr
+    assert "research" in out.stdout and "$12.00" in out.stdout and "at least" not in out.stdout
+    total = [x for x in out.stdout.splitlines() if x.startswith("total")][0]
+    assert "$12.00" in total and "2,000,000" in total
+    assert _cli(env, "cost", str(sdlc), "../x").returncode == 2
+    assert "cost" in _cli(env, "nonsense").stderr
+
+    def total_of(goal):
+        lines = _cli(env, "cost", str(sdlc), goal).stdout.splitlines()
+        return [x for x in lines if x.startswith("total")][0]
+
+    # two agents inside one window are two measurements
+    projects = next((tmp_path / "home" / ".claude" / "projects").rglob("agent-abc.jsonl")).parent
+    (projects / "agent-def.jsonl").write_text((projects / "agent-abc.jsonl").read_text())
+    _cli(env, "start", str(sdlc), "43", "research")
+    for agent in ("abc", "def"):
+        assert _cli(env, "end", str(sdlc), "43", "research", "--agent-id", agent).returncode == 0
+    assert "$24.00" in total_of("43") and "4,000,000" in total_of("43")
+    # the same agent ended again after `record` removed the marker is the same measurement
+    pr.marker_path(sdlc, "43").unlink()
+    assert _cli(env, "end", str(sdlc), "43", "research", "--agent-id", "abc").returncode == 0
+    assert "$24.00" in total_of("43") and "4,000,000" in total_of("43")
+    # a Codex read starts at a time: two windows of one agent, and two agents in one window, are
+    # each separate measurements
+    read = {"source": "codex", "tokens_in": 1, "tokens_out": 1, "cost_usd": None}
+    for agent, epoch in (("t", 100), ("t", 200), ("u", 100)):
+        pr._write_phase_cost(str(sdlc), "44", "research",
+                             {"phase": "research", "ts_start_epoch": epoch}, read, agent)
+    assert _mod("actionlog").cost_summary(str(sdlc), "44")["total"]["tokens"] == 6
+
+
+# --------------------------------------------------------------- #2522: the per-phase token split
+
+_SPLIT_FIELDS_2522 = ("uncached_input", "cache_read", "cache_write_5m", "cache_write_1h",
+                      "tokens_out", "first_turn_context", "turns", "model")
+_SIX_2522 = ("uncached_input", "cache_read", "cache_write_5m", "cache_write_1h",
+             "first_turn_context", "turns")
+_NA = "unavailable"
+#: The hand count of `_turns_2522`: m1 (its second line wins for output), m2, m3.
+_HAND_2522 = {"uncached_input": "110", "cache_read": "3640", "cache_write_5m": "240",
+              "cache_write_1h": "530", "tokens_out": "121", "first_turn_context": "1330",
+              "turns": "3", "model": "claude-sonnet-5", "tokens_in": "110", "tokens": "231"}
+
+
+def _line_2522(mid, inp, read, w5m, w1h, out, ts="2099-01-01T00:00:00Z"):
+    line = _assistant_line(input_tokens=inp, output_tokens=out, cache_read=read, cache_5m=w5m,
+                           cache_1h=w1h, ts=ts)
+    line["message"]["id"] = mid
+    line["message"]["usage"]["cache_creation_input_tokens"] = w5m + w1h
+    return line
+
+
+def _turns_2522():
+    """m1 spans two lines with a growing output count; then m2 and m3."""
+    return [_line_2522("m1", 100, 1000, 200, 30, 5), _line_2522("m1", 100, 1000, 200, 30, 50),
+            _line_2522("m2", 7, 1300, 40, 0, 60), _line_2522("m3", 3, 1340, 0, 500, 11)]
+
+
+def _row_2522(tmp_path, lines, inline=False, config=None):
+    """Run the documented `start` / `end` gesture over a fixture transcript -> the one row."""
+    sdlc = _sdlc(tmp_path, config or {"journal": {"enabled": False}})
+    env = _cost_env(tmp_path, lines=lines)
+    if inline:
+        projects = tmp_path / "home" / ".claude" / "projects" / "-slug"
+        _write_transcript(projects / "sess-395.jsonl", lines)
+    pid = ["--pid", str(os.getpid())]
+    assert _cli(env, "start", str(sdlc), "42", "research", *pid).returncode == 0
+    agent = [] if inline else ["--agent-id", "abc"]
+    ended = _cli(env, "end", str(sdlc), "42", "research", *agent, *pid)
+    assert ended.returncode == 0, ended.stderr
+    (row,) = _log_rows(sdlc, kind="phase_cost")
+    return row
+
+
+def _picked_2522(row):
+    return {key: row.get(key) for key in _HAND_2522}
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["subagent", "inline"])
+def test_phase_cost_row_matches_a_hand_count_of_a_claude_transcript(tmp_path, inline):
+    synthetic = _line_2522("s1", 9999, 9999, 9999, 9999, 9999)
+    synthetic["message"]["model"] = "<synthetic>"
+    lines = _turns_2522() + [synthetic, "not a turn"]
+    if inline:      # an earlier phase's turn in the same session transcript
+        lines.insert(0, _line_2522("m0", 5000, 5000, 5000, 5000, 5000, ts="2000-01-01T00:00:00Z"))
+    assert _picked_2522(_row_2522(tmp_path, lines, inline=inline)) == _HAND_2522
+
+
+_PATHS_2522 = {"input": ("input_tokens",), "output": ("output_tokens",),
+               "cache_read": ("cache_read_input_tokens",),
+               "cache_write_5m": ("cache_creation", "ephemeral_5m_input_tokens"),
+               "cache_write_1h": ("cache_creation", "ephemeral_1h_input_tokens")}
+
+
+def _without_2522(counter, mid):
+    lines = _turns_2522()
+    *parents, leaf = _PATHS_2522[counter]
+    for line in lines:
+        if line["message"]["id"] != mid:
+            continue
+        node = line["message"]["usage"]
+        for key in parents:
+            node = node[key]
+        del node[leaf]
+    return lines
+
+
+def _flat_only_2522():
+    lines = _turns_2522()
+    for line in lines:
+        del line["message"]["usage"]["cache_creation"]
+    return lines
+
+
+def _zeros_2522(without=None):
+    """Three all-zero turns, optionally with one counter deleted from each."""
+    lines = [_line_2522(mid, 0, 0, 0, 0, 0) for mid in ("m1", "m2", "m3")]
+    for line in lines:
+        if without:
+            del line["message"]["usage"][_PATHS_2522[without][0]]
+    return lines
+
+
+_HAND_ZEROS_2522 = {key: "0" for key in _HAND_2522 if key not in ("turns", "model")}
+
+
+def _no_usage_2522():
+    lines = _turns_2522()
+    for line in lines:
+        del line["message"]["usage"]
+    return lines
+
+
+#: case -> (transcript lines, what differs from the hand count; a None value means "no field")
+_MISSING_2522 = {
+    "input-later": (lambda: _without_2522("input", "m3"),
+                    {"uncached_input": _NA, "tokens_in": _NA, "tokens": "228"}),
+    "input-first": (lambda: _without_2522("input", "m1"),
+                    {"uncached_input": _NA, "tokens_in": _NA, "first_turn_context": _NA,
+                     "tokens": "131"}),
+    "output-later": (lambda: _without_2522("output", "m3"), {"tokens_out": _NA, "tokens": "220"}),
+    "output-first": (lambda: _without_2522("output", "m1"), {"tokens_out": _NA, "tokens": "181"}),
+    "read-later": (lambda: _without_2522("cache_read", "m3"), {"cache_read": _NA}),
+    "read-first": (lambda: _without_2522("cache_read", "m1"),
+                   {"cache_read": _NA, "first_turn_context": _NA}),
+    "5m-later": (lambda: _without_2522("cache_write_5m", "m3"), {"cache_write_5m": _NA}),
+    "5m-first": (lambda: _without_2522("cache_write_5m", "m1"),
+                 {"cache_write_5m": _NA, "first_turn_context": _NA}),
+    "1h-later": (lambda: _without_2522("cache_write_1h", "m3"), {"cache_write_1h": _NA}),
+    "1h-first": (lambda: _without_2522("cache_write_1h", "m1"),
+                 {"cache_write_1h": _NA, "first_turn_context": _NA}),
+    "flat-only": (_flat_only_2522,
+                  {"cache_write_5m": _NA, "cache_write_1h": _NA, "first_turn_context": _NA}),
+    "no-usage": (_no_usage_2522,
+                 {**{key: _NA for key in _HAND_2522 if key not in ("turns", "model")},
+                  "tokens": None}),
+    "no-transcript": (lambda: [], {**{key: _NA for key in _HAND_2522}, "tokens": None}),
+    "real-zeros": (_zeros_2522, _HAND_ZEROS_2522),
+    # a zero `tokens` with a counter missing is not a reported zero, so the field is left out
+    "zeros-without-input": (lambda: _zeros_2522("input"),
+                            {**_HAND_ZEROS_2522, "uncached_input": _NA, "tokens_in": _NA,
+                             "first_turn_context": _NA, "tokens": None}),
+    "zeros-without-output": (lambda: _zeros_2522("output"),
+                             {**_HAND_ZEROS_2522, "tokens_out": _NA, "tokens": None}),
+}
+
+
+@pytest.mark.parametrize("case", list(_MISSING_2522))
+def test_phase_cost_row_says_unavailable_for_an_unreported_counter(tmp_path, case):
+    lines, differs = _MISSING_2522[case]
+    row = _row_2522(tmp_path, lines())
+    assert _picked_2522(row) == {**_HAND_2522, **differs}
+    assert set(_SPLIT_FIELDS_2522) <= set(row)
+
+
+def _codex_2522(*records):
+    return [_model_1452("gpt-5.6-sol"), *[_record_1452(10 + i, u) for i, u in enumerate(records)]]
+
+
+_REQUESTS_2522 = (_usage_1452(1000, 900, 200, 0), _usage_1452(1500, 1400, 50, 0))
+_CODEX_HAND_2522 = {"uncached_input": "200", "cache_read": "2300", "cache_write_5m": _NA,
+                    "cache_write_1h": _NA, "tokens_out": "250", "first_turn_context": "1000",
+                    "turns": "2", "model": "gpt-5.6-sol", "tokens_in": "2500", "tokens": "2750"}
+_CODEX_CASES_2522 = {
+    "all-reported": (_codex_2522(*_REQUESTS_2522), {}),
+    "cached-on-one-only": (
+        _codex_2522(_REQUESTS_2522[0], _usage_1452(1500, None, 50, 0)),
+        {"uncached_input": _NA, "cache_read": _NA}),
+    "unreadable-row": (
+        _codex_2522(*_REQUESTS_2522, {"input_tokens": "x", "output_tokens": 1}),
+        {**{key: _NA for key in _CODEX_HAND_2522 if key != "model"}, "tokens": "2750"}),
+}
+
+
+@pytest.mark.parametrize("case", list(_CODEX_CASES_2522))
+def test_phase_cost_row_holds_the_codex_split(tmp_path, case):
+    lines, differs = _CODEX_CASES_2522[case]
+    sdlc, proc, _events = _codex_end_1452(tmp_path, lines)
+    assert proc.returncode == 0, proc.stderr
+    (row,) = _log_rows(sdlc, kind="phase_cost")
+    assert _picked_2522(row) == {**_CODEX_HAND_2522, **differs}
+
+
+@pytest.mark.parametrize("config", [{"journal": {"enabled": False}}, {"project": "no journal key"}],
+                         ids=["journal-off", "journal-absent"])
+def test_phase_cost_split_is_written_with_the_journal_off(tmp_path, config):
+    row = _row_2522(tmp_path, _turns_2522(), config=config)
+    assert {key: row.get(key) for key in _SIX_2522} == {key: _HAND_2522[key] for key in _SIX_2522}
+
+
+# ---- #395: the opt-in budget pause at a phase start -------------------------------------------
+
+def _pause_env():
+    return {**os.environ, "CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": "", "CODEX_SESSION_ID": ""}
+
+
+def _paused_repo(tmp_path, budget, run_block=True):
+    """A repo whose session is over `budget`. With `run_block`, through `loop.py start`. -> sdlc"""
+    sdlc = _sdlc(tmp_path, {"budget": budget, "action_log": {"enabled": True}})
+    if run_block:
+        started = subprocess.run([sys.executable, str(S / "loop.py"), "start", str(sdlc),
+                                  "--session-pid", str(os.getpid())],
+                                 capture_output=True, text=True, env=_pause_env())
+        assert started.returncode == 0, started.stderr
+        marker = sdlc / "state" / "sessions" / f"{os.getpid()}.active"
+        data = json.loads(marker.read_text())
+        data["run"]["tokens"] = 500
+        marker.write_text(json.dumps(data))
+    return sdlc
+
+
+def _start_cli(sdlc, phase):
+    return _cli(_pause_env(), "start", str(sdlc), "42", phase, "--pid", str(os.getpid()))
+
+
+_OVER = {"max_tokens": 100, "check_at_phase_boundary": True}
+
+
+def test_pause_never_refuses_retro_end_or_open_pr(tmp_path):
+    sdlc = _paused_repo(tmp_path, _OVER)
+    paused = _start_cli(sdlc, "research")
+    assert paused.returncode == 3, (paused.stdout, paused.stderr)     # the control: it does pause
+    retro = _start_cli(sdlc, "retro")
+    assert retro.returncode == 0, retro.stderr
+    ended = _cli(_pause_env(), "end", str(sdlc), "42", "research", "--pid", str(os.getpid()))
+    assert ended.returncode == 0, ended.stderr
+    (sdlc / "state" / "work").mkdir(parents=True, exist_ok=True)
+    (sdlc / "state" / "work" / "42.json").write_text(json.dumps({"pr": 7}))
+    opened = _start_cli(sdlc, "research")
+    assert opened.returncode == 0, opened.stderr
+
+
+@pytest.mark.parametrize("value", [None, False, "true", 1])
+def test_pause_is_off_by_default(tmp_path, value):
+    budget = {"max_tokens": 100}
+    if value is not None:
+        budget["check_at_phase_boundary"] = value
+    started = _start_cli(_paused_repo(tmp_path, budget), "research")
+    assert started.returncode == 0, started.stderr
+    assert "PAUSED" not in started.stderr
+
+
+def test_pause_ignores_a_checkout_cursor_without_a_session_run(tmp_path):
+    """A supervised `/sigma-goal` has no session run block; a stale checkout clock must not pause it."""
+    sdlc = _paused_repo(tmp_path, {"max_minutes": 1, "check_at_phase_boundary": True}, run_block=False)
+    (sdlc / "state" / "STATE.md").write_text(
+        "iteration: 0\nrun_iteration: 0\nlast_run: none\nrun_started_at: 1000\n")
+    started = _start_cli(sdlc, "research")
+    assert started.returncode == 0, started.stderr
+    # a session marker with no run block is the same case: the marker alone must not arm the pause
+    marker = sdlc / "state" / "sessions" / f"{os.getpid()}.active"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}")
+    started = _start_cli(sdlc, "research")
+    assert started.returncode == 0, (started.stdout, started.stderr)
+
+
+# --------------------------------------------------------------------------- #2519: current models
+
+#: (release time, input, output, cache read, 5m write, 1h write) per MTok, from the pricing page
+#: read 2026-12-24. Haiku 5.5 is the base (prompt up to 100000) row.
+_NEW_MODELS_2519 = {
+    "claude-opus-5-6": ("2026-12-21 00:00:00", 4.0, 20.0, 0.20, 5.0, 8.0),
+    "claude-sonnet-5-6": ("2026-12-21 00:00:00", 2.0, 10.0, 0.10, 2.50, 4.0),
+    "claude-fable-5-2": ("2026-11-09 00:00:00", 8.0, 40.0, 0.20, 10.0, 16.0),
+    "claude-haiku-5-5": ("2026-10-07 00:00:00", 0.10, 0.50, 0.01, 0.125, 0.20),
+}
+
+
+def _turn(model, ts="2026-12-22 00:00:00", **usage):
+    line = _assistant_line(model=model, **{"input_tokens": 0, "output_tokens": 0, **usage})
+    return {"model": model, "ts": ts, "usage": line["message"]["usage"]}
+
+
+@pytest.mark.parametrize("model", sorted(_NEW_MODELS_2519))
+def test_new_models_have_every_token_rate_2519(model):
+    rows = pr.load_rate_rows()
+    released, *prices = _NEW_MODELS_2519[model]
+    got = [pr.select_rate(rows, model, kind, released) for kind in TOKEN_KINDS]
+    assert [r and r["usd_per_mtok"] for r in got] == prices
+    search = pr.select_rate(rows, model, "web_search", released)
+    assert search is not None and search["usd_per_request"] == 0.01
+
+
+@pytest.mark.parametrize("model,expected", [
+    ("claude-opus-5-6", 37.2), ("claude-sonnet-5-6", 18.6), ("claude-fable-5-2", 74.2),
+    ("claude-haiku-5-5", 4.675),     # a 3M prompt: 0.5 + 2.5 + 0.05 + 0.625 + 1
+])
+def test_new_models_price_a_turn_2519(model, expected):
+    turn = _turn(model, input_tokens=1_000_000, output_tokens=1_000_000, cache_read=1_000_000,
+                 cache_5m=1_000_000, cache_1h=1_000_000)
+    assert pr.price_turn(turn, pr.load_rate_rows()) == pytest.approx(expected)
+
+
+def test_sonnet_5_5_cache_read_price_change_2519():
+    rows = pr.load_rate_rows()
+    got = [pr.select_rate(rows, "claude-sonnet-5-5", "cache_read", ts)["usd_per_mtok"]
+           for ts in ("2026-10-06 23:59:59", "2026-10-07 00:00:00")]
+    assert got == [0.20, 0.10]
+
+
+def test_upkeep_catalog_models_are_priced_2519(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "launcher_2519", ROOT / "skills" / "sigma-loop" / "scripts" / "feature_upkeep_launcher.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    rows = pr.load_rate_rows()
+    now = _now_ts()
+    gaps = [(model, kind) for model in launcher.CATALOG.values() for kind in TOKEN_KINDS
+            if pr.select_rate(rows, model, kind, now) is None]
+    assert gaps == []
+    (tmp_path / "s.jsonl").write_text(json.dumps(_assistant_line(
+        model="claude-haiku-5-5", input_tokens=1000, output_tokens=1000,
+        ts="2026-12-22T00:00:00Z")) + "\n", encoding="utf-8")
+    assert launcher.metered_cost(tmp_path, None) == pytest.approx(0.0006)
+
+
+@pytest.mark.parametrize("usage,expected", [
+    # prompt 100000 is the low tier: the output is not part of the prompt
+    ({"input_tokens": 100_000, "output_tokens": 1_000_000}, 0.01 + 0.50),
+    ({"input_tokens": 100_001, "output_tokens": 1_000_000}, 0.0500005 + 2.50),
+    # 100001 only when input, cache reads and BOTH cache writes are all counted
+    ({"input_tokens": 1, "cache_read": 50_000, "cache_5m": 25_000, "cache_1h": 25_000},
+     (1 * 0.50 + 50_000 * 0.05 + 25_000 * 0.625 + 25_000 * 1.0) / 1e6),
+])
+def test_haiku_long_prompt_tier_2519(usage, expected):
+    rows = pr.load_rate_rows()
+    assert pr.price_turn(_turn("claude-haiku-5-5", **usage), rows) == pytest.approx(expected)
+    # the flat cache-write total repeats the split: counting both would cross the threshold
+    turn = _turn("claude-haiku-5-5", cache_5m=60_000)
+    turn["usage"]["cache_creation_input_tokens"] = 60_000
+    assert pr.price_turn(turn, rows) == pytest.approx(60_000 * 0.125 / 1e6)
+    # a caller that states no prompt length gets the base row
+    assert pr.select_rate(rows, "claude-haiku-5-5", "input", "2026-12-22 00:00:00")["usd_per_mtok"] == 0.10
+
+
+def test_card_without_min_prompt_column_still_prices_2519(tmp_path):
+    card = tmp_path / "rates.csv"
+    lines = [",".join(REQUIRED_RATE_COLUMNS)]
+    lines += [f"claude-x,{kind},1,,2026-01-01 00:00:00,,t" for kind in TOKEN_KINDS]
+    card.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    turn = _turn("claude-x", input_tokens=1_000_000)
+    assert pr.price_turn(turn, pr.load_rate_rows(card)) == pytest.approx(1.0)

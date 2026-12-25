@@ -252,6 +252,89 @@ def _environment_hint(sp, decision, project, command):
     return hint
 
 
+_AFFECTED_ROW = "affected-only verify will select"
+
+
+def _affected_row(sdlc_dir, config):
+    """#2535: would a goal on a `feature/` base run only its related tests in this checkout? -> a row, or None when
+    there is no verify.command or `verify.affected` does not apply. Never red (a full run is still a correct run); a
+    row that is not a `yes` is a WARN. Any failure to check is "could not be checked", never a yes."""
+    command = _block(config, "verify").get("command")
+
+    def row(text, warn=True):
+        out = {"name": _AFFECTED_ROW, "ok": True, "fix": text}
+        if warn:
+            out["level"] = "WARN"
+        return out
+
+    try:
+        conf = _load_loop_script("affected_tests").settings(config)
+        if conf is None:
+            return None
+        if "error" in conf:
+            return row("no: %s; verify runs the full command" % conf["error"])
+        sp = _load_loop_script("shell_policy")
+        sdlc = pathlib.Path(os.path.abspath(sdlc_dir))
+        roots = (sdlc.resolve().parent,)
+        source = sp.verify_decision(sdlc.parent, [command], roots=roots).source
+        if source == "git-local":
+            return row("yes, for a goal on a feature/ base; a run may still run full (its verify line says why)",
+                       warn=False)
+        if source == "environment":
+            affected = _load_loop_script("affected_tests")
+            refusal = affected.environment_problem(                  # the run's own question, with no file picked
+                conf["command"], [], lambda t: sp.affected_refusal(sdlc.parent, t, roots=roots), command)
+            if refusal:
+                return row("no: %s; verify runs the full command (for a missing approval, `doctor.py verify-approval "
+                           "--affected` prints the value for the operator to set)" % refusal)
+            return row("yes, for a goal on a feature/ base under the two environment approvals; a run may still run "
+                       "full, and landing the unit still needs the git-local grant", warn=False)
+        return row("no: no verify trust in this checkout, so `loop.py verify` refuses the command")
+    except Exception as exc:                 # noqa: BLE001 - a partial install is reported, never a yes
+        return row("could not be checked (%s)" % type(exc).__name__)
+
+
+def _verify_affected_approval(sdlc_dir):
+    """#2535 `doctor.py verify-approval --affected [sdlc_dir]`: the SECOND value, for the affected-only command
+    template. Prints the repository, the value and where the template comes from, never the template or the remote
+    URL. Exit 2 when there is no approvable template or no repository identity."""
+    try:
+        config = _cfg(sdlc_dir)
+        sp = _load_loop_script("shell_policy")
+        conf = _load_loop_script("affected_tests").settings(config)
+    except Exception as exc:                 # noqa: BLE001
+        print("verify-approval: cannot load sigma-loop's modules (%s)" % type(exc).__name__, file=sys.stderr)
+        return 2
+    template = (conf or {}).get("command")
+    if (not _block(config, "verify").get("command") or not isinstance(template, str)
+            or template.count("{files}") != 1 or not template.endswith(" {files}")
+            or any(c in template for c in "\r\n\x00")):
+        print("verify-approval: there is no affected-only command to approve: it needs verify.command, "
+              "verify.affected not turned off, and a one-line template ending in its single {files} slot (set in "
+              "verify.affected.command, or derived from a plain pytest verify.command)", file=sys.stderr)
+        return 2
+    identity = sp.repository_identity(pathlib.Path(os.path.abspath(sdlc_dir)).parent)
+    if identity is None:
+        print("verify-approval: this checkout's one local origin URL does not name an owner/name repository, so an "
+              "environment approval cannot apply here", file=sys.stderr)
+        return 2
+    try:
+        value = sp.affected_approval_value(identity, template)
+    except Exception as exc:                 # noqa: BLE001 - a template that is not one valid UTF-8 string
+        print("verify-approval: no value can be made for this template (%s)" % type(exc).__name__, file=sys.stderr)
+        return 2
+    block = _block(config, "verify").get("affected")
+    own = isinstance(block, dict) and block.get("command")
+    print("repository: " + identity)
+    print("%s=%s" % (sp.TRUSTED_AFFECTED_ENV, value))
+    print("Read the template first: %s in .sdlc/config.json (%s). Only the operator sets this, in the environment's "
+          "own settings, next to the verify approval; an agent never sets it. With it, a run may append repository "
+          "test paths to that exact command." % ("verify.affected.command" if own else "verify.command",
+                                                 "verify.affected.command" if own
+                                                 else "derived from verify.command"))
+    return 0
+
+
 def _verify_approval(sdlc_dir):
     """#2066 `doctor.py verify-approval [sdlc_dir]`: the value an operator sets in an environment's own settings to
     approve this checkout's verify.command for its repository. Prints the repository and the value, never the
@@ -5272,6 +5355,9 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
     # repository input: it is never put in the fix line. #2066: an operator's environment approval also counts.
     if verify.get("command"):
         out.append(_verify_trust_row(pathlib.Path(os.path.abspath(sdlc_dir)).parent, verify.get("command")))
+        affected = _affected_row(sdlc_dir, cfg)
+        if affected:
+            out.append(affected)
 
     # A backlog cross-check whose park_threshold sits BELOW its candidate threshold parks EVERYTHING it
     # finds — the opposite of "confident hits only". Flag it (only when the feature is actually on).
@@ -6770,44 +6856,208 @@ def _verdict_route_row(base, cfg):
 _BUDGET_ENFORCEMENT_WINDOW_SECONDS = 30 * 24 * 3600
 
 
-def _rate_card_coverage_state(base, now=None):
-    """Report whether the last twenty durable phase ends included unpriced model turns.
+_RATE_CARD_PATH = "skills/sigma-loop/rates/anthropic_list_prices.csv"
 
-    `phase_report.py end` writes ``model`` and ``unpriced_turns`` into each phase-end event. The
-    direct event record matters: an stderr warning is visible only to the process that ended the
-    phase, whereas `/sigma-doctor` is the host-agnostic recovery surface. This is deliberately a
-    bounded read of *records*, not a time window: a quiet repository should still surface the last
-    model that its operator actually used. Historical records lacking the additive fields are
-    honestly counted as legacy/unknown coverage and do not manufacture a failure.
-    """
+
+def _main_sdlc(base):
+    """`base` mapped to the main checkout when it sits in a linked worktree, else `base` itself."""
+    base = pathlib.Path(base).resolve()
     try:
-        ledger = _load_loop_script("ledger")
-    except Exception:                      # noqa: BLE001 - diagnostic failure is never all-clear
-        return "COULD NOT CHECK — ledger.py did not load; not an all-clear"
+        done = subprocess.run(["git", "-C", str(base.parent), "rev-parse", "--show-toplevel",
+                               "--git-common-dir"], capture_output=True, text=True, timeout=10, check=False)
+        top, common = done.stdout.splitlines()[:2]
+        common = (base.parent / common).resolve()
+        top = pathlib.Path(top).resolve()
+        if done.returncode == 0 and common.name == ".git" and common.parent != top:
+            return common.parent / base.relative_to(top)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass                               # no git, or not a repository: the folder stands for itself
+    return base
+
+
+def _transcript_folder_names(base):
+    """(slug, worktree prefix or "") of the Claude project folders belonging to this repository."""
+    sdlc = _main_sdlc(base)
+    imports = _load_loop_script("decision_import")
+    work = _load_loop_script("work")
+    try:
+        configured = work.settings(_load_loop_script("state").load_config(sdlc))["worktree_dir"]
+    except Exception:                      # noqa: BLE001 - an unusable config means the default layout
+        configured = work.DEFAULTS["worktree_dir"]
+    root = sdlc.parent
+    trees = (root / str(configured)).resolve()
+    prefix = ""
+    if trees != root and trees not in root.parents:     # else the prefix would take sibling repos
+        prefix = imports._folder_name(trees / "_") + "-"
+    return imports._folder_name(sdlc), prefix
+
+
+def _model_list(models, phase_report):
+    """Model ids for one console line; a transcript is untrusted input, so an odd id is not echoed."""
+    return ", ".join(dict.fromkeys(
+        m if phase_report._safe_host_model(m) else "(unprintable model id)" for m in models))
+
+
+def _journal_coverage(base, rates, phase_report):
+    """(kind, text) over the last twenty durable phase ends; kind is MISSING, READY or None (none)."""
+    ledger = _load_loop_script("ledger")
     events = (_read_events_from(ledger.local_events_dir(base), ledger)
               + ledger.read_all(base, stream=ledger.EVENTS))
     ends = [event for event in events
             if event.get("kind") == "phase" and event.get("state") == "end"]
     if not ends:
-        return "no phase boundaries recorded — no model-rate coverage to check yet"
+        return None, "no phase boundaries recorded"
     ends.sort(key=lambda event: str(event.get("ts") or ""))
     recent = ends[-20:]
-    gaps = []
+    gaps, named, unpriced_now, no_model = 0, [], [], 0
     for event in recent:
         try:
             unpriced = int(event.get("unpriced_turns") or 0)
         except (TypeError, ValueError):
             unpriced = 0
-        if unpriced > 0:
-            gaps.append(str(event.get("model") or "unknown"))
+        if unpriced <= 0:
+            continue
+        gaps += 1
+        ts = phase_report.norm_ts(str(event.get("ts") or ""))
+        # a gappy event's `model` joins every model of the phase, the priced ones included
+        if not event.get("model"):
+            no_model += 1
+            continue
+        for model in str(event["model"]).split(","):
+            named.append(model)
+            if phase_report.unpriced_token_model(rates, model, ts):
+                unpriced_now.append(model)
     if gaps:
-        shown = ", ".join(dict.fromkeys(gaps))
-        return ("MISSING — %d/%d recent phase record(s) include unpriced turns "
-                "(model %s); add its price to skills/sigma-loop/rates/anthropic_list_prices.csv"
-                % (len(gaps), len(recent), shown))
+        head = f"{gaps}/{len(recent)} recent phase record(s) include unpriced turns"
+        if unpriced_now:
+            return "MISSING", (f"{head} (model {_model_list(unpriced_now, phase_report)} has no rate effective "
+                               f"at the time of use); add the missing price to {_RATE_CARD_PATH}")
+        if not named:
+            return "MISSING", f"{head} with no model recorded"
+        modelless = f"; {no_model} with no model recorded" if no_model else ""
+        return "MISSING", (f"{head}; every model recorded in them ({_model_list(named, phase_report)}) has a rate "
+                           f"now (unpriced for another reason, or recorded before the row){modelless}")
     legacy = sum("unpriced_turns" not in event for event in recent)
-    suffix = ("; %d legacy record(s) predate this coverage field" % legacy) if legacy else ""
-    return "READY — %d recent phase record(s) had no unpriced turns%s" % (len(recent), suffix)
+    suffix = f"; {legacy} legacy record(s) predate this coverage field" if legacy else ""
+    return "READY", f"{len(recent)} recent phase record(s) had no unpriced turns{suffix}"
+
+
+def _rate_card_coverage_state(base, now=None):
+    """Report models with no rate, from local Claude Code transcripts and the durable phase ends.
+
+    Transcripts are the source that exists with the journal off (the default); only model ids and
+    counts are read out of them. Codex transcripts are not scanned. A MISSING from either source
+    wins, and a scan that was cut short or partly unreadable is never reported as a bare READY.
+    """
+    try:
+        phase_report = _load_loop_script("phase_report")
+        rates = phase_report.load_rate_rows()
+        journal, journal_text = _journal_coverage(base, rates, phase_report)
+    except Exception:                      # noqa: BLE001 - diagnostic failure is never all-clear
+        return "COULD NOT CHECK — the phase records or the rate card did not load; not an all-clear"
+    try:
+        scan = phase_report.scan_transcript_models(*_transcript_folder_names(base), rates)
+    except Exception:                      # noqa: BLE001 - same
+        scan = None
+    notes, partial = [], scan is None
+    if scan is None:
+        notes.append("local transcripts COULD NOT CHECK")
+    else:
+        if scan["truncated"]:
+            notes.append(f"cut short at the {phase_report.TRANSCRIPT_SCAN_MAX_FILES}-file / "
+                         f"{phase_report.TRANSCRIPT_SCAN_MAX_BYTES}-byte bound")
+        if scan["unreadable"]:
+            notes.append(f"{scan['unreadable']} unreadable")
+        partial = bool(notes)
+    read = scan["files"] if scan else 0
+    tail = "".join("; " + n for n in notes)
+    scanned = f"scanned {read} file(s){tail}"
+    if scan and scan["unpriced"]:
+        text = (f"MISSING — {len(scan['unpriced'])} model id(s) in local transcripts have no rate effective at the "
+                f"time of use: {_model_list(sorted(scan['unpriced']), phase_report)} "
+                f"({sum(scan['unpriced'].values())} turn(s)); add the missing price to {_RATE_CARD_PATH} ({scanned})")
+        return text + ("; also " + journal_text if journal == "MISSING" else "")
+    if journal == "MISSING":
+        return f"MISSING — {journal_text} ({read} local transcript file(s) read{tail})"
+    if partial:
+        return ("PARTIAL — no unpriced model found, but the transcript check is incomplete "
+                f"({scanned}); not an all-clear; {journal_text}")
+    if read and not scan["turns"]:
+        none = f"no model turn found in {read} local transcript file(s)"
+        if journal == "READY":
+            return f"READY — {journal_text} ({none})"
+        return f"NOT CHECKED — {journal_text}; {none}"
+    if read:
+        return f"READY — {journal_text}; {read} local transcript file(s) name only priced models"
+    if journal == "READY":
+        return f"READY — {journal_text} (no readable local transcripts to check)"
+    return ("NOT CHECKED — no phase boundaries recorded and no readable local transcripts; "
+            "nothing could be checked")
+
+
+def _spend_attribution_state(base, cfg):
+    """#395: can this repo say where its tokens went? Cross-goal attribution is read from the
+    journal, so journal off with tier selection or a ceiling configured is escalated."""
+    budget = _block(cfg, "budget")
+    spends = []
+    if isinstance(cfg, dict) and cfg.get("model_selection") == "auto":
+        spends.append("automatic model selection")
+    if any(budget.get(k) for k in ("max_tokens", "max_codex_raw_tokens", "max_minutes",
+                                   "max_iterations")):
+        spends.append("a budget ceiling")
+    try:
+        journal = _load_loop_script("ledger").journal_on(base, cfg)
+    except Exception:                      # noqa: BLE001 - a doctor row never breaks the report
+        return "COULD NOT CHECK — the journal switch did not load; not an all-clear"
+    opted_out = _block(cfg, "action_log").get("enabled") is False
+    local = ('; action_log.enabled is false, so no phase_cost or model_choice row is written — '
+             'fix: "action_log": {"enabled": true}, or drop the key' if opted_out else
+             "; per-goal cost is kept locally (`phase_report.py cost <dir> <goal>`)")
+    if journal:
+        return "ok — the journal is on" + local
+    if spends:
+        return ("UNATTRIBUTED — the journal is off with %s configured, so spend cannot be "
+                "attributed across goals" % " and ".join(spends)) + local
+    return "off — no tier selection or budget ceiling to attribute" + local
+
+
+def _action_log_state(cfg):
+    """The action-log row. #395: `phase_cost` and `model_choice` are written while the key is unset."""
+    enabled = _block(cfg, "action_log").get("enabled")
+    if enabled is True:
+        return ("ON — file/model-choice/dispatch/note calls persist to "
+                ".sdlc/state/log/<goal>.jsonl (read via /sigma-log)")
+    if enabled is False:
+        return "off"
+    return "off (the local spend records, phase_cost and model_choice, are still written)"
+
+
+def _start_headroom_state(cfg):
+    """#395: the least `max_tokens` may have left for a new goal. Mirrors loop.py's
+    `_start_headroom` (skills do not import each other's Python)."""
+    budget = _block(cfg, "budget")
+    raw = budget.get("start_headroom_tokens")
+    invalid = raw is not None and (isinstance(raw, bool) or not isinstance(raw, (int, float))
+                                   or not raw >= 0)
+    floor = 75000 if raw is None or invalid else raw
+    if not floor:
+        return "off (budget.start_headroom_tokens is 0)"
+    how = ("default" if raw is None
+           else "default; the configured value is invalid" if invalid else "configured")
+    text = "%s tokens (%s; flat value, not machine-derived)" % (floor, how)
+    ceiling = budget.get("max_tokens")
+    if not ceiling:
+        return text + "; idle until budget.max_tokens is set"
+    if isinstance(ceiling, (int, float)) and ceiling < floor:
+        return text + "; max_tokens is below it, so no goal starts in any run"
+    return text
+
+
+def _phase_pause_state(cfg):
+    """#395: the opt-in budget pause at a phase start. Only a JSON `true` turns it on."""
+    if _block(cfg, "budget").get("check_at_phase_boundary") is True:
+        return "ON — `phase_report.py start` exits 3 in a session run that is over a ceiling"
+    return "off (default) — ceilings are checked when a goal is picked"
 
 
 def _budget_enforcement_state(base, cfg, now=None):
@@ -7746,6 +7996,15 @@ def features(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None):
          '`state.add_tokens` directly with each phase\'s real cost-equivalent tokens, '
          'unconditional on the journal being on; this row corroborates that via the '
          'journal\'s phase/spend events when it IS on, and says so honestly when it is not'),
+        ("budget start headroom",
+         _start_headroom_state(cfg),
+         'config: "budget": {"start_headroom_tokens": N}; "start_headroom_tokens": 0 turns it off'),
+        ("budget pause at a phase boundary",
+         _phase_pause_state(cfg),
+         'config: "budget": {"check_at_phase_boundary": true}; drop the key to turn it off'),
+        ("spend attribution",
+         _spend_attribution_state(base, cfg),
+         'config: "journal": {"enabled": true}  (local only, nothing is sent)'),
         ("hand-off (context bound, resets the session after N goals or at the context threshold)",
          _handoff_row_state(cfg),
          'config: "handoff": {"enabled": false}  (or set "after_goals" / "after_context_tokens")'),
@@ -7800,9 +8059,7 @@ def features(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None):
          '`journal.enabled`, which beats the config either way. Written to .sdlc/events/, '
          'local and gitignored; nothing publishes it anywhere'),
         ("local action-log trace (per-goal audit trail, #2741)",
-         "ON — file/model-choice/dispatch/note calls persist to .sdlc/state/log/<goal>.jsonl "
-         "(read via /sigma-log)"
-         if _block(cfg, "action_log").get("enabled") is True else "off",
+         _action_log_state(cfg),
          'config: "action_log": {"enabled": true}'),
         ("dispatch compliance (agent_dispatch/agent_done vs ledger phase boundaries, #1779)",
          _dispatch_compliance_state(base, cfg),
@@ -7914,7 +8171,7 @@ def features(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None):
 
 
 USAGE = ("usage: doctor.py check [sdlc_dir] [--progress] | features [sdlc_dir] | hygiene [sdlc_dir] [repo_root]"
-         " | rules [sdlc_dir] [repo_root] | verify-approval [sdlc_dir]")
+         " | rules [sdlc_dir] [repo_root] | verify-approval [--affected] [sdlc_dir]")
 
 
 def main(argv):
@@ -7922,7 +8179,13 @@ def main(argv):
         print(USAGE)
         return 0
     if len(argv) >= 2 and argv[1] == "verify-approval":
-        return _verify_approval(argv[2] if len(argv) > 2 else ".sdlc")
+        rest = argv[2:]
+        if rest[:1] == ["--affected"]:
+            return _verify_affected_approval(rest[1] if len(rest) > 1 else ".sdlc")
+        if "--affected" in rest:
+            print("verify-approval: --affected comes first: verify-approval --affected [sdlc_dir]", file=sys.stderr)
+            return 2
+        return _verify_approval(rest[0] if rest else ".sdlc")
     if len(argv) >= 2 and argv[1] == "features":
         for name, state, enable in features(argv[2] if len(argv) > 2 else ".sdlc"):
             print(f"  {name}: {state}\n      enable/change: {enable}")

@@ -31,6 +31,14 @@ container, the operator approves the command once, in the environment's own sett
    cloud environment, its settings at claude.ai/code). Everyone using the environment can see it; it is a hash, not
    a secret.
 
+**A second approval, for affected-only verify (#2535).** On a `feature/` base, [affected-only verify](configuration.md#affected-only-verify-verifyaffected)
+runs under the environment only when the operator has also approved the affected command: run the gesture above with
+`--affected` added after `verify-approval`, inspect the command it names, and add the second line it prints to the
+same environment variables. It approves that exact command template, with repository test paths appended under
+`tests/`; which tests are picked comes from repository files, so a green subset is weaker evidence than a full run.
+Without it, or on any doubt, verify runs the full command and says why. It does not cover the landing:
+`feature_land.py land` runs the full command only under the git-local grant.
+
 **Only the operator sets it, never an agent**, and never from a file in the repository. Sigma cannot tell who
 exported the variable. An agent that exports it, or rewrites `origin`, has granted itself the approval; the
 doctor, which an agent may run, prints the value. So the rule is procedural: no skill names the variable (pinned

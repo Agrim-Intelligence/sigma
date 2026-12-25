@@ -4,8 +4,8 @@ The detail behind step 1's `--land` line in [`../SKILL.md`](../SKILL.md). Built 
 cloud container per issue, each started by a person who picked that issue; it runs the same on a
 laptop. It is `/sigma-loop` for exactly one goal: the loop's own picker, scoped to N, then the
 loop's own per-goal steps, with nothing copied out of them — so the two cannot drift apart. It lives
-here, not in SKILL.md or the loop's `picking.md`, because those load into the orchestrator and goal-slot contexts by default and
-their size is budgeted (`evals/phase_context_budget.py`, #2075); only a `--land` run reads this.
+here, not in SKILL.md or the loop's `picking.md`, because runs without `--land` read those too, and only a `--land` run
+reads this. Its size counts in the `land-session` budget (`evals/phase_context_budget.py`, #2075, #2521).
 
 ## Contract
 
@@ -158,6 +158,7 @@ Keyed on the last `record` verb. Which `work.py merge` line leads to which verb 
 | a step-3 pre-check (`precheck`, `decompose-check`, `design-check`) printed `PARKED <reason>` or `BLOCKED <reason>` | **parked** — the pre-check has already posted the reason on the issue |
 | step 3a stopped: `agent-start` exited nonzero, or `work.py start` exited 4 | **failed (not started)** for `agent-start` (another live agent may own N); for exit 4, **parked** when it printed a conflict it parked, else **failed (not started)** — it has already released or parked N, so never `record` on top of it |
 | `record review` | **parked, awaiting merge (not `sdlc:parked`)** — `record review` posts why on the issue; see below. Run it with the `work.py merge` line as its detail, `record review "<that line>"`, and the note carries it, redacted of paths, mentions and blocker phrasing (#2144, #2151) |
+| `phase_report.py start` exited 3, then `loop.py release` | **failed (not started)** — reason: its `PAUSED` line; never `record` |
 | `record failed "<reason>"` | **failed** — the reason is on the issue and in the final message |
 | the pick printed `loop.py: --land #<N> not taken (not started): <why>`, `BUDGET`, `HANDOFF` or a second `DEGRADED`, or refused with exit 2 | **failed (not started)** — that line is the reason. Nothing was claimed. A refusal at attach, scope or owner may have left a hold and a comment on N, which say what a person must do; a re-run after they act takes N |
 

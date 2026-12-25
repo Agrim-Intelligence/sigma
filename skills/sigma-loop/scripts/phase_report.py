@@ -57,12 +57,15 @@ at this boundary)`: 51 characters, most prominent position, no information, fore
 announces a state and carries no measurement; it is an announcement, not an event. `start_lines`
 holds the argument, and the `⚪` stays with it.
 
-`cost --all [sdlc_dir] [--by goal|host|model] [--window N]` (#619) is a read-only report, not a
-phase boundary: cost per merged goal per host from the journal, with the rules in `cost_rollup.py`.
-It needs `journal.enabled`, writes nothing and calls no model or GitHub. The per-goal form
-`cost <dir> <goal>` is not built. Two double counts are known and not reconciled: a hand-reported
-`loop.py spend` that restates a measured attempt, and re-running a markerless `end`, which writes a
-second id-less `phase` + `spend` pair that is summed again.
+`cost --all [sdlc_dir] [--by goal|host|model] [--window N] [--batch NAME]` (#619, #2520) is a
+read-only report, not a phase boundary: cost, parks, send-backs, escalations, review rounds and
+first verify per merged goal, and cost per host, with the rules in `cost_rollup.py`. Prices come from
+the journal (`journal.enabled`; without it costs read unavailable); the merged set and counters also
+come from the action logs. `--batch` keeps one orchestrate batch and prices its supervising session.
+It writes nothing and calls no model or GitHub. The per-goal form `cost <dir> <goal>` (#395) reads the
+local action log instead and needs no journal. In `cost --all`, two double counts are known and not
+reconciled: a hand-reported `loop.py spend` that restates a measured attempt, and re-running a
+markerless `end`, which writes a second id-less `phase` + `spend` pair that is summed again.
 
 DO NOT NARRATE THE NOT-KNOWING. That is the rule both halves come from, and it is #2100's `✅`
 finding applied to words: an absence is not a fact worth a clause. `end_facts` therefore names the
@@ -123,6 +126,7 @@ import csv
 import datetime
 import json
 import os
+import shlex
 import pathlib
 import re
 import subprocess
@@ -223,26 +227,37 @@ def load_rate_rows(csv_path=None):
                 "effective_from": raw["effective_from"],
                 "effective_to": raw["effective_to"] or None,
                 "source": raw["source"],
+                # optional (#2519): a custom `--rates` card need not carry the column
+                "min_prompt_tokens": int(raw.get("min_prompt_tokens") or 0),
             })
     return rows
 
 
-def select_rate(rows, model, rate_kind, ts_norm):
+def select_rate(rows, model, rate_kind, ts_norm, prompt_tokens=0):
     """The same rate-selection rule a downstream cost reader uses: exact (model, rate_kind) match,
     effective_from <= ts_norm AND (effective_to IS NULL OR ts_norm < effective_to) — deliberately
     NOT a literal BETWEEN (that matches zero rows once effective_to is open-ended, the common
     case) — then the row with the LATEST effective_from wins when more than one vintage covers the
-    same timestamp. Returns None when no row covers this (model, rate_kind, ts) at all — an honest
+    same timestamp. A row with `min_prompt_tokens` applies only to a prompt strictly longer than it
+    (#2519: long-prompt pricing), and then wins over the base row. Returns None when no row covers this (model, rate_kind, ts) at all — an honest
     "no rate", never a guess."""
     covering = [
         r for r in rows
         if r["model"] == model and r["rate_kind"] == rate_kind
         and r["effective_from"] <= ts_norm
         and (r["effective_to"] is None or ts_norm < r["effective_to"])
+        and (not r.get("min_prompt_tokens") or prompt_tokens > r["min_prompt_tokens"])
     ]
     if not covering:
         return None
-    return max(covering, key=lambda r: r["effective_from"])
+    return max(covering, key=lambda r: (r.get("min_prompt_tokens") or 0, r["effective_from"]))
+
+
+def prompt_tokens(usage):
+    """One request's prompt length: input, cache reads and both cache writes. The flat
+    `cache_creation_input_tokens` repeats the 5m/1h split, so it is never added."""
+    return sum(usage_value(usage, RATE_KIND_USAGE[kind][0]) or 0
+               for kind in ("input", "cache_read", "cache_write_5m", "cache_write_1h"))
 
 
 def price_units(units, rate, per_request):
@@ -375,7 +390,7 @@ def usage_value(usage, path):
     return value if value >= 0 else None
 
 
-def _merge_usage_into(existing, new):
+def merge_usage_into(existing, new):
     """Deep-merge `new` (a raw `message.usage` dict) into `existing` in place: a leaf overwrites
     only when the new value is not `None` ("latest non-null value for each usage counter"); a
     nested dict (e.g. `cache_creation`) merges key-by-key instead of replacing the whole sub-dict,
@@ -384,25 +399,25 @@ def _merge_usage_into(existing, new):
     carries — not limited to RATE_KIND_USAGE's 7 known paths — so a consumer reading a field
     RATE_KIND_USAGE doesn't track (orchestrator_context_report.py's `peak_context`/`volume_totals`
     read the flat `cache_creation_input_tokens` legacy field, never one of RATE_KIND_USAGE's own
-    nested paths) still sees it merged correctly."""
+    nested paths) still sees it merged correctly. A `new` that is not a dict (a damaged line)
+    adds nothing."""
+    if not isinstance(new, dict):
+        return
     for key, value in new.items():
         if value is None:
             continue
         if isinstance(value, dict) and isinstance(existing.get(key), dict):
-            _merge_usage_into(existing[key], value)
+            merge_usage_into(existing[key], value)
         else:
             existing[key] = value
 
 
-def iter_assistant_turns(path):
+def iter_assistant_turns(path, stats=None):
     """Yield {'ts': norm_ts(...), 'model': str, 'message_id': str|None, 'usage': dict} for each
     RAW real assistant turn in a Claude Code transcript JSONL file — one entry PER LINE, no
-    grouping by `message.id` (a caller that needs turns grouped dedupes its own way: see
-    `_dedup_turns_by_message_id` below for `price_transcript`'s own use, and
-    orchestrator_context_report.py's `dedup_calls` for its different, independently-justified
-    "last full snapshot wins" semantics — the two are deliberately not the same merge rule, so
-    this function stays a single, shared, undeduped source both build on rather than picking a
-    merge rule that would only suit one of them). A line counts only when type=='assistant' AND
+    grouping by `message.id` (a caller that needs turns grouped does so itself, with
+    `merge_usage_into`: see `_dedup_turns_by_message_id` below and
+    orchestrator_context_report.py's `dedup_calls`). A line counts only when type=='assistant' AND
     message.role=='assistant' (the same assistant-line filter a downstream transcript
     reader uses) — `<synthetic>`-model lines (locally-synthesized error
     placeholders) are excluded, matching that same module. A malformed line is skipped, never
@@ -418,14 +433,22 @@ def iter_assistant_turns(path):
     `timestamp` was previously only truthiness-guarded (`if not ts: continue`), so a TRUTHY
     non-string value (a JSON number, bool, or non-empty list/dict) reached `norm_ts`'s `.strip()`
     and crashed with AttributeError — reachable from this module's own `price_transcript`/`cmd_end`
-    path and, additively, from orchestrator_context_report.py's `iter_raw_assistant_calls`."""
+    path and, additively, from orchestrator_context_report.py's `iter_raw_assistant_calls`.
+
+    `stats` (#2523), when given, is a dict with `files` and `lines` counters that this adds to: a
+    file that raises OSError, and each line `_read_turn` calls bad. Without it nothing is counted,
+    which is what every pricing caller here does."""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for raw_line in fh:
-                turn = assistant_turn(raw_line)
+                turn, bad = _read_turn(raw_line)
+                if bad and stats is not None:
+                    stats["lines"] += 1
                 if turn is not None:
                     yield turn
     except OSError:
+        if stats is not None:
+            stats["files"] += 1
         return
 
 
@@ -433,33 +456,44 @@ def assistant_turn(raw_line):
     """One transcript line -> `iter_assistant_turns`' turn dict, or None when the line is not a
     real assistant turn or is malformed. Split out (#2026) so the context meter applies the same
     line rule to a bounded tail that this module applies to a whole file."""
+    return _read_turn(raw_line)[0]
+
+
+def _read_turn(raw_line):
+    """(turn or None, bad). `bad` (#2523) marks a non-blank line something is missing from: not a
+    JSON object, an assistant line (not `<synthetic>`) with no model or no timestamp, or one whose
+    usage is present and is not an object (its turn is still returned)."""
     raw_line = raw_line.strip()
     if not raw_line:
-        return None
+        return None, False
     try:
         obj = json.loads(raw_line)
-    except ValueError:
-        return None
-    if not isinstance(obj, dict) or obj.get("type") != "assistant":
-        return None
+    except (ValueError, RecursionError):
+        return None, True
+    if not isinstance(obj, dict):
+        return None, True
+    if obj.get("type") != "assistant":
+        return None, False
     message = get_dict(obj, "message")
     if message is None or message.get("role") != "assistant":
-        return None
+        return None, False
     model = get_str(message, "model")
-    if not model or model == _SYNTHETIC_MODEL:
-        return None
+    if model == _SYNTHETIC_MODEL:
+        return None, False
     ts = get_str(obj, "timestamp")
-    if not ts:
-        return None
+    if not model or not ts:
+        return None, True
+    usage = message.get("usage")
+    bad = usage is not None and not isinstance(usage, dict)
     return {"ts": norm_ts(ts), "model": model, "message_id": get_str(message, "id"),
-            "usage": message.get("usage") or {}}
+            "usage": usage or {}}, bad
 
 
 def _dedup_turns_by_message_id(turns):
     """Group raw `iter_assistant_turns` entries sharing a real string `message_id` into one turn
     per id — Claude writes progressive usage snapshots under one id, and summing every one of them
     independently would double/triple-count the same turn's cost (#2515). Per group: earliest
-    timestamp, last model, latest non-null value for each usage counter via `_merge_usage_into`
+    timestamp, last model, latest non-null value for each usage counter via `merge_usage_into`
     (never a whole-snapshot replacement — an earlier snapshot's field absent from the last one,
     e.g. `server_tool_use`, must survive; see `test_claude_progressive_usage_lines_count_once_by_
     message_id`). A missing/non-string id is never grouped with another line, same rule
@@ -483,7 +517,8 @@ def _dedup_turns_by_message_id(turns):
         else:
             entry["ts"] = min(entry["ts"], turn["ts"])
             entry["model"] = turn["model"]
-        _merge_usage_into(entry["usage"], turn["usage"])
+        if isinstance(turn["usage"], dict):      # "lots" and the like reads as no usage
+            merge_usage_into(entry["usage"], turn["usage"])
     return [groups[key] for key in order]
 
 
@@ -507,16 +542,56 @@ def price_turn(turn, rates):
     ts = turn["ts"]
     usage = turn["usage"]
     total = 0.0
+    prompt = prompt_tokens(usage)
     for rate_kind, (path_tuple, per_request) in RATE_KIND_USAGE.items():
         units = usage_value(usage, path_tuple)
         if units is None and per_request:
             units = 0                      # tool never invoked this turn -- a confirmed zero
-        rate = select_rate(rates, model, rate_kind, ts)
+        rate = select_rate(rates, model, rate_kind, ts, prompt)
         priced = price_units(units, rate, per_request)
         if priced is None:
             return None
         total += priced
     return total
+
+
+#: #2522: the split's prompt-side counters -> the `RATE_KIND_USAGE` kind each is read from. Together
+#: they are `prompt_tokens`, which cannot be used here: it reads a missing counter as 0.
+_SPLIT_PROMPT_KINDS = {"uncached_input": "input", "cache_read": "cache_read",
+                       "cache_write_5m": "cache_write_5m", "cache_write_1h": "cache_write_1h"}
+#: The split keys `_write_phase_cost` writes as their own `phase_cost` fields.
+_SPLIT_ROW_FIELDS = (*_SPLIT_PROMPT_KINDS, "first_turn_context", "turns")
+
+
+def _sum_reported(values):
+    """The sum, or None when any value is unreported: a partial sum would read as a total."""
+    return None if None in values else sum(values)
+
+
+def _claude_split(turns):
+    """#2522: `{field: int | None}` over deduplicated turns; None means a turn did not report it."""
+    reads = [{name: usage_value(turn["usage"], RATE_KIND_USAGE[kind][0])
+              for name, kind in (*_SPLIT_PROMPT_KINDS.items(), ("output", "output"))}
+             for turn in turns]
+    split = {name: _sum_reported([read[name] for read in reads])
+             for name in (*_SPLIT_PROMPT_KINDS, "output")}
+    split["input"] = split["uncached_input"]      # Claude's `input_tokens` excludes cache
+    split["first_turn_context"] = _sum_reported([reads[0][name] for name in _SPLIT_PROMPT_KINDS])
+    split["turns"] = len(turns)
+    return split
+
+
+def _codex_split(totals, unreadable):
+    """#2522: the Codex counterpart, from `find_codex_token_totals`' per-request rows. A rollout
+    with unreadable usage rows yields no value at all. Codex reports no cache-write TTL."""
+    if unreadable:
+        return {}
+    requests = totals["requests"]
+    cached = (totals["tokens_cached_in"]
+              if all(row["split_reported"] for row in requests) else None)
+    return {"uncached_input": None if cached is None else totals["tokens_in"] - cached,
+            "cache_read": cached, "first_turn_context": requests[0]["input_tokens"],
+            "turns": len(requests), "input": totals["tokens_in"], "output": totals["tokens_out"]}
 
 
 def price_transcript(path, rates=None, since_ts=None):
@@ -535,7 +610,10 @@ def price_transcript(path, rates=None, since_ts=None):
     `cost_usd` sums ONLY fully-priced turns (see `price_turn`) and is `None` only when EVERY turn
     failed to price (the model is entirely unknown to the rate card). `unpriced_turns` reports how
     many turns were excluded from that sum, so a caller can print an honest PARTIAL total rather
-    than a total that silently looks complete — never omit that count once it is nonzero."""
+    than a total that silently looks complete — never omit that count once it is nonzero.
+
+    `split` (#2522, see `_claude_split`) holds the same turns' token counts without the zero-filling
+    `tokens_in` / `tokens_out` do."""
     rate_rows = rates if rates is not None else load_rate_rows()
     since_norm = norm_ts(since_ts) if since_ts else None
     tokens_in = 0
@@ -544,11 +622,13 @@ def price_transcript(path, rates=None, since_ts=None):
     turns = 0
     priced_turns = 0
     unpriced_turns = 0
+    unreadable_turns = 0
     cost_usd = 0.0
     first_turn_ts = None
     raw_turns = (t for t in iter_assistant_turns(path)
                 if since_norm is None or t["ts"] >= since_norm)
-    for turn in _dedup_turns_by_message_id(raw_turns):
+    counted = _dedup_turns_by_message_id(raw_turns)
+    for turn in counted:
         turns += 1
         if first_turn_ts is None:
             first_turn_ts = turn["ts"]
@@ -556,8 +636,10 @@ def price_transcript(path, rates=None, since_ts=None):
         if model not in models:
             models.append(model)
         usage = turn["usage"]
-        tokens_in += usage_value(usage, ("input_tokens",)) or 0
-        tokens_out += usage_value(usage, ("output_tokens",)) or 0
+        counts = [usage_value(usage, (name,)) for name in ("input_tokens", "output_tokens")]
+        unreadable_turns += None in counts
+        tokens_in += counts[0] or 0
+        tokens_out += counts[1] or 0
         turn_cost = price_turn(turn, rate_rows)
         if turn_cost is None:
             unpriced_turns += 1
@@ -574,8 +656,10 @@ def price_transcript(path, rates=None, since_ts=None):
         "cost_equivalent_tokens": (cost_equivalent_tokens(priced_cost_usd, rate_rows, first_turn_ts)
                                    if unpriced_turns == 0 else None),
         "unpriced_turns": unpriced_turns,
+        "unreadable_turns": unreadable_turns,       # no readable input or output count
         "turns": turns,
         "models": models,
+        "split": _claude_split(counted),
     }
 
 
@@ -702,28 +786,154 @@ def find_claude_main_transcript(session_id, home=None):
     return None
 
 
+#: Bounds of the doctor's transcript scan (#2519), newest files first. Cost on a large history is
+#: unmeasured beyond these caps; a scan they cut short is reported as partial.
+TRANSCRIPT_SCAN_MAX_FILES = 500
+TRANSCRIPT_SCAN_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _project_transcripts(slug, worktree_prefix, home=None):
+    """(paths, unlistable) -- every transcript of the sessions this repository's project folders
+    name. One pass over all project folders: a cloud session can keep its main file or its
+    `subagents/` under another folder, so ids found in our folders are resolved across all of them."""
+    files, dirs, ours, unlistable = {}, {}, set(), 0
+    for projects in claude_projects_roots(home):
+        try:
+            folders = sorted(p for p in projects.iterdir() if p.is_dir()) if projects.is_dir() else []
+        except OSError:
+            unlistable += 1
+            continue
+        for folder in folders:
+            mine = folder.name == slug or bool(worktree_prefix) and folder.name.startswith(worktree_prefix)
+            try:
+                entries = list(folder.iterdir())
+            except OSError:
+                unlistable += 1
+                continue
+            for entry in entries:
+                if entry.is_dir():
+                    sid = entry.name
+                    dirs.setdefault(sid, []).append(entry)
+                elif entry.suffix == ".jsonl":
+                    sid = entry.stem
+                    files.setdefault(sid, []).append(entry)
+                else:
+                    continue
+                if mine:
+                    ours.add(sid)
+    paths = []
+    for sid in sorted(ours):
+        paths.extend(files.get(sid, ()))
+        for session_dir in dirs.get(sid, ()):
+            found, unlisted = _jsonl_under(session_dir / "subagents")
+            paths.extend(found)
+            unlistable += unlisted
+    return paths, unlistable
+
+
+def _jsonl_under(top):
+    """(paths, unlistable) -- every `.jsonl` at any depth under `top` (workflow agents nest), not
+    following symlinked directories. Walked with iterdir(): glob swallows a PermissionError."""
+    found, unlistable, pending = [], 0, [top]
+    while pending:
+        try:
+            for entry in pending.pop().iterdir():
+                if entry.is_dir():
+                    if not entry.is_symlink():
+                        pending.append(entry)
+                elif entry.suffix == ".jsonl":
+                    found.append(entry)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            unlistable += 1
+    return found, unlistable
+
+
+def unpriced_token_model(rates, model, ts_norm):
+    """True when any of the five token kinds has no rate for `model` at `ts_norm`."""
+    return any(select_rate(rates, model, kind, ts_norm) is None
+               for kind, (_, per_request) in RATE_KIND_USAGE.items() if not per_request)
+
+
+def scan_transcript_models(slug, worktree_prefix, rates, home=None):
+    """Which models in this repository's local transcripts have no rate. Keeps model ids and counts
+    only, never message content. Turns are `price_transcript`'s: one per message id within a file.
+    -> {"unpriced": {model: turns}, "turns", "files", "unreadable", "truncated"}."""
+    paths, unreadable = _project_transcripts(slug, worktree_prefix, home)
+    stamped = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            unreadable += 1
+            continue
+        stamped.append((stat.st_mtime, str(path)))
+    stamped.sort(reverse=True)
+    unpriced, files, turns, truncated = {}, 0, 0, False
+    room = TRANSCRIPT_SCAN_MAX_BYTES
+    for _, path in stamped:
+        if files >= TRANSCRIPT_SCAN_MAX_FILES or room <= 0:
+            truncated = True
+            break
+        lines, parsed, failed = [], False, False
+        try:
+            with open(path, "rb") as fh:
+                while True:
+                    raw = fh.readline(room + 1)
+                    if not raw:
+                        break
+                    if len(raw) > room:          # never hold or parse past the byte bound
+                        truncated, room = True, 0
+                        break
+                    room -= len(raw)
+                    parsed = True
+                    turn = assistant_turn(raw.decode("utf-8", errors="replace"))
+                    if turn:
+                        turn["usage"] = {}           # not needed here, so never held
+                        lines.append(turn)
+                empty = fh.tell() == 0
+        except OSError:
+            unreadable += 1
+            failed = True
+        for turn in _dedup_turns_by_message_id(lines):
+            turns += 1
+            if unpriced_token_model(rates, turn["model"], turn["ts"]):
+                unpriced[turn["model"]] = unpriced.get(turn["model"], 0) + 1
+        if not failed and (parsed or empty):         # a file stopped before its first line was not read
+            files += 1
+    return {"unpriced": unpriced, "turns": turns, "files": files, "unreadable": unreadable,
+            "truncated": truncated}
+
+
 def _codex_rollout(session_id, home=None):
+    """The one exact rollout of `_codex_rollout_matches`, else None."""
+    matches = _codex_rollout_matches(session_id, home=home)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _codex_rollout_matches(session_id, home=None):
     """Find one exact rollout, using a UUIDv7's creation date for the normal bounded lookup.
 
     Codex places rollouts under a local-calendar date, which can differ by one day from the UUID's
     UTC date. Only UUIDv7 IDs permit this bounded lookup; older ID forms return unavailable rather
-    than scan an unbounded session history. Ambiguous restored copies are refused.
+    than scan an unbounded session history. Ambiguous restored copies are refused by the caller.
     """
     if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", session_id):
-        return None
+        return []
     roots = [root for root in codex_sessions_roots(home) if root.is_dir()]
     if not roots:
-        return None
+        return []
     pattern = f"rollout-*{session_id}.jsonl"
     matches = []
     uuid7 = re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}", session_id)
     if not uuid7:
-        return None
+        return []
     millis = _uuid7_millis(session_id)
     try:
         day = datetime.datetime.fromtimestamp(millis / 1000, datetime.timezone.utc).date()
     except (OverflowError, ValueError):
-        return None
+        return []
     for offset in (-1, 0, 1):
         local_day = day + datetime.timedelta(days=offset)
         for sessions in roots:
@@ -731,7 +941,7 @@ def _codex_rollout(session_id, home=None):
             matches.extend(path for path in folder.glob(pattern)
                            if path.stem == f"rollout-{session_id}"
                            or path.stem.endswith(f"-{session_id}"))
-    return matches[0] if len(matches) == 1 else None
+    return matches
 
 
 _CODEX_AGENT_ID = re.compile(
@@ -813,7 +1023,21 @@ def codex_request_usage(obj):
     return None, None, None
 
 
-def find_codex_token_totals(since_ts, home=None, session_id=None):
+def _codex_claims_usage(obj):
+    """The stream a rollout row claims to carry usage for, readable or not, else None. A
+    `token_count` whose `info` is null carries none (rate-limit and session-start events)."""
+    kind, payload = obj.get("type"), obj.get("payload")
+    if kind == "token_usage_record":
+        return "record"
+    if kind == "token_count":
+        return "legacy"
+    if (kind == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count"
+            and payload.get("info") is not None):
+        return "event"
+    return None
+
+
+def find_codex_token_totals(since_ts, home=None, session_id=None, report=None):
     """Count one Codex rollout's request deltas at or after the phase start.
 
     Modern rollouts write both `token_usage_record.payload.usage` and `event_msg` token_count for
@@ -830,7 +1054,12 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
     from the chosen stream, `{"model" (None when unknown), "ts" (norm_ts string), the five raw
     fields, "split_reported"}`. The rows are returned, never written to the ledger. The
     cross-stream refusal still compares only (tokens_in, tokens_out, count).
+
+    `report` (#2520), when a dict is passed, is filled for one rollout found: `why` (the reason,
+    with a None return) or `unreadable` (usage rows missing from a returned total). The return
+    value does not depend on it.
     """
+    report = {} if report is None else report
     rollout = _codex_rollout(session_id, home=home)
     if rollout is None:
         return None
@@ -840,15 +1069,32 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
                for kind in ("record", "event", "legacy")}
     current_model = None
     previous_event = None
+    bad = {kind: 0 for kind in streams}
+    garbled = undated = 0
     try:
         with open(rollout, "r", encoding="utf-8", errors="replace") as fh:
             for raw_line in fh:
                 try:
                     obj = json.loads(raw_line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    garbled += bool(raw_line.strip())
                     continue
                 if not isinstance(obj, dict):
+                    garbled += 1
                     continue
+                ts, claim = obj.get("timestamp"), _codex_claims_usage(obj)
+                if not isinstance(ts, str):
+                    if claim:
+                        bad[claim] += 1
+                    else:
+                        undated += 1
+                elif claim and _undated(ts, since_norm):
+                    bad[claim] += 1
+                elif norm_ts(ts) >= since_norm:
+                    report["activity"] = True
+                    if claim and _codex_usage_pair(codex_request_usage(obj)[1],
+                                                   modern=claim != "legacy") is None:
+                        bad[claim] += 1
                 payload = obj.get("payload") or {}
                 if not isinstance(payload, dict):
                     continue
@@ -857,7 +1103,6 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
                     if isinstance(model, str) and model:
                         current_model = model
                     continue
-                ts = obj.get("timestamp")
                 if not isinstance(ts, str) or norm_ts(ts) < since_norm:
                     continue
                 kind, usage, info = codex_request_usage(obj)
@@ -890,6 +1135,7 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
                 if not current_model:
                     stream["unknown"] += 1
     except OSError:
+        report["why"] = "rollout unreadable"
         return None
 
     def refusal_key(stream):
@@ -897,6 +1143,7 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
 
     if (streams["record"]["count"] and streams["event"]["count"]
             and refusal_key(streams["record"]) != refusal_key(streams["event"])):
+        report["why"] = "the rollout's two usage streams disagree"
         return None
     for kind in ("record", "event", "legacy"):
         stream = streams[kind]
@@ -908,7 +1155,20 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
                 totals["unknown_model_turns"] = stream["unknown"]
             totals["split_reported"] = stream["split"]
             totals["requests"] = stream["rows"]
+            # the two modern streams duplicate each other: count only what no stream covers
+            report["garbled"] = garbled
+            report["unreadable"] = max(streams[k]["count"] + bad[k] for k in streams) - stream["count"]
             return totals
+    if any(bad.values()):
+        report["why"] = f"{max(bad.values())} usage row(s) unreadable"
+    elif garbled:
+        report["why"] = f"{garbled} rollout line(s) unreadable"
+    elif undated:
+        report["why"] = f"{undated} row(s) with unreadable timestamps"
+    elif report.get("activity"):
+        report["why"] = "no token usage recorded since this session's start"
+    else:
+        report["why"] = "no turns since this session's start"
     return None
 
 
@@ -942,9 +1202,12 @@ def collect_phase_usage(session_id, agent_id, since_ts, home=None, rates=None,
     # A live Claude session takes precedence even when a shell inherited unrelated Codex IDs.
     # Missing Claude usage must degrade honestly, never borrow a Codex rollout.
     codex_target = (agent_id or codex_session_id) if not session_id else None
-    codex_totals = find_codex_token_totals(since_ts, home=home, session_id=codex_target)
+    report = {}
+    codex_totals = find_codex_token_totals(since_ts, home=home, session_id=codex_target,
+                                           report=report)
     if codex_totals is not None:
-        return {"source": "codex", "cost_usd": None, **codex_totals}
+        return {"source": "codex", "cost_usd": None, **codex_totals,
+                "split": _codex_split(codex_totals, report.get("unreadable"))}
     if codex_target:
         return {"source": "unavailable", "reason": "Codex rollout missing, unsupported, or "
                 "incomplete; phase tokens cannot be attributed safely"}
@@ -1643,7 +1906,7 @@ def step_lines(ref, phase, tier, title, step_num, step_total, brief, host_model=
 
 
 _VALUE_FLAGS = ("--model", "--host-model", "--requested-model", "--agent-id", "--title",
-                "--num", "--total", "--brief", "--pid", "--by", "--window")
+                "--num", "--total", "--brief", "--pid", "--by", "--window", "--batch")
 
 
 def _flags(argv):
@@ -1909,6 +2172,27 @@ def research_decisions(sdlc_dir, goal):
     return 2
 
 
+def _pause_reason(sdlc_dir, goal, phase, pid):
+    """#395: why this phase must not start, or None. Opt-in (`budget.check_at_phase_boundary` is
+    `true`). It reads only THIS session's own run block: the checkout cursor carries another run's
+    clock, which would pause a supervised goal that never started a run. A goal with an open PR is
+    left to finish, `retro` always runs, and anything unreadable here never pauses."""
+    try:
+        budget = _load("state").load_config(sdlc_dir).get("budget")
+        if not isinstance(budget, dict) or budget.get("check_at_phase_boundary") is not True \
+                or phase == "retro" or pid is None \
+                or (_load("work")._record(sdlc_dir, goal) or {}).get("pr"):
+            return None
+        loop = _load("loop")
+        marker = loop._session_marker_path(sdlc_dir, pid)
+        if not marker.is_file() or loop._session_read(marker)["run"] is None:
+            return None
+        return loop._budget_resource_reason(loop._session_cursor(sdlc_dir, pid), budget)
+    except Exception as exc:                    # noqa: BLE001 - a broken budget read must not stop a phase
+        print(f"phase_report: budget pause check failed (non-fatal): {exc}", file=sys.stderr)
+        return None
+
+
 def research_goal_check(sdlc_dir, goal):
     """#2485: research closes only when every shortlisted goal and record is answered. 0 clean; 2 refused, after a
     conflict parked the goal."""
@@ -1956,6 +2240,14 @@ def cmd_start(argv):
     if start_refused:
         print(f"phase_report.py: REFUSED: {start_refused}", file=sys.stderr)
         return 2
+    paused = _pause_reason(sdlc_dir, goal, phase, pid)
+    if paused:
+        command = " ".join(shlex.quote(part) for part in (
+            "loop.py", "release", str(sdlc_dir), str(goal), paused,
+            "--note", "Paused at a phase boundary (budget)"))
+        print(f"phase_report.py: PAUSED: {paused}. Nothing was started. Release, do not record or "
+              f"park: {command}", file=sys.stderr)
+        return 3
     model = flags.get("model", "")
     host_model = flags.get("host-model", "")
     requested_model = flags.get("requested-model", "")
@@ -2292,6 +2584,90 @@ def _record_end_usage(sdlc_dir, goal, phase, marker, result, agent_id=None,
 
 
 
+#: A model id or reason longer than this is cut before it reaches the action log.
+_COST_TEXT_CAP = 200
+
+
+def _write_phase_cost(sdlc_dir, goal, phase, marker, result, agent_id):
+    """#395: one `phase_cost` action-log row for this end. -> its `attempt` id.
+
+    `attempt` says which ends are the same measurement, so readers count it once:
+    - `agent_id` given and not a Codex read: goal, phase, agent id. A Claude subagent transcript is
+      read whole, so a later read of the same agent contains the earlier one (the last priced row
+      wins), and the key survives `record` removing the start marker.
+    - otherwise, with a start marker: goal, phase, start epoch, agent id (empty when inline; a
+      Codex child is read from a start time, so two windows are two measurements).
+    - otherwise: goal, phase, agent id and the token counts.
+
+    `window` (goal, phase, start epoch) lets `actionlog.cost_records` drop an unmeasured re-run of a
+    window that was already measured.
+
+    #2522: the token fields hold a number or the string `unavailable` (the log drops None and ""),
+    never a zero or partial sum for an unreported counter. `tokens` stays the sum of the readable
+    counts, and is left out when that sum is 0 only because a counter is missing."""
+    tokens_in, tokens_out = result.get("tokens_in"), result.get("tokens_out")
+    epoch = (marker.get("ts_start_epoch")
+             if marker and marker.get("phase") == phase else None)
+    if agent_id and result.get("source") != "codex":
+        key = f"{goal}\0{phase}\0{agent_id}"
+    elif epoch is not None:
+        key = f"{goal}\0{phase}\0{epoch}\0{agent_id or ''}"
+    else:
+        key = f"{goal}\0{phase}\0{agent_id or ''}\0{tokens_in}\0{tokens_out}"
+    hashed = _load("state").phase_attempt_key
+    attempt = hashed(key)
+    window = hashed(f"{goal}\0{phase}\0{epoch}") if epoch is not None else None
+
+    def text(value):
+        return " ".join(str(value).split())[:_COST_TEXT_CAP] or None
+
+    def count(value):
+        return "unavailable" if value is None else str(value)
+
+    fields = {"phase": phase, "attempt": attempt, "window": window, "agent_id": agent_id or None,
+              "model": text(",".join(str(m) for m in result.get("models") or []))
+              or "unavailable"}
+    measured = result.get("source") != "unavailable" and tokens_in is not None \
+        and tokens_out is not None
+    split = result.get("split")
+    if not measured:
+        io = (None, None)
+    elif split is None:
+        io = (tokens_in, tokens_out)
+    else:
+        io = (split.get("input"), split.get("output"))
+    fields.update(tokens_in=count(io[0]), tokens_out=count(io[1]))
+    fields.update({name: count((split or {}).get(name)) for name in _SPLIT_ROW_FIELDS})
+    if measured and (tokens_in + tokens_out or None not in io):
+        fields["tokens"] = str(tokens_in + tokens_out)
+    cost = result.get("cost_usd") if measured else None
+    reason = None
+    if cost is not None:
+        fields["cost_usd"] = f"{cost:.6f}"
+        if result.get("unpriced_turns"):
+            reason = f"{result['unpriced_turns']} turn(s) unpriced"
+    elif not measured:
+        reason = result.get("reason") or "usage unavailable on this host"
+    else:
+        reason = result.get("reason") or "no price for this usage on this host"
+    fields["reason"] = text(reason) if reason else None
+    _load("actionlog").safe_append(sdlc_dir, goal, "phase_cost", **fields)
+    return attempt
+
+
+def _cmd_cost_goal(argv):
+    """#395: `cost <sdlc_dir> <goal>` -- per-phase and total tokens and USD. Read-only."""
+    sdlc_dir, goal = argv
+    actionlog = _load("actionlog")
+    try:
+        summary = actionlog.cost_summary(sdlc_dir, goal)
+    except ValueError as exc:
+        print(f"phase_report.py: {exc}", file=sys.stderr)
+        return 2
+    sys.stdout.write(actionlog.format_cost_summary(goal_ref(goal), summary))
+    return 0
+
+
 def cmd_end(argv):
     if len(argv) < 3:
         print("usage: phase_report.py end <sdlc_dir> <goal> <phase> [--agent-id ID] "
@@ -2497,7 +2873,11 @@ def cmd_end(argv):
     if agent_id:
         _ok, _bad = _load("phase_gate").verify_agent(agent_id)
         _vf = _ok or "missing"
+    # #395: the local spend record, BEFORE the `phase` row so the newest entry stays that row.
+    # Independent of the journal, of the budget credit above and of whether usage was measured.
+    attempt_id = _write_phase_cost(sdlc_dir, goal, phase, marker, result, agent_id)
     _load("actionlog").safe_append(sdlc_dir, goal, "phase", phase=phase, state="end",
+                                   attempt=attempt_id,
                                    agent_id=agent_id or None, verified=_vf,
                                    cost=(f"${_cost:.2f}" if _cost is not None else "unavailable"))
 
@@ -2653,15 +3033,12 @@ def _cost_args(rest):
             positionals.append(token)
         i += 1
     flags = _flags(rest)
-    unknown = [name for name in names if name not in ("all", "by", "window")]
+    unknown = [name for name in names if name not in ("all", "by", "window", "batch")]
     if unknown:
         return None, f"unknown flag --{unknown[0]}"
     if any(token.startswith("--all=") for token in rest):
         return None, "--all takes no value"
     if "all" not in names:
-        if len(positionals) == 2:
-            return None, ("cost needs --all; the per-goal form `cost <dir> <goal>` (issue 395) "
-                          "is not built")
         return None, "cost needs --all"
     if len(positionals) > 1:
         return None, "cost --all takes at most one directory"
@@ -2672,11 +3049,180 @@ def _cost_args(rest):
         if not (re.fullmatch(r"[0-9]{1,5}", window) and 1 <= int(window) <= 36500):
             return None, "--window must be a number of days from 1 to 36500"
         window = int(window)
-    return (positionals[0] if positionals else ".sdlc", by, window), None
+    return (positionals[0] if positionals else ".sdlc", by, window, flags.get("batch")), None
+
+
+def _cost_logs(sdlc_dir):
+    """({goal: action-log rows}, {goal: why it was not read}). A symlinked log is never followed,
+    and a file is opened once here first because `read_goal` reads an unopenable one as empty."""
+    actionlog = _load("actionlog")
+    logs, bad = {}, {}
+    base = pathlib.Path(sdlc_dir) / "state" / "log"
+    for path in sorted(base.glob("*.jsonl")):
+        if path.is_symlink():
+            bad[path.stem] = "action log is a symlink"
+            continue
+        try:
+            with open(path, "rb"):
+                pass
+            logs[path.stem] = actionlog.read_goal(sdlc_dir, path.stem)
+        # TypeError: its sort met a non-string `ts`; RecursionError: a line nested too deeply
+        except (OSError, ValueError, TypeError, RecursionError):
+            bad[path.stem] = "action log unreadable"
+    return logs, bad
+
+
+def _batch_goals(batch_dir):
+    """(goal ids, entries skipped, why the list was not read) from a batch's `goals.json`."""
+    try:
+        entries = json.loads((batch_dir / "goals.json").read_text(encoding="utf-8-sig"))["goals"]
+        numbers = [g.get("n") if isinstance(g, dict) else None for g in entries]
+        if not isinstance(entries, list):
+            raise ValueError("goals is not a list")
+    except (OSError, ValueError, KeyError, TypeError):
+        return [], 0, "goals.json is unreadable or malformed"
+    good = [str(n) for n in numbers if type(n) is int]
+    return list(dict.fromkeys(good)), len(numbers) - len(good), None
+
+
+_AS_READ = "(as of this read; includes any unrelated work of that session)"
+
+
+def _undated(ts, since_norm):
+    """A timestamp that is no date and so falls before the window: its row is dropped unseen."""
+    return not re.match(r"\d{4}-\d\d-\d\d", ts) and norm_ts(ts) < since_norm
+
+
+def _unreadable_lines(path, since_norm):
+    """Lines that are no JSON object, or an assistant turn without a readable timestamp."""
+    count = 0
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except (ValueError, RecursionError):
+                obj = None
+            ts = get_str(obj, "timestamp") if isinstance(obj, dict) else None
+            count += not isinstance(obj, dict) or (
+                obj.get("type") == "assistant" and (not ts or _undated(ts, since_norm)))
+    return count
+
+
+def _claude_supervisor(session, since, rates):
+    """(token and cost text, why unavailable) for one Claude session, main file and subagents."""
+    main_file = find_claude_main_transcript(session)
+    paths, unlistable = [main_file] if main_file is not None else [], 0
+    try:
+        for folder in _claude_session_dirs(session):
+            found, unlisted = _jsonl_under(folder / "subagents")
+            paths += found
+            unlistable += unlisted
+    except OSError:
+        unlistable += 1
+    total = {"tokens_in": 0, "tokens_out": 0, "unpriced_turns": 0, "unreadable_turns": 0}
+    cost, unreadable, turns, garbled = None, 0, 0, 0
+    for path in paths:
+        try:
+            garbled += _unreadable_lines(path, norm_ts(since))  # price_transcript reads an unopenable file as empty
+        except OSError:
+            unreadable += 1
+            continue
+        priced = price_transcript(path, rates=rates, since_ts=since)
+        if priced is None:
+            continue
+        turns += priced["turns"]
+        for key in total:
+            total[key] += priced[key]
+        if priced["cost_usd"] is not None:
+            cost = (cost or 0.0) + priced["cost_usd"]
+    if not turns:
+        if unreadable or unlistable:
+            return None, "transcript unreadable"
+        if garbled:
+            return None, ("transcript has no readable turn since this session's start: "
+                          f"{garbled} unreadable line(s)")
+        return None, ("no turns since this session's start" if paths
+                      else "no transcript for this session on this machine")
+    gaps = [f"{count} {what}" for count, what in (
+        (total["unpriced_turns"], "unpriced turn(s)"),
+        (total["unreadable_turns"], "turn(s) with unreadable usage"),
+        (garbled, "unreadable line(s)"), (unreadable, "transcript file(s) unreadable"),
+        (unlistable, "transcript folder(s) unlistable"), (int(main_file is None), "main transcript missing"))
+        if count]
+    shown = "cost unavailable" if cost is None else f"cost ${cost:.2f}"
+    tokens = ("tokens unavailable" if total["unreadable_turns"] == turns
+              else f"tokens {total['tokens_in']} uncached input, {total['tokens_out']} out")
+    return (f"{tokens} | {shown}"
+            + (f" (incomplete: {', '.join(gaps)})" if gaps else "")), None
+
+
+def _codex_supervisor(session, since):
+    matches = len(_codex_rollout_matches(session))
+    if matches != 1:
+        return None, (f"ambiguous: {matches} rollout files match this session" if matches
+                      else "no transcript for this session on this machine")
+    report = {}
+    totals = find_codex_token_totals(since, session_id=session, report=report)
+    if totals is None:
+        return None, report["why"]
+    gaps = [f"{count} {what} unreadable" for count, what in (
+        (report["unreadable"], "usage row(s)"), (report["garbled"], "rollout line(s)")) if count]
+    return (f"tokens {totals['tokens_in']} input (includes cached), {totals['tokens_out']} out | "
+            "cost unavailable (no OpenAI rates)"
+            + (f" (incomplete: {', '.join(gaps)})" if gaps else "")), None
+
+
+def _supervisor_lines(batch_dir):
+    """One line per supervising session recorded in the batch. Never added to the goals' total."""
+    head = "supervising session"
+    try:
+        text = (batch_dir / "supervisors.jsonl").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        text = ""
+    except OSError:
+        return [f"{head}: unavailable (supervisor record unreadable)"]
+    sessions = {}
+    for raw in text.splitlines():
+        try:
+            row = json.loads(raw)
+            session, at = str(row.get("session") or ""), row.get("at")
+        except (ValueError, AttributeError):
+            continue
+        number = type(at) in (int, float)
+        kept = sessions.get(session)
+        if kept is None or (number and (kept[0] is None or at < kept[0])):
+            sessions[session] = (at if number else None, row.get("host"))
+    if not sessions:
+        return [f"{head}: unavailable (no supervisor record in this batch)"]
+    rates, out = load_rate_rows(), []
+    for session, (at, host) in sessions.items():
+        if not session:
+            out.append(f"{head}: unavailable (no session id was recorded)")
+            continue
+        if _unsafe_id_reason(session) or not session.isprintable():
+            out.append(f"{head}: unavailable (recorded session id is unsafe)")
+            continue
+        try:
+            since = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+        except (TypeError, ValueError, OverflowError, OSError):
+            out.append(f"{head} {session}: unavailable (start time is not a number)")
+            continue
+        figures, why = (_codex_supervisor(session, since) if host == "codex"
+                        else _claude_supervisor(session, since, rates))
+        out.append(f"{head} {session}: unavailable ({why})" if why
+                   else f"{head} {session}: {figures} since {since} {_AS_READ}")
+    return out
 
 
 def cmd_cost(rest):
-    """Cost per merged goal per host (#619), read from the journal. Writes nothing."""
+    """`cost <dir> <goal>` (#395) is one goal's spend; `cost --all` is cost, parks, send-backs,
+    escalations, review rounds and first verify per merged goal (#619, #2520), from this machine's
+    journal and action logs. Writes nothing."""
+    if len(rest) == 2 and not any(token.startswith("--") for token in rest):
+        return _cmd_cost_goal(rest)
     def refuse(reason):
         print(f"phase_report.py cost: {reason}\n{USAGE}", file=sys.stderr)
         return 2
@@ -2684,14 +3230,23 @@ def cmd_cost(rest):
     opts, error = _cost_args(rest)
     if error:
         return refuse(error)
-    sdlc_dir, by, window = opts
+    sdlc_dir, by, window, batch = opts
     if not pathlib.Path(sdlc_dir).is_dir():
         return refuse(f"not a directory: {sdlc_dir}")
+    batch_dir, only, skipped, problem = None, None, 0, None
+    if batch is not None:
+        if batch in ("", ".") or _load("state").unsafe_goal_reason(batch):
+            return refuse(f"not a batch name: {batch!r}")
+        batch_dir = pathlib.Path(sdlc_dir) / "state" / "orchestrate" / batch
+        if not batch_dir.is_dir():
+            return refuse(f"no such batch: {batch_dir}")
+        only, skipped, problem = _batch_goals(batch_dir)
     ledger = _load("ledger")
     try:
         config = _load("state").load_config(sdlc_dir)
     except Exception as exc:                        # noqa: BLE001 - refused with its reason
         return refuse(f"cannot read config.json: {exc}")
+    logs, bad = _cost_logs(sdlc_dir)
     rows, unreadable = [], 0
     journal_on = ledger.journal_on(sdlc_dir, config)
     if journal_on:
@@ -2705,15 +3260,19 @@ def cmd_cost(rest):
     rollup = _load("cost_rollup")
     report = rollup.aggregate(rows, _load("work").stem,
                               since=None if window is None else time.time() - window * 86400,
-                              parse_ts=ledger._parse_iso8601)
+                              parse_ts=ledger._parse_iso8601, logs=logs, bad=bad, only=only)
     for line in rollup.lines(report, by, ledger.JOURNAL_RETENTION_DAYS, window, unreadable,
-                             journal_on):
+                             journal_on, bad_logs=len(bad),
+                             supervisor=None if batch_dir is None else _supervisor_lines(batch_dir),
+                             batch_problem=problem, skipped=skipped):
         print(line)
     return 0
 
 
 USAGE = ("usage: phase_report.py start|end|step <sdlc_dir> <goal> <phase> [flags] "
-         "| cost --all [sdlc_dir] [--by goal|host|model] [--window N] | codex-agent-id")
+         "| cost <sdlc_dir> <goal> "
+         "| cost --all [sdlc_dir] [--by goal|host|model] [--window N] [--batch NAME] "
+         "| codex-agent-id")
 
 
 def main(argv):

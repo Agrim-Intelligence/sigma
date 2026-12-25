@@ -116,6 +116,9 @@ differ (`goal_list.py`, `waves.py plan --facts`); and falls through from a refus
 and the flag mapping are on [one page](control-levels.md); the launcher settings and guards are in
 [launch.md](../skills/sigma-orchestrate/references/launch.md#fall-through-and-the-background-launcher).
 
+At every level the orchestrator records its own session (`batch_state.py supervisor`) and ends with `phase_report.py cost --all --batch <name>`:
+counters per merged goal and the supervising session's cost, from this machine's records only ([limits](running-the-loop.md#cost-per-merged-goal)).
+
 ## A supervisor environment that compacts early
 
 A cloud supervisor session lives for the whole batch. Measured 24 Dec 2026: by default it compacts at 367,000

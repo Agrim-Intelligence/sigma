@@ -1,0 +1,2 @@
+tests/test_goal_worker_agent.py
+tests/test_goal_worker_resolver.py

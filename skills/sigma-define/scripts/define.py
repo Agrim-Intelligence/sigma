@@ -17,6 +17,7 @@ idea into a plan"). So:
     open_unit      the ordered gesture: branch, then label, then registry
     stamp_plan     the body marker, into every issue of a scope plan, BEFORE it is filed
     declare        the label, attached AFTER filing, and then VERIFIED through the real reader
+    adopt          issues already filed into a registered open unit: body marker, then `declare` (#2535)
     set_priority   THE answer to "prioritise this feature" -- one value recorded on the unit's OWN
                    registry entry, read by the comparator as a tie-break; never a write to a member
                    issue (#2266, epic #2260, slice 6)
@@ -133,6 +134,7 @@ NOT_DECLARED = "not-declared"  # the verdict is not `agree`
 AMBIGUOUS = "ambiguous"      # this ONE issue contradicts itself
 UNREADABLE = "unreadable"    # the issue could not be read back
 NOT_SUPPORTED = "not-supported"  # the source has no label surface (LocalSource)
+SKIPPED = "skipped"          # `adopt` only: left alone, nothing written
 
 #: How many labels the existence check enumerates. See `_repo_labels` for why it enumerates at all,
 #: and for what exceeding this bound costs (nothing: it falls through to a create that self-corrects).
@@ -631,6 +633,54 @@ def declare(source, unit, issues):
     return report
 
 
+_ADOPT_METHODS = _REQUIRED_SOURCE_METHODS + ("append_to_body",)
+
+
+def adopt(source, sdlc_dir, unit, issues):
+    """#2535: put issues that are ALREADY FILED into a registered open unit: the body marker (only when the body
+    declares none), then `declare` (the label, read back). Idempotent. Never raises; creates no unit and no label.
+    An issue that cannot be stamped cleanly is skipped and reported, and the others go on."""
+    name = feature_registry.resolve_open_unit(sdlc_dir, unit) if unit else None
+    report = {"unit": name or unit, "label": label_for(name or unit) if name or unit else None, "issues": [], "ok": False,
+              "outcome": None, "why": None}
+    if name is None:
+        report["why"] = ("no registered open unit is named %r: open it first (define.py open <sdlc_dir> --name %s "
+                         "--type feature); nothing was written" % (unit, unit))
+        return report
+    missing = [m for m in _ADOPT_METHODS if not callable(getattr(source, m, None))]
+    if missing:
+        report["outcome"] = NOT_SUPPORTED
+        report["why"] = ("this backlog source has no label surface (missing %s); nothing was written"
+                         % ", ".join(missing))
+        return report
+    for issue in issues:
+        row = {"issue": issue, "attached": False, "state": None, "unit": None, "outcome": None, "why": None}
+        try:
+            payload = source.fetch_body_labels(issue)
+            body = payload.get("body") or ""
+            verdict = features.read(payload)
+            if verdict.unit is not None and verdict.unit.lower() != name.lower():
+                row["outcome"], row["why"] = SKIPPED, "it already declares unit %r; left alone" % verdict.unit
+            elif verdict.body is None:
+                stamp = feature_stamp.stamp_body(body, name)
+                marker = feature_stamp.marker(name)
+                # an append is the only body write there is, so a marker that reads back only at the top is skipped
+                if stamp.body != feature_stamp._appended(body, marker):
+                    row["outcome"], row["why"] = SKIPPED, ("; ".join(stamp.warnings)
+                                                          or "an appended marker would not be readable in this body")
+                else:
+                    source.append_to_body(issue, marker)
+        except features.AmbiguousUnit as exc:
+            row["outcome"], row["why"] = AMBIGUOUS, _flat(exc)
+        except Exception as exc:          # noqa: BLE001 - one issue's failure is one issue's
+            row["outcome"], row["why"] = UNREADABLE, _row_why(exc, "re-run define.py adopt once gh can read and "
+                                                                   "edit this issue")
+        report["issues"].append(row if row["outcome"] else _declare_one(source, name, report["label"], issue))
+    report["ok"] = bool(report["issues"]) and all(r["outcome"] == DECLARED for r in report["issues"])
+    report["outcome"] = DECLARED if report["ok"] else None
+    return report
+
+
 def _row_why(exc, generic_fix):
     """A declare row's reason. A failure gh itself reported and the shared table can classify (bad
     token, 404, 403, network) carries ITS fix, alone; any other failure gets `generic_fix`."""
@@ -738,7 +788,7 @@ def set_priority(sdlc_dir, unit, priority):
 #: Every verb `main` already recognises as `argv[1]`. The shorthand's CLI form (below) is reached
 #: only when `argv[1]` matches none of these, so an existing invocation -- any real verb, any
 #: argument count -- is never reinterpreted, and the shorthand can never shadow one of these five.
-_VERBS = ("open", "stamp", "declare", "set-priority", "bump-priority")
+_VERBS = ("open", "stamp", "declare", "adopt", "set-priority", "bump-priority")
 
 
 def _registered_unit(sdlc_dir, name):
@@ -926,6 +976,7 @@ USAGE = ("usage: define.py open <sdlc_dir> --name <name> --type <feature|bug|ref
          "[--base <ref>] [--remote <remote>] [--config <path>]\n"
          "       define.py stamp <plan.json> --unit <name> [--out <path>]\n"
          "       define.py declare <sdlc_dir> --unit <name> --issues <n,n,n>\n"
+         "       define.py adopt <sdlc_dir> --unit <name> --issues <n,n,n>\n"
          "       define.py set-priority <sdlc_dir> --unit <name> --priority <P0..P4>\n"
          "       define.py bump-priority <sdlc_dir> --unit <name> --priority <P0..P4>\n"
          "       define.py <sdlc_dir> <name> <P0..P4>   (shorthand: set-priority, EXISTING unit "
@@ -974,6 +1025,12 @@ def main(argv):
         config = ledger._config(argv[2])
         issues = [n.strip() for n in (_flag(argv, "--issues") or "").split(",") if n.strip()]
         report = declare(sources.get_source(argv[2], config), _flag(argv, "--unit"), issues)
+        print(json.dumps(report))
+        return 0 if report["ok"] else 1
+    if len(argv) >= 3 and argv[1] == "adopt":
+        config = _load_loop_script("ledger")._config(argv[2])
+        issues = [n.strip() for n in (_flag(argv, "--issues") or "").split(",") if n.strip()]
+        report = adopt(sources.get_source(argv[2], config), argv[2], _flag(argv, "--unit"), issues)
         print(json.dumps(report))
         return 0 if report["ok"] else 1
     if len(argv) >= 3 and argv[1] == "set-priority":

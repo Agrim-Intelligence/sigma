@@ -72,6 +72,8 @@ def _rate_details(rate):
         details["usd_per_mtok"] = rate["usd_per_mtok"]
     if rate["usd_per_request"] is not None:
         details["usd_per_request"] = rate["usd_per_request"]
+    if rate.get("min_prompt_tokens"):          # only a long-prompt row, so other evidence is unchanged
+        details["min_prompt_tokens"] = rate["min_prompt_tokens"]
     return details
 
 
@@ -99,11 +101,12 @@ def usage_by_rate_kind(paths, rates):
             phase_report.iter_assistant_turns(path))
         for turn in turns:
             priced_kinds = []
+            prompt = phase_report.prompt_tokens(turn["usage"])
             for rate_kind, (path_tuple, per_request) in phase_report.RATE_KIND_USAGE.items():
                 units = phase_report.usage_value(turn["usage"], path_tuple)
                 if units is None and per_request:
                     units = 0
-                rate = phase_report.select_rate(rates, turn["model"], rate_kind, turn["ts"])
+                rate = phase_report.select_rate(rates, turn["model"], rate_kind, turn["ts"], prompt)
                 cost = phase_report.price_units(units, rate, per_request)
                 if cost is None:
                     priced_kinds = None

@@ -40,6 +40,7 @@ ledger's own Class-1 kinds without `ledger.append` itself needing to know about 
 """
 import json
 import pathlib
+import re
 import sys
 import time
 
@@ -93,7 +94,7 @@ def enabled(config):
 #: in-process call, never the CLI (see module docstring).
 INTERNAL_KINDS = ("claimed", "worktree_start", "verify_run", "recorded", "gate", "merge_armed",
                   "merged", "decompose_check", "released", "agent_reclaimed", "phase", "verdict",
-                  "phase_waived")
+                  "phase_waived", "phase_cost")
 INTERNAL_FIELDS = {
     "claimed": (),
     # #1467: `base` and `base_resolved` joined this entry because they are the two facts a
@@ -130,11 +131,20 @@ INTERNAL_FIELDS = {
     # `unavailable`); `verdict` by `work.py record-plan-review` / `record-review` (`route` is
     # reviewer.resolve's mechanism, `verified` says whether the agent id was checked against the host's
     # transcript store); `phase_waived` only by `loop.py waive-phases` (research and retro only).
-    "phase": ("phase", "state", "agent_id", "cost", "verified"),
+    "phase": ("phase", "state", "agent_id", "cost", "verified", "attempt"),
+    # #395: the local spend record, written by `phase_report.py end` whether or not the journal
+    # is on. `attempt` is the same value as on that end's `phase` row; readers keep one per attempt.
+    "phase_cost": ("phase", "model", "tokens_in", "tokens_out", "tokens", "cost_usd", "reason",
+                   "attempt", "window", "agent_id", "uncached_input", "cache_read", "cache_write_5m",
+                   "cache_write_1h", "first_turn_context", "turns"),
     "verdict": ("phase", "verdict", "route", "agent_id", "plan_hash", "verified", "waiver", "waiver_reason",
                 "project_rules", "host", "command"),
     "phase_waived": ("phase", "reason"),
 }
+#: #395: kinds written unless `action_log.enabled` is exactly `false` (an absent block or key
+#: writes them). Every other kind keeps the strict `is True` opt-in. Local only: see
+#: `evidence_store._compose`, which keeps these off the goal branch unless the log is enabled.
+LOCAL_DEFAULT_KINDS = ("phase_cost", "model_choice")
 #: `gate.gate` restricted to these three for INTERNAL writes — the only gates this log records
 #: (work.py's merge/code_review/post_review call sites); mirrors ledger.py's own GATE_KINDS being
 #: wider than what any one emitter actually uses.
@@ -339,7 +349,8 @@ def append(sdlc_dir, goal, kind, actor, thread="main", now=None, **fields):
     if kind in ACTION_KINDS and not str(fields.get("action") or "").strip():
         raise ValueError(f"{kind} requires --action <text> -- the net matches on that text")
     if not enabled(config):
-        return None
+        if kind not in LOCAL_DEFAULT_KINDS or settings(config).get("enabled") is False:
+            return None
     if kind not in ALL_KINDS:
         raise ValueError(f"unknown action-log kind {kind!r} (expected one of {', '.join(ALL_KINDS)})")
     allowed = ALL_FIELDS[kind]
@@ -424,6 +435,96 @@ def read_goal(sdlc_dir, goal):
             out.append(item)
     out.sort(key=lambda e: e.get("ts", ""))
     return out
+
+
+# --------------------------------------------------------------------------- spend read side (#395)
+
+_OLD_COST = re.compile(r"^\$(\d+(?:\.\d+)?)$")
+
+
+def _number(value, kind):
+    """A non-negative finite number out of a textual field, or None. Never raises."""
+    try:
+        number = kind(str(value).strip())
+    except (ValueError, OverflowError):
+        return None
+    return number if 0 <= number < float("inf") else None
+
+
+def cost_records(rows):
+    """-> [{"phase", "tokens", "usd", "partial"}] from one goal's log rows. Pure.
+
+    One record per `phase_cost` attempt: a priced row beats a tokens-only row beats neither, and
+    the last wins among equals (so a re-run `end` on a stale marker never displaces the figure).
+    An unmeasured attempt is dropped when the same phase has a measured one that it repeats: with
+    an agent id, the same agent (in the same `window`, if the row has one); without, the same
+    `window`.
+    A `phase` end row counts only when no `phase_cost` row has its `attempt` -- rows written
+    before #395, whose figure is the `$x.xx` string and whose tokens are unknown."""
+    best, older = {}, []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or row.get("kind") != "phase_cost":
+            continue
+        usd = _number(row.get("cost_usd"), float)
+        record = {"phase": str(row.get("phase") or "?"), "tokens": _number(row.get("tokens"), int),
+                  "usd": usd, "partial": usd is not None and bool(row.get("reason"))}
+        rank = 2 if usd is not None else 1 if record["tokens"] is not None else 0
+        key = str(row.get("attempt") or f"row {index}")
+        if key not in best or rank >= best[key][0]:
+            best[key] = (rank, record, row.get("agent_id"), row.get("window"))
+    measured = [(r["phase"], agent, window) for rank, r, agent, window in best.values() if rank]
+
+    def repeats(record, agent, window):
+        if agent:
+            return any(p == record["phase"] and a == agent and window in (None, w)
+                       for p, a, w in measured)
+        return bool(window) and any(p == record["phase"] and w == window for p, _a, w in measured)
+
+    for row in rows:
+        if not isinstance(row, dict) or row.get("kind") != "phase" or row.get("state") != "end":
+            continue
+        if row.get("attempt") and str(row["attempt"]) in best:
+            continue
+        match = _OLD_COST.match(str(row.get("cost", "")).strip())
+        older.append({"phase": str(row.get("phase") or "?"), "tokens": None,
+                      "usd": float(match.group(1)) if match else None, "partial": False})
+    return [record for rank, record, agent, window in best.values()
+            if rank or not repeats(record, agent, window)] + older
+
+
+def cost_summary(sdlc_dir, goal):
+    """-> {"phases": {phase: totals}, "total": totals}; totals are `tokens`, `usd` (None when
+    nothing was priced), `priced` and `unpriced` (no price, or only part of the usage priced)."""
+    def empty():
+        return {"tokens": 0, "usd": None, "priced": 0, "unpriced": 0}
+
+    phases, total = {}, empty()
+    for record in cost_records(read_goal(sdlc_dir, goal)):
+        for bucket in (phases.setdefault(record["phase"], empty()), total):
+            bucket["tokens"] += record["tokens"] or 0
+            if record["usd"] is None:
+                bucket["unpriced"] += 1
+            else:
+                bucket["priced"] += 1
+                bucket["usd"] = (bucket["usd"] or 0.0) + record["usd"]
+                bucket["unpriced"] += int(record["partial"])
+    return {"phases": phases, "total": total}
+
+
+def format_cost_summary(goal, summary):
+    """The `phase_report.py cost` table. A total with unpriced records reads "at least"."""
+    if not summary["phases"]:
+        return f"cost {goal}: no phase cost recorded\n"
+
+    def line(name, t):
+        usd = "not measured" if t["usd"] is None else f"${t['usd']:.2f}"
+        if t["usd"] is not None and t["unpriced"]:
+            usd = "at least " + usd
+        note = f" ({t['unpriced']} unpriced)" if t["unpriced"] else ""
+        return f"{name:<14} {t['tokens']:>12,} tokens  {usd}{note}"
+
+    return "\n".join([f"cost {goal}:"] + [line(p, t) for p, t in sorted(summary["phases"].items())]
+                     + [line("total", summary["total"])]) + "\n"
 
 
 def active_goals(sdlc_dir):

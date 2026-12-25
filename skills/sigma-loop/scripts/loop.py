@@ -363,11 +363,27 @@ ENFORCEMENT_GATES = (
     {"control": "Per-run budget: wall-clock and token ceilings", "function": "_budget_resource_reason",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("budget.max_minutes",),
      "settings": ("budget.max_tokens", "budget.max_codex_raw_tokens"),
-     "mechanism": "stops admitting goals at a phase boundary once the session's minutes, priced "
+     "mechanism": "stops admitting goals at a pick once the session's minutes, priced "
                   "Claude-equivalent tokens or measured Codex raw tokens reach a ceiling; each "
                   "ceiling enforces only when set to a positive number; there is no currency cap",
      "condition": "the on/off cell keys off `budget.max_minutes` alone -- the token ceilings still "
                   "enforce with minutes zeroed, and vice versa"},
+    {"control": "Per-run budget: start headroom", "function": "_budget_headroom_reason",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("budget.max_tokens",),
+     "settings": ("budget.start_headroom_tokens",),
+     "mechanism": "does not start a new goal when `budget.max_tokens` has less than the start headroom "
+                  "left in this run (75000 tokens unless set; a flat value, not machine-derived); a "
+                  "floor, not a guarantee against overshoot",
+     "condition": "needs `budget.max_tokens`; `budget.start_headroom_tokens: 0` turns it off, and an "
+                  "invalid value reads as the default"},
+    {"control": "Per-run budget: pause at a phase boundary", "function": "_budget_resource_reason",
+     "kind": "python-gate", "hosts": "all", "enabled_by": ("budget.check_at_phase_boundary",),
+     "settings": ("budget.max_minutes", "budget.max_tokens", "budget.max_codex_raw_tokens"),
+     "mechanism": "`phase_report.py start` exits 3 and writes nothing when the session's run is over "
+                  "a ceiling; the printed `loop.py release` keeps the goal pending for a later run",
+     "condition": "off unless the key is `true`; never pauses without a session run (a supervised "
+                  "`/sigma-goal`), once the goal has a PR, or before `retro`; a host that skips "
+                  "`phase_report.py start` gets no pause"},
     {"control": "Per-run budget: goals per session", "function": "_session_count_stop",
      "kind": "python-gate", "hosts": "all", "enabled_by": ("budget.max_iterations",),
      "settings": ("handoff.after_goals",),
@@ -473,6 +489,37 @@ def _budget_resource_reason(cursor, budget):
         return (f"{cursor['run_codex_raw_tokens']} Codex raw tokens >= "
                 f"max_codex_raw_tokens {codex_tokens}")
     return None
+
+
+#: #395: the least `budget.max_tokens` may have left for a new goal to start. A fresh goal slot costs
+#: about this much before it does any work; a flat floor, not derived from the machine.
+DEFAULT_START_HEADROOM_TOKENS = 75000
+
+
+def _start_headroom(budget):
+    """-> (floor in force, True when the configured value was unusable and the default applies)."""
+    raw = budget.get("start_headroom_tokens")
+    if raw is None:
+        return DEFAULT_START_HEADROOM_TOKENS, False
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not raw >= 0:
+        return DEFAULT_START_HEADROOM_TOKENS, True
+    return raw, False
+
+
+def _budget_headroom_reason(cursor, budget):
+    """Why a NEW goal may not start although no ceiling is reached: less than the floor is left of
+    `budget.max_tokens`. None without that budget or with the floor at 0. Gates picks and slot
+    reservations only; not an overshoot guarantee, since concurrent picks see one remainder."""
+    tokens = budget.get("max_tokens")
+    if not tokens:
+        return None
+    floor, invalid = _start_headroom(budget)
+    remaining = tokens - cursor["run_tokens"]
+    if not floor or remaining >= floor:
+        return None
+    note = " (the configured value is invalid, so the default applies)" if invalid else ""
+    return (f"{remaining} tokens left of max_tokens {tokens} < start headroom {floor}{note}; "
+            f"budget.start_headroom_tokens: 0 turns this off")
 
 
 #: Same order of magnitude as `budget.max_iterations`'s own already-shipped default (20) —
@@ -1054,6 +1101,21 @@ def _parse_codex_host_model(stdout):
     return pairs
 
 
+def _names_a_goal(sdlc_dir, goal):
+    """#395: True for an issue number or an existing local goal (its file path or stem). `predict.py
+    resolve` passes its text argument as the goal, and prose must not become a log file."""
+    if goal.isdigit():
+        return True
+    goals = pathlib.Path(sdlc_dir) / "goals"
+    try:
+        path = pathlib.Path(goal)
+        if path.is_file() and path.resolve().parent == goals.resolve():
+            return True
+        return (goals / f"{goal}.md").is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def _predict_model_choice_at_pick(sdlc_dir, source, goal, config):
     """#1627: resolve + record this goal's model tier from CODE, at pick time -- the invocation
     half issue #1627 measured as never happening (predict.py's only prior caller anywhere in this
@@ -1111,7 +1173,9 @@ def _predict_model_choice_at_pick(sdlc_dir, source, goal, config):
     try:
         if (_host_model_config(config).get("model_selection") or "off") != "auto":
             return
-        if not ledger.journal_on(sdlc_dir, config):
+        # #395: the local action log takes this row with the journal off, unless it is opted out.
+        if not (ledger.journal_on(sdlc_dir, config)
+                or actionlog.settings(config).get("enabled") is not False):
             return
         title_body = source.fetch_title_body(goal) or {}
         # #2827: the title must stay the FIRST LINE, where predict.py reads haiku signals -- so
@@ -1157,6 +1221,7 @@ def _predict_model_choice_at_pick(sdlc_dir, source, goal, config):
             fields["signal"] = signal
         ledger.safe_append(sdlc_dir, "model_choice", goal, config=config,
                             stream=ledger.EVENTS, **fields)
+        actionlog.safe_append(sdlc_dir, goal, "model_choice", actor="loop", **fields)
         print(f"sigma: model tier for {goal} resolved to {tier}"
               f"{f' (signal={signal})' if signal else ''} — read this, do not recompute "
               f"from \"$goal\" alone in github mode", file=sys.stderr)
@@ -3172,6 +3237,9 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
     # `_budget_reason` still None, so without this the sweeps would run on a call that goes on to
     # return `("HANDOFF", ...)` with no goal claimed. Count ceilings now read this
     # session's durable admissions, while resource ceilings read this session's own run (#955).
+    # #395: the start headroom is deliberately NOT asked here. It guards the cost of a new goal, and
+    # this gate also holds the awaiting-merge reconcile, which closes merged goals at no model cost,
+    # so a headroom BUDGET run may still write labels and close merged goals.
     cursor_for_sweep_gate = _session_cursor(sdlc_dir, session_pid)
     if not (_budget_resource_reason(cursor_for_sweep_gate, config.get("budget", {}))
             or _session_count_stop(sdlc_dir, session_pid, config, cursor_for_sweep_gate,
@@ -3333,7 +3401,8 @@ def _next_untraced(sdlc_dir, source, config, extra_skip=(), session_pid=None, re
         # same counter, so an iterations trip coinciding with a real max_tokens/max_minutes breach
         # is the COMMON case, not a rare one — eliminating on "iterations already explains it" would
         # silently swallow exactly the breach this gate exists to surface).
-        reason = _budget_resource_reason(cursor, config.get("budget", {}))
+        reason = (_budget_resource_reason(cursor, config.get("budget", {}))
+                  or _budget_headroom_reason(cursor, config.get("budget", {})))
         if reason:
             _release_claim_lock(lock_fd)
             _emit_run_stop_once(sdlc_dir, config, source, "budget", why=reason,   # #905
@@ -4338,7 +4407,8 @@ def _reserve_goal_slot(sdlc_dir, session_pid, goal, config, context=None):
 
     def _check_and_write():
         cursor = _session_cursor(sdlc_dir, pid)
-        resource_reason = _budget_resource_reason(cursor, budget)
+        resource_reason = (_budget_resource_reason(cursor, budget)
+                           or _budget_headroom_reason(cursor, budget))
         if resource_reason:
             return ("BUDGET", resource_reason)
         stop = _session_count_stop(sdlc_dir, pid, config, cursor=cursor, context=context)
@@ -7766,7 +7836,10 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
     elif files:                                                # [] (compare of a full run): the full commands
         mod = _load("affected_tests")
         conf = mod.settings(config) or {}
-        if "command" not in conf or trust.source != "git-local":
+        still = "command" in conf and (trust.source == "git-local" or mod.environment_problem(   # #2535
+            conf["command"], files, _affected_approval(root, sdlc_dir),
+            (config.get("verify") or {}).get("command")) is None)
+        if not still:
             raise ValueError("the before run used verify.affected, which no longer applies here")
         if any(f.startswith(("-", "/")) or not (pathlib.Path(root) / f).is_file() for f in files):
             raise ValueError("a file of the before run's selection is gone or is not a plain repository path")
@@ -7782,7 +7855,7 @@ def before_run_proving(sdlc_dir, goal, root, files=None):
 
 
 def _git_out(argv, cwd):
-    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="surrogateescape")
     return proc.returncode, proc.stdout
 
 
@@ -7806,7 +7879,14 @@ def _affected_selection(config, commands, plan, root, sdlc_dir, wrec, base_ref, 
     except (OSError, ValueError, TypeError) as exc:
         return mod._full("the plan or changed paths could not be read (%s)" % type(exc).__name__)
     return mod.select(config, text, root, pathlib.Path(sdlc_dir).name, (wrec or {}).get("base"), changed, trust_source,
-                      missing_ok=missing_ok)
+                      missing_ok=missing_ok, approval=_affected_approval(root, sdlc_dir))
+
+
+def _affected_approval(root, sdlc_dir):
+    """#2535: the operator's separate approval of the affected-only template, asked with the same repository and
+    roots as the verify decision."""
+    roots = (pathlib.Path(sdlc_dir).resolve().parent,)
+    return lambda template: shell_policy.affected_refusal(root, template, roots=roots)
 
 
 def _affected_report(selection, ms, root, sdlc_dir, goal, passed):
@@ -9672,6 +9752,10 @@ def _dispatch(argv):
         # nothing written); `ledger.append()` now flatten+scrub+caps every declared prose field
         # (`why` here) uniformly, for every caller — no per-call-site cap/flatten stopgap needed.
         config = state.load_config(sdlc_dir)
+        if kind == "model_choice" and _names_a_goal(sdlc_dir, goal):
+            # #395: kept locally whatever the journal says. `agent`, since this verb is a CLI.
+            actionlog.safe_append(sdlc_dir, goal, "model_choice", actor="agent",
+                                  model=flags.get("model"), signal=flags.get("signal"))
         try:
             entry = ledger.append(sdlc_dir, config, kind, goal, stream=ledger.EVENTS, **flags)
         except ValueError as exc:                  # genuinely bad input — refuse loudly
