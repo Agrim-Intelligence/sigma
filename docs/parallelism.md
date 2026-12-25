@@ -295,10 +295,16 @@ words) and the `goal_check.py brief <sdlc> <goal>` command to run next.
 
 **Candidates.** Goals in flight (and open goals with a footprint record) that share a path, a contract
 or a declared decision id, plus recorded decisions of other goals (closed ones included) that a person
-or an agent took, matched by id or footprint. At most 5 goals are judged and 5 records for each; the
-rest are printed as `not judged`. Order: goals in flight, then records a person took, newest first, then
-an agent's. A record the goal names in `decisions:` or answers `undoes` is judged first and is never cut,
-so naming more than five record goals judges more than five. A resolved question takes no slot.
+or an agent took, matched by id or footprint.
+
+**Goals.** At most 5 goals are judged: goals in flight first, then, in the room left, the goals of other
+records (a person's before an agent's, newest first). The rest are printed as `not judged`.
+
+**Records.** A record the goal names in `decisions:` or answers `undoes` is always judged and takes no
+goal's slot, however many there are. Of the other records, at most 5 are judged for each judged goal,
+less that goal's named ones (so up to 25 in all); the rest are printed as `not judged`. A goal past the
+five that has a named record is printed as `not judged` if it is in flight, and only its named records
+are judged. A resolved question takes no slot.
 
 **Answers**, under a `## Goal check` heading, one bullet per id:
 
@@ -330,8 +336,11 @@ the other goal. The pair is not asked again on that checkout.
 
 **Settings.** It follows `contention.mode`: `shadow` (the default) and `on` both enforce; only `off`
 disables it. A missing or rejected footprint never refuses: it prints `goal check: not run` or
-`partial`. State is in `<sdlc>/state/goal-check/`; open questions stay until answered, resolved files
-and unused answers are deleted after 90 days. `/sigma-doctor` shows the open count and the oldest age.
+`partial`. State is in `<sdlc>/state/goal-check/`; open questions stay until answered. After 90 days a
+resolved question's file moves to `<sdlc>/state/goal-check-resolved/`, so it is still not asked again,
+and unused answers are deleted. The moved files are never pruned: one small file for each resolved
+question. A check lists their names (measured on one Linux machine, warm cache: 2 ms at 1,000 files,
+22 ms at 10,000); pick and merge holds do not. `/sigma-doctor` shows the open count and the oldest age.
 
 **Record words stay local.** A plan, dossier, acceptance or evidence file that repeats a matched
 record's words is refused at the four phase points and at `work.py commit`, and the plan is not posted
@@ -342,7 +351,7 @@ read for each footprint record not in that listing (records are kept 30 days, so
 the last 30 days), one goal text read per judged goal and one for this goal (the word check, only on a hit, reads each
 hit record's goal and up to 5 answered goals), plus one comment read per
 rival with `contention.share: "comment"`. The applier adds one issue and comment read for each ask it
-is about to act on. Judgments stay at most 5 goals plus the record goals this goal
+is about to act on. Judgments stay at most 5 goals and their other records, plus the records this goal
 names or answers `undoes`. Time is not measured.
 
 **Limits.** A goal with no footprint is never judged; a queued goal never claimed is not compared; a

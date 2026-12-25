@@ -5,6 +5,7 @@ import pathlib
 import re
 import shlex
 import subprocess
+import time
 
 import pytest
 
@@ -53,7 +54,7 @@ def test_a_named_record_is_judged_however_old(tmp_path):
     ids = _records(world, 7)
     world.doc(A, dossier(decisions=ids[0]))
     seen, excess, _ = _short(world)
-    assert ids[0] in seen and len(seen) == 5 and "record %s" % ids[0] not in excess
+    assert ids[0] in seen and len(seen) == 6 and excess == ["record %s" % ids[1]]
 
 
 def test_an_undone_record_parks_however_old(tmp_path):
@@ -133,14 +134,48 @@ def test_every_named_record_is_judged_past_both_caps(tmp_path, one_goal):
     assert sorted(seen) == sorted(ids) and excess == []
 
 
-def test_a_named_record_takes_a_slot_and_the_pushed_out_goal_is_listed(tmp_path):
+def test_seven_named_person_decisions_do_not_push_a_goal_in_flight_out(tmp_path):
     world = _world(tmp_path)
-    for i in range(2, 7):
+    ids = _records(world, 7, path="other.py")
+    world.rival()
+    world.doc(A, dossier(decisions=", ".join(ids), check=opposes()))
+    world.answers("".join("- %s: compatible -- kept\n" % r for r in ids))
+    rc, out, err = world.end_research()
+    assert rc == 2 and "opposing outcomes" in err and "not judged" not in err, (rc, out, err)
+    assert "status: parked" in world.status()
+
+
+def test_named_records_take_no_goal_slot_and_five_goals_are_still_judged(tmp_path):
+    world = _world(tmp_path)
+    for i in range(2, 9):
         world.rival("%04d-r" % i)
-    rid = _records(world, 1, path="other.py")[0]
-    world.doc(A, dossier(decisions=rid))
+    ids = _records(world, 3, path="other.py")
+    world.doc(A, dossier(decisions=", ".join(ids)))
     seen, excess, judged = _short(world)
-    assert seen == [rid] and len(judged) == 5 and excess == ["goal 0006-r"]
+    assert [g["id"] for g in judged if g["rival"]] == ["%04d-r" % i for i in range(2, 7)]
+    assert sorted(seen) == sorted(ids) and excess == ["goal 0007-r", "goal 0008-r"]
+
+
+def test_a_named_record_takes_no_slot_from_the_goals_of_other_records(tmp_path):
+    world = _world(tmp_path)
+    ids = _records(world, 6)
+    world.doc(A, dossier(decisions=ids[0]))
+    seen, excess, _ = _short(world)
+    assert sorted(seen) == sorted(ids) and excess == []
+
+
+def test_a_named_record_of_a_goal_past_the_five_is_judged_and_the_goal_listed(tmp_path):
+    world = _world(tmp_path)
+    for i in range(2, 8):
+        world.rival("%04d-r" % i)
+    named = world.record(issue="0007-r")
+    other = world.record(issue="0007-r")
+    world.doc(A, dossier(decisions=named, check="".join("- %04d-r: compatible -- apart\n" % i for i in range(2, 7))))
+    world.answers("- %s: compatible -- kept\n" % named)
+    seen, excess, judged = _short(world)
+    assert seen == [named] and excess == ["goal 0007-r", "record %s" % other]
+    assert [g["id"] for g in judged if g["rival"]] == ["%04d-r" % i for i in range(2, 7)]
+    assert world.lib()[0] == []                                     # no goal answer is asked for 0007-r
 
 
 def test_goals_in_flight_go_before_unnamed_record_goals(tmp_path):
@@ -168,6 +203,49 @@ def test_a_resolved_pair_frees_its_slot(tmp_path):
     _question(str(world.sdlc), A, "0002-r", resolved=1.0)
     _, excess, judged = _short(world)
     assert [g["id"] for g in judged] == ["%04d-r" % i for i in range(3, 8)] and excess == []
+
+
+# ------------------------------------------------------------------ a resolved question stays answered
+
+def _age(sdlc):
+    old = time.time() - 91 * 86400
+    for path in (sdlc / "state").rglob("*"):
+        if path.is_file():
+            os.utime(path, (old, old))
+
+
+@pytest.mark.parametrize("raiser_is_a", [True, False])
+def test_a_resolved_pair_is_not_asked_again_after_pruning(tmp_path, raiser_is_a):
+    world = _planted(tmp_path)
+    assert world.end_research()[0] == 2
+    goal, other = (A, B) if raiser_is_a else (B, A)
+    gc.resolve(str(world.sdlc), A + ".md", "keep both", other=B)
+    if not raiser_is_a:
+        world.goal(A, "%s.\n" % QA, status="in_progress")
+        world.doc(B, dossier(check=opposes(A, QB, QA)))
+    else:
+        world.goal(A, "%s.\n" % QA)
+    _age(world.sdlc)
+    gc._prune(str(world.sdlc), set())
+    assert not gc._pair_path(str(world.sdlc), A, B).exists()
+    refusals, _ = world.lib(goal)
+    judged = gc.shortlist(str(world.sdlc), CFG, goal + ".md")[0]
+    assert refusals == [] and other not in [g["id"] for g in judged], (refusals, judged)
+    assert gc.pick_hold(str(world.sdlc), CFG, goal + ".md", False) is None
+
+
+def test_a_resolved_record_is_not_asked_again_after_pruning(tmp_path):
+    world = _world(tmp_path)
+    rid = _records(world, 1)[0]
+    world.answers(undoes(rid))
+    assert world.end_research()[0] == 2
+    gc.resolve(str(world.sdlc), A + ".md", "superseded", record=rid)
+    world.goal(A, "%s.\n" % QA)
+    _age(world.sdlc)
+    gc._prune(str(world.sdlc), set())
+    assert not gc._path(str(world.sdlc), "record", A, rid).exists()
+    refusals, _ = world.lib()
+    assert refusals == [] and _short(world)[0] == [], refusals
 
 
 # ------------------------------------------------------------------ printed commands

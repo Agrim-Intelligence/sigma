@@ -2,8 +2,9 @@
 
 Code shortlists what a goal must be compared with: goals in flight that share a footprint item or a decision id, and
 decisions a person or an agent recorded for overlapping work. The research and plan-review steps judge at most
-MAX_JUDGED goals; every other candidate is printed as not judged. A record the goal names in `decisions:`, or
-answers `undoes`, is judged whatever the caps say. No model is called here. A verified `opposes`, or
+MAX_JUDGED goals. A record the goal names in `decisions:`, or answers `undoes`, is always judged and takes no
+goal's slot; of the other records, at most MAX_RECORDS_PER_GOAL for each judged goal. Every candidate not judged
+is printed. No model is called here. A verified `opposes`, or
 `undoes` of a person's decision, parks the goal and writes one question file; a person answers it with `resolve`.
 
 A missing or rejected footprint, a missing `outcome:` or `decisions:` line, or a failure while looking for candidates
@@ -196,6 +197,26 @@ def questions(sdlc):
     return out
 
 
+def _answered_folder(sdlc):
+    """Where an old resolved question is moved: out of the folder every pick reads, never deleted."""
+    return _folder(sdlc).parent / "goal-check-resolved"
+
+
+def _answered(sdlc, stem):
+    """What a person already answered for `stem`: `<goal id>` or `record <id>`."""
+    out = {_other(kind, goals, stem, path) for path, kind, goals, record in questions(sdlc)
+           if stem in goals and (record or {}).get("resolved")}
+    try:
+        names = os.listdir(_answered_folder(sdlc))
+    except FileNotFoundError:
+        return out
+    for name in names:
+        kind, goals = _named(pathlib.Path(name))
+        if stem in goals:
+            out.add(_other(kind, goals, stem, pathlib.Path(name)))
+    return out
+
+
 def _open_for(sdlc, stem):
     """[(path, kind, goals, record or None)]: unresolved or unreadable questions naming `stem`."""
     return [q for q in questions(sdlc) if stem in q[2] and not (q[3] or {}).get("resolved")]
@@ -208,7 +229,8 @@ def _other(kind, goals, stem, path):
 
 
 def _prune(sdlc, needed_goals):
-    """Delete resolved questions, answers and saved footprints unchanged for 90 days with no open question."""
+    """Of files unchanged for 90 days: move resolved questions aside (`resolve` promised they are not asked again),
+    delete the answers and saved footprints of goals with no open question."""
     try:
         everything = questions(sdlc)
         open_goals = {g for q in everything if not (q[3] or {}).get("resolved") for g in q[2]}
@@ -222,7 +244,13 @@ def _prune(sdlc, needed_goals):
                 doomed = stem not in open_goals and not (kind == "footprint" and stem in needed_goals)
             if doomed and now - path.stat().st_mtime > PRUNE_SECONDS:
                 _no_link(sdlc, path)
-                path.unlink()
+                if kind in ("pair", "record"):
+                    kept = _answered_folder(sdlc) / path.name
+                    _no_link(sdlc, kept)
+                    kept.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(path, kept)
+                else:
+                    path.unlink()
     except Exception as exc:                        # noqa: BLE001 - growth control never stops a step
         print("goal check: old files not pruned: %s" % exc, file=sys.stderr)
 
@@ -388,12 +416,6 @@ def _answered_undoes(sdlc, goal, texts):
     return [rid for text in (local,) + tuple(texts) for rid, verdict, _ in _answers(text) if verdict == "undoes"]
 
 
-def _resolved(sdlc, stem):
-    """What a person already answered for this goal: `<goal id>` or `record <id>`."""
-    return {_other(kind, goals, stem, path) for path, kind, goals, record in questions(sdlc)
-            if stem in goals and (record or {}).get("resolved")}
-
-
 def _newest(rec):
     return (str(rec.get("time") or ""), str(rec.get("id")))
 
@@ -404,9 +426,12 @@ def _precedence(rec):
 
 
 def shortlist(sdlc, config, goal, source=None, extra_texts=()):
-    """(judged, excess, notes). `judged`: {"id", "ref", "rival", "outcome", "records"} in `order_key` order, at most
-    MAX_JUDGED of them and MAX_RECORDS_PER_GOAL records each, except that a record the goal names or answers `undoes`
-    is never cut; `excess`: every other candidate as `goal <id>` or `record <id>`. Resolved ones take no slot."""
+    """(judged, excess, notes). `judged`: {"id", "ref", "rival", "outcome", "records"} in `order_key` order.
+    At most MAX_JUDGED goals: the goals in flight first, then the goals of records, in the room left. A record the
+    goal names or answers `undoes` is always judged and takes no goal's slot; of the other records, at most
+    MAX_RECORDS_PER_GOAL (less the goal's named ones) for each of those goals. A goal past the five that has a
+    named record is here for that record only, `rival` False. `excess`: every candidate not judged, as `goal <id>`
+    or `record <id>`. Resolved ones take no slot."""
     notes = []
     stem = _safe_part(_stem(goal))
     mine, ids, _ = _mine(sdlc, goal, notes)
@@ -419,7 +444,7 @@ def shortlist(sdlc, config, goal, source=None, extra_texts=()):
         return [], [], notes
     done = set()
     try:
-        done = _resolved(sdlc, stem)
+        done = _answered(sdlc, stem)
     except Exception as exc:                        # noqa: BLE001
         notes.append("partial (could not read questions: %s)" % exc)
     rivals = _goal_rivals(sdlc, config, source, stem, mine, ids, notes)
@@ -447,21 +472,20 @@ def shortlist(sdlc, config, goal, source=None, extra_texts=()):
         group["records"].append(dict(rec, first=str(rec.get("id")) in first))
     for group in groups.values():
         group["records"].sort(key=_precedence, reverse=True)
-    named = sorted((g for g in groups.values() if any(r["first"] for r in g["records"])),
-                   key=lambda g: max(_newest(r) for r in g["records"] if r["first"]), reverse=True)
-    others = [g for g in groups.values() if not any(r["first"] for r in g["records"])]
-    live = sorted((g for g in others if g["rival"]), key=lambda g: _order(g["id"], g["accepted"]))
-    past = sorted((g for g in others if not g["rival"]), key=lambda g: _precedence(g["records"][0]), reverse=True)
-    rest = live + past
-    room = max(0, MAX_JUDGED - len(named))
-    judged, excess = named + rest[:room], []
-    for group in judged:
-        keep = max(MAX_RECORDS_PER_GOAL, sum(r["first"] for r in group["records"]))
+    live = sorted((g for g in groups.values() if g["rival"]), key=lambda g: _order(g["id"], g["accepted"]))
+    past = sorted((g for g in groups.values() if not g["rival"] and not all(r["first"] for r in g["records"])),
+                  key=lambda g: max(_precedence(r) for r in g["records"] if not r["first"]), reverse=True)
+    slots = {g["id"] for g in (live + past)[:MAX_JUDGED]}
+    judged, excess = [], []
+    for group in live + past + [g for g in groups.values() if not g["rival"] and g not in past]:
+        named = sum(r["first"] for r in group["records"])
+        inside = group["id"] in slots
+        keep = max(MAX_RECORDS_PER_GOAL, named) if inside else named     # named records sort first
+        if group["rival"] and not inside:
+            excess.append("goal %s" % group["id"])
         excess += ["record %s" % r["id"] for r in group["records"][keep:]]
-        group["records"] = group["records"][:keep]
-    for group in rest[room:]:
-        excess += ["goal %s" % group["id"]] if group["rival"] else []
-        excess += ["record %s" % r["id"] for r in group["records"]]
+        if inside or named:
+            judged.append(dict(group, rival=group["rival"] and inside, records=group["records"][:keep]))
     return sorted(judged, key=lambda g: _order(g["id"], g["accepted"])), excess, notes
 
 
@@ -708,9 +732,6 @@ def check(sdlc, goal, extra_texts=(), source=None, park=True):
             else:
                 skip.add(other)
                 notes.append("open question raised by goal %s: this goal's merge is held" % other)
-        for path, kind, goals, record in questions(sdlc):
-            if stem in goals and (record or {}).get("resolved"):
-                skip.add(_other(kind, goals, stem, path).replace("record ", ""))
     except Exception as exc:                        # noqa: BLE001 - nothing is known yet: said, never a refusal
         return refusals, notes + ["not run (%s)" % exc]
     try:
