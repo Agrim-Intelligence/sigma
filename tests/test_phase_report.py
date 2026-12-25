@@ -1946,8 +1946,10 @@ def test_phase_report_loads_no_network_capable_sibling_module():
     # (`gh api`), made only in a git repository with a remote; `reuse` supplies the dossier text.
     # `goal_check` joined it with #2485: `end research` compares the goal with others. It reads GitHub only for a
     # goal whose dossier has a `## Footprint` or `decisions:` line, never on the banner path.
+    # `cost_rollup` joined it with #619: the pure library behind `cost --all`; stdlib only, no I/O.
     assert loaded == {"state", "work", "ledger", "frontmatter", "timing_store", "sources",
-                      "actionlog", "phase_gate", "invocation", "decisions", "reuse", "goal_check"}, loaded
+                      "actionlog", "phase_gate", "invocation", "decisions", "reuse", "goal_check",
+                      "cost_rollup"}, loaded
     sources_callers = {fn.name for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
                        for call in ast.walk(fn)
                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
