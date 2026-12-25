@@ -135,7 +135,8 @@ INTERNAL_FIELDS = {
     # #395: the local spend record, written by `phase_report.py end` whether or not the journal
     # is on. `attempt` is the same value as on that end's `phase` row; readers keep one per attempt.
     "phase_cost": ("phase", "model", "tokens_in", "tokens_out", "tokens", "cost_usd", "reason",
-                   "attempt", "window", "agent_id"),
+                   "attempt", "window", "agent_id", "uncached_input", "cache_read", "cache_write_5m",
+                   "cache_write_1h", "first_turn_context", "turns"),
     "verdict": ("phase", "verdict", "route", "agent_id", "plan_hash", "verified", "waiver", "waiver_reason",
                 "project_rules", "host", "command"),
     "phase_waived": ("phase", "reason"),
