@@ -1023,6 +1023,8 @@ def find_codex_token_totals(since_ts, home=None, session_id=None, report=None):
                         bad[claim] += 1
                     else:
                         undated += 1
+                elif claim and _undated(ts, since_norm):
+                    bad[claim] += 1
                 elif norm_ts(ts) >= since_norm:
                     report["activity"] = True
                     if claim and _codex_usage_pair(codex_request_usage(obj)[1],
@@ -1089,6 +1091,7 @@ def find_codex_token_totals(since_ts, home=None, session_id=None, report=None):
             totals["split_reported"] = stream["split"]
             totals["requests"] = stream["rows"]
             # the two modern streams duplicate each other: count only what no stream covers
+            report["garbled"] = garbled
             report["unreadable"] = max(streams[k]["count"] + bad[k] for k in streams) - stream["count"]
             return totals
     if any(bad.values()):
@@ -2882,7 +2885,12 @@ def _batch_goals(batch_dir):
 _AS_READ = "(as of this read; includes any unrelated work of that session)"
 
 
-def _unreadable_lines(path):
+def _undated(ts, since_norm):
+    """A timestamp that is no date and so falls before the window: its row is dropped unseen."""
+    return not re.match(r"\d{4}-\d\d-\d\d", ts) and norm_ts(ts) < since_norm
+
+
+def _unreadable_lines(path, since_norm):
     """Lines that are no JSON object, or an assistant turn without a readable timestamp."""
     count = 0
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -2893,8 +2901,9 @@ def _unreadable_lines(path):
                 obj = json.loads(line)
             except (ValueError, RecursionError):
                 obj = None
+            ts = get_str(obj, "timestamp") if isinstance(obj, dict) else None
             count += not isinstance(obj, dict) or (
-                obj.get("type") == "assistant" and not get_str(obj, "timestamp"))
+                obj.get("type") == "assistant" and (not ts or _undated(ts, since_norm)))
     return count
 
 
@@ -2913,7 +2922,7 @@ def _claude_supervisor(session, since, rates):
     cost, unreadable, turns, garbled = None, 0, 0, 0
     for path in paths:
         try:
-            garbled += _unreadable_lines(path)  # price_transcript reads an unopenable file as empty
+            garbled += _unreadable_lines(path, norm_ts(since))  # price_transcript reads an unopenable file as empty
         except OSError:
             unreadable += 1
             continue
@@ -2935,7 +2944,8 @@ def _claude_supervisor(session, since, rates):
                       else "no transcript for this session on this machine")
     gaps = [f"{count} {what}" for count, what in (
         (total["unpriced_turns"], "unpriced turn(s)"),
-        (total["unreadable_turns"], "turn(s) with unreadable usage"), (unreadable, "transcript file(s) unreadable"),
+        (total["unreadable_turns"], "turn(s) with unreadable usage"),
+        (garbled, "unreadable line(s)"), (unreadable, "transcript file(s) unreadable"),
         (unlistable, "transcript folder(s) unlistable"), (int(main_file is None), "main transcript missing"))
         if count]
     shown = "cost unavailable" if cost is None else f"cost ${cost:.2f}"
@@ -2954,9 +2964,11 @@ def _codex_supervisor(session, since):
     totals = find_codex_token_totals(since, session_id=session, report=report)
     if totals is None:
         return None, report["why"]
-    gap = report["unreadable"]
+    gaps = [f"{count} {what} unreadable" for count, what in (
+        (report["unreadable"], "usage row(s)"), (report["garbled"], "rollout line(s)")) if count]
     return (f"tokens {totals['tokens_in']} input (includes cached), {totals['tokens_out']} out | "
-            "cost unavailable" + (f" (incomplete: {gap} usage row(s) unreadable)" if gap else "")), None
+            "cost unavailable (no OpenAI rates)"
+            + (f" (incomplete: {', '.join(gaps)})" if gaps else "")), None
 
 
 def _supervisor_lines(batch_dir):

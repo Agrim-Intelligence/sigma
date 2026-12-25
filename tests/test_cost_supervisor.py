@@ -243,6 +243,15 @@ def test_unreadable_transcript_reads_unavailable_or_incomplete(tmp_path):
     _transcript(tmp_path, [_turn("m1", "2026-12-10T00:00:01Z", tokens_in=1_000_000)])
     assert _one(tmp_path) == (f"{SUP} {SID}: tokens 1000000 uncached input, 0 out | cost $2.00 "
                               f"(incomplete: 1 transcript file(s) unreadable) since {SINCE} {TAIL}")
+    main = _project(tmp_path) / f"{SID}.jsonl"
+    with open(main, "a") as fh:                             # a torn line and two undated turns
+        for ts in (5, "0"):
+            fh.write(json.dumps(_turn(f"u{ts}", "x", tokens_in=9) | {"timestamp": ts}) + "\n")
+        # an undated turn that is still counted (it sorts after the start) is not a dropped one
+        fh.write(json.dumps(_turn("z", "x") | {"timestamp": "zzz"}) + "\n")
+        fh.write('{"type": "assist')
+    assert _one(tmp_path) == (f"{SUP} {SID}: tokens 1000000 uncached input, 0 out | cost $2.00 (incomplete: "
+                              f"3 unreadable line(s), 1 transcript file(s) unreadable) since {SINCE} {TAIL}")
 
 
 def test_unsafe_batch_name_and_session_id_are_refused(tmp_path):
@@ -311,7 +320,7 @@ def test_codex_session_shows_tokens_and_cost_unavailable(tmp_path):
                      event("2026-12-10T00:00:02Z", 300, 0, 30)])
     out = _run(tmp_path)
     assert _sup(out) == [f"{SUP} {sid}: tokens 800 input (includes cached), 80 out | "
-                         f"cost unavailable since {SINCE} {TAIL}"]
+                         f"cost unavailable (no OpenAI rates) since {SINCE} {TAIL}"]
     assert "priced total: $4.75" in out                     # never added to the goals' total
 
     at, early = "2026-12-10T00:00:01Z", "2026-12-09T00:00:00Z"
@@ -347,16 +356,23 @@ def test_codex_session_shows_tokens_and_cost_unavailable(tmp_path):
 
     def total(tokens_in, out, gap=""):
         return (f"{SUP} {sid}: tokens {tokens_in} input (includes cached), {out} out | "
-                f"cost unavailable{gap} since {SINCE} {TAIL}")
+                f"cost unavailable (no OpenAI rates){gap} since {SINCE} {TAIL}")
 
     one_bad = " (incomplete: 1 usage row(s) unreadable)"
     for rows, line in (([good, bad], total(500, 50, one_bad)),
                        ([good, info(None)], total(500, 50)),
+                       ([good, event("0", 7, 0, 7)], total(500, 50, one_bad)),
                        # the other stream covers a malformed record row: nothing is missing
                        ([modern("token_usage_record", {}), other], total(2, 2)),
                        ([modern("token_usage_record", {})] * 2 + [other], total(2, 2, one_bad))):
         _jsonl(rollout, rows)
         assert _one(tmp_path) == line, rows
+    for rows, gap in (([good], "1 rollout line(s) unreadable"),
+                      ([good, bad], "1 usage row(s) unreadable, 1 rollout line(s) unreadable")):
+        _jsonl(rollout, rows)
+        with open(rollout, "a") as fh:
+            fh.write('{"type": "token_')
+        assert _one(tmp_path) == total(500, 50, f" (incomplete: {gap})"), rows
     _jsonl(rollout.with_name(f"rollout-y-{sid}.jsonl"), [good])
     assert _one(tmp_path) == unavailable % "ambiguous: 2 rollout files match this session"
     rollout.with_name(f"rollout-y-{sid}.jsonl").unlink()

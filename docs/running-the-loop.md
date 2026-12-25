@@ -258,8 +258,8 @@ merged set and counters come from the action log.
 **The batch's supervising session.** `/sigma-orchestrate` records the session with
 `batch_state.py supervisor`; the report prices that session's Claude transcript (with its subagents)
 from the recorded start. Spend before the record (preflight) is not included. Goal sessions are
-separate sessions, so they are not in that transcript. A turn with unreadable token counts marks the figure incomplete (tokens read unavailable when no turn
-is readable). A Codex supervisor shows tokens and no cost, marked incomplete when a usage row is unreadable;
+separate sessions, so they are not in that transcript. An unreadable (torn or non-JSON) line, a turn without a readable timestamp, or a turn with unreadable token counts marks the figure incomplete (tokens read unavailable when no turn
+is readable). A Codex supervisor shows tokens and `cost unavailable (no OpenAI rates)`, marked incomplete when a usage row or a rollout line is unreadable;
 Cursor reads unavailable. On a cloud supervisor, goals that ran in other containers have no record
 here and are listed as unavailable.
 
