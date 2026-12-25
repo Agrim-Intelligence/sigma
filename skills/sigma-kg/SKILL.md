@@ -68,6 +68,10 @@ At `scope: full` the **code** is graphed too; at `scope: research` the code is s
    recorded. When no term matches, each is logged as a gap; the answer says what
    the graph did not read. Details: `docs/knowledge-graph.md`.
 
+8. **Check that every decision is attached** (no model, no network):
+   `python3 "${CLAUDE_SKILL_DIR}/scripts/graph.py" check` judges the ADRs, PDRs and goal decisions; exit 1 names each
+   one that is unreadable or points at nothing, 2 means it cannot tell. `graph.py status` lists the unplaced ones.
+
 ## Web-capture retention (`web_retention_enabled`, opt-in)
 
 `research/web/` gains a file per `WebSearch`/`WebFetch` and nothing pruned it — one machine measured

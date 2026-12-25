@@ -186,8 +186,10 @@ ENFORCEMENT_GATES = (
      "kind": "python-gate", "hosts": "all", "enabled_by": ("work.enabled",),
      "settings": ("architecture.system_root", "product.decisions_dir"),
      "mechanism": "refuses `work.py pr` (`REFUSED:`, nothing pushed) when a decision record the branch added or changed "
-                  "fails a clause of `graph.py check`, or the branch adds a supersession fault the merge base does not "
-                  "have; every other fault is a warning; cannot tell refuses a branch that touches a record folder",
+                  "fails a clause of `graph.py check` (ADRs, PDRs and the goal decisions in the tracked store), or the "
+                  "branch adds a supersession or yearly-archive fault the merge base does not have; every other fault "
+                  "is a warning; cannot tell refuses a branch that touches a record folder; the local, git-ignored "
+                  "goal decisions are never read here",
      "condition": "covers `work.py pr` only: a later push to an open PR, or a hand-opened PR, is not checked; "
                   "`system_root`, `decisions_dir` and the feature registry come from the owning checkout"},
     {"control": "Applicable decision records are answered before a plan passes", "function": "_decision_review_refusal",
@@ -5874,11 +5876,65 @@ def _as_record_paths(path, folders, names):
     return found
 
 
+def _goal_decision_faults(sdlc_dir, rec, run, unknown):
+    """#2490: `_decision_link_refusal` for the goal decisions in the worktree's tracked store: (blocking fault messages,
+    None), or (None, the `unknown(why)` refusal). A fault in a yearly archive blocks only when the merge base does not
+    have it, since a fold moves old records. The local record is never read here. No tracked record, no `run` call."""
+    records, path, remote, base = _load("decision_record"), rec["worktree"], rec["remote"], rec["base"]
+    store = os.path.join(path, ".sdlc")
+    goals = [os.path.join(store, "goals"), os.path.join(str(sdlc_dir), "goals")]
+
+    def bound():                              # asked only when the store holds an archive
+        candidates = _load("reuse_candidates")
+        return candidates._load("graph", candidates.GRAPH_SCRIPTS)._archive_bound()
+
+    cannot = report = None
+    try:
+        folder = records.store_folder(sdlc_dir)
+    except records.CannotTell as exc:         # the folder cannot be named, so nor can what "touched" means
+        return None, unknown(exc)
+    try:
+        report = records.report(sdlc_dir, store, goals, bound, outbox=False)
+        if not report.records:
+            return [], None
+    except records.CannotTell as exc:
+        cannot = exc
+    try:
+        touched = _as_record_paths(path, [folder], _branch_paths(path, f"{remote}/{base}", "HEAD", run))
+    except Exception as exc:                  # noqa: BLE001 - an unjudged record change is never pushed
+        return None, unknown(cannot or exc)
+    blocking, warnings, before = [], [], None
+    try:
+        if cannot:
+            raise cannot
+        if any("\ufffd" in name for name in touched):        # it cannot be matched against a record's file
+            raise records.CannotTell("a file name in the goal decision store is not UTF-8")
+        by_path = {one["path"]: one for one in report.records}
+        for fault in report.faults:
+            one = by_path[fault.paths[0]]
+            mine = any(one["file"] == name or one["file"].startswith(name + "/") for name in touched)
+            if mine and one["archived"]:
+                if before is None:
+                    merge_base = run(path, ["git", "merge-base", f"{remote}/{base}", "HEAD"])
+                    before = records.store_faults_at(path, merge_base, sdlc_dir, goals, bound)
+                mine = (fault.clause, one["key"]) not in before
+            (blocking if mine else warnings).append(fault.message)
+    except Exception as exc:                  # noqa: BLE001 - as above
+        if touched:
+            return None, unknown(exc)
+        print(f"work: pr: warning: cannot tell, so goal decisions were not checked: "
+              f"{_load('decisions').escaped(str(exc))}", file=sys.stderr)
+    for line in warnings:
+        print(f"work: pr: warning, a goal decision this branch did not break: {line}", file=sys.stderr)
+    return blocking, None
+
+
 def _decision_link_refusal(sdlc_dir, rec, run):
     """#2490: None or the refusal for a branch that breaks a decision link: a fault (`decisions.link_report`) naming a
     record the branch touched, or a supersession fault (clause 4) that the merge base does not have. Every other fault
     is a warning: a goal cannot repair an accepted record through `pr`. Cannot tell refuses a branch that touches a
-    record folder and warns otherwise. No record file, no `run` call."""
+    record folder and warns otherwise. No record file, no `run` call. The goal decisions in the tracked store are judged
+    first (`_goal_decision_faults`): most repositories that keep them have no ADR or PDR."""
     decisions = _load("decisions")
     path, remote, base = rec["worktree"], rec["remote"], rec["base"]
     tail = f" (nothing pushed). Unattended: run `git fetch {remote}`, then park the goal; do not retry."
@@ -5887,6 +5943,9 @@ def _decision_link_refusal(sdlc_dir, rec, run):
         return (f"REFUSED: cannot tell whether this branch breaks a decision link: "
                 f"{decisions.escaped(str(why))}{tail}")
 
+    goal_faults, refusal = _goal_decision_faults(sdlc_dir, rec, run, unknown)
+    if refusal or goal_faults:
+        return refusal or f"REFUSED: this branch breaks a decision link: {'; '.join(goal_faults)}{tail}"
     cannot, folders = None, []
     try:
         folders = [folder for _, folder in decisions.record_folders(sdlc_dir, path)[0]]

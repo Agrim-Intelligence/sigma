@@ -259,7 +259,7 @@ class Cited:
         self.unread = set(made.counts["not_read"])
         #: decision records read from the working tree though git does not track them
         self.untracked = {path for node_id, paths in self.graph.records.items() for path in paths
-                          if self.graph.nodes[node_id]["type"] in ("ADR", "PDR")
+                          if self.graph.nodes[node_id]["type"] in ("ADR", "PDR", "GoalDecision")
                           and not self.graph.nodes[node_id].get("unread") and path not in self.files}
         self.defined = {target: found for (etype, _source, target), found in self.graph.edges.items()
                         if etype == "contains"}
