@@ -417,7 +417,7 @@ def test_the_3x_progress_line_parses_to_the_real_counts():
 
 def test_3x_no_tests_and_type_check_mutants_are_counted_but_not_in_the_rate():
     m = _m()
-    text = "9/9  \N{PARTY POPPER} 2 \N{DOTTED LINE FACE} 3  \N{ALARM CLOCK} 0  \N{THINKING FACE} 0  " \
+    text = "9/9  \N{PARTY POPPER} 2 \U0001FAE5 3  \N{ALARM CLOCK} 0  \N{THINKING FACE} 0  " \
            "\N{SLIGHTLY FROWNING FACE} 2  \N{SPEAKER WITH CANCELLATION STROKE} 0  \N{MAGE} 2"
     c = m._parse_counts(text)
     assert (c["killed"], c["survived"], c["no_tests"], c["type_check"]) == (2, 2, 3, 2)
@@ -569,7 +569,7 @@ def test_CONTROL_3x_with_only_module_level_changes_is_absent_not_a_pass(tmp_path
 
 def test_CONTROL_3x_zero_mutants_is_absent_never_a_perfect_score(tmp_path):
     m = _m()
-    run, _ = _recorder(run_text="0/0  \N{PARTY POPPER} 0 \N{DOTTED LINE FACE} 0  \N{ALARM CLOCK} 0  "
+    run, _ = _recorder(run_text="0/0  \N{PARTY POPPER} 0 \U0001FAE5 0  \N{ALARM CLOCK} 0  "
                                 "\N{THINKING FACE} 0  \N{SLIGHTLY FROWNING FACE} 0  "
                                 "\N{SPEAKER WITH CANCELLATION STROKE} 0  \N{MAGE} 0")
     r = m.run(str(_repo(tmp_path)), ["src/pk/m.py"], lines={"src/pk/m.py": {2}}, run_cmd=run,
@@ -681,7 +681,7 @@ def test_CONTROL_3x_mutants_that_no_test_covers_are_absent_and_say_so(tmp_path):
     """Found running the real tool: a new, untested function yields only `no tests` mutants. That is
     not a pass and not a broken tool: the reason must name the missing test."""
     m = _m()
-    run, _ = _recorder(run_text="1/1  \N{PARTY POPPER} 0 \N{DOTTED LINE FACE} 1  \N{ALARM CLOCK} 0  "
+    run, _ = _recorder(run_text="1/1  \N{PARTY POPPER} 0 \U0001FAE5 1  \N{ALARM CLOCK} 0  "
                                 "\N{THINKING FACE} 0  \N{SLIGHTLY FROWNING FACE} 0  "
                                 "\N{SPEAKER WITH CANCELLATION STROKE} 0  \N{MAGE} 0")
     r = m.run(str(_repo(tmp_path)), ["src/pk/m.py"], lines={"src/pk/m.py": {2}}, run_cmd=run,
