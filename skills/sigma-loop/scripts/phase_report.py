@@ -60,9 +60,10 @@ holds the argument, and the `⚪` stays with it.
 `cost --all [sdlc_dir] [--by goal|host|model] [--window N]` (#619) is a read-only report, not a
 phase boundary: cost per merged goal per host from the journal, with the rules in `cost_rollup.py`.
 It needs `journal.enabled`, writes nothing and calls no model or GitHub. The per-goal form
-`cost <dir> <goal>` (#395) reads the local action log instead and needs no journal. Two double counts are known and not reconciled: a hand-reported
-`loop.py spend` that restates a measured attempt, and re-running a markerless `end`, which writes a
-second id-less `phase` + `spend` pair that is summed again.
+`cost <dir> <goal>` (#395) reads the local action log instead and needs no journal. In `cost --all`,
+two double counts are known and not reconciled: a hand-reported `loop.py spend` that restates a
+measured attempt, and re-running a markerless `end`, which writes a second id-less `phase` + `spend`
+pair that is summed again.
 
 DO NOT NARRATE THE NOT-KNOWING. That is the rule both halves come from, and it is #2100's `✅`
 finding applied to words: an absence is not a fact worth a clause. `end_facts` therefore names the

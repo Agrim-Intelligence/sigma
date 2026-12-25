@@ -4357,6 +4357,12 @@ def test_pause_ignores_a_checkout_cursor_without_a_session_run(tmp_path):
         "iteration: 0\nrun_iteration: 0\nlast_run: none\nrun_started_at: 1000\n")
     started = _start_cli(sdlc, "research")
     assert started.returncode == 0, started.stderr
+    # a session marker with no run block is the same case: the marker alone must not arm the pause
+    marker = sdlc / "state" / "sessions" / f"{os.getpid()}.active"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}")
+    started = _start_cli(sdlc, "research")
+    assert started.returncode == 0, (started.stdout, started.stderr)
 
 
 # --------------------------------------------------------------------------- #2519: current models
