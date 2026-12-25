@@ -59,12 +59,13 @@ holds the argument, and the `⚪` stays with it.
 
 `cost --all [sdlc_dir] [--by goal|host|model] [--window N] [--batch NAME]` (#619, #2520) is a
 read-only report, not a phase boundary: cost, parks, send-backs, escalations, review rounds and
-first verify per merged goal, and cost per host, with the rules in `cost_rollup.py`. Prices come from the journal (`journal.enabled`;
-without it costs read unavailable); the merged set and counters also come from the action logs.
-`--batch` keeps one orchestrate batch and prices its supervising session. It writes nothing and calls
-no model or GitHub. The per-goal form `cost <dir> <goal>` is not built. Two double counts are known
-and not reconciled: a hand-reported `loop.py spend` that restates a measured attempt, and re-running
-a markerless `end`, which writes a second id-less `phase` + `spend` pair that is summed again.
+first verify per merged goal, and cost per host, with the rules in `cost_rollup.py`. Prices come from
+the journal (`journal.enabled`; without it costs read unavailable); the merged set and counters also
+come from the action logs. `--batch` keeps one orchestrate batch and prices its supervising session.
+It writes nothing and calls no model or GitHub. The per-goal form `cost <dir> <goal>` (#395) reads the
+local action log instead and needs no journal. In `cost --all`, two double counts are known and not
+reconciled: a hand-reported `loop.py spend` that restates a measured attempt, and re-running a
+markerless `end`, which writes a second id-less `phase` + `spend` pair that is summed again.
 
 DO NOT NARRATE THE NOT-KNOWING. That is the rule both halves come from, and it is #2100's `✅`
 finding applied to words: an absence is not a fact worth a clause. `end_facts` therefore names the
@@ -125,6 +126,7 @@ import csv
 import datetime
 import json
 import os
+import shlex
 import pathlib
 import re
 import subprocess
@@ -2123,6 +2125,27 @@ def research_decisions(sdlc_dir, goal):
     return 2
 
 
+def _pause_reason(sdlc_dir, goal, phase, pid):
+    """#395: why this phase must not start, or None. Opt-in (`budget.check_at_phase_boundary` is
+    `true`). It reads only THIS session's own run block: the checkout cursor carries another run's
+    clock, which would pause a supervised goal that never started a run. A goal with an open PR is
+    left to finish, `retro` always runs, and anything unreadable here never pauses."""
+    try:
+        budget = _load("state").load_config(sdlc_dir).get("budget")
+        if not isinstance(budget, dict) or budget.get("check_at_phase_boundary") is not True \
+                or phase == "retro" or pid is None \
+                or (_load("work")._record(sdlc_dir, goal) or {}).get("pr"):
+            return None
+        loop = _load("loop")
+        marker = loop._session_marker_path(sdlc_dir, pid)
+        if not marker.is_file() or loop._session_read(marker)["run"] is None:
+            return None
+        return loop._budget_resource_reason(loop._session_cursor(sdlc_dir, pid), budget)
+    except Exception as exc:                    # noqa: BLE001 - a broken budget read must not stop a phase
+        print(f"phase_report: budget pause check failed (non-fatal): {exc}", file=sys.stderr)
+        return None
+
+
 def cmd_start(argv):
     if len(argv) < 3:
         print("usage: phase_report.py start <sdlc_dir> <goal> <phase> --model M "
@@ -2151,6 +2174,14 @@ def cmd_start(argv):
     if start_refused:
         print(f"phase_report.py: REFUSED: {start_refused}", file=sys.stderr)
         return 2
+    paused = _pause_reason(sdlc_dir, goal, phase, pid)
+    if paused:
+        command = " ".join(shlex.quote(part) for part in (
+            "loop.py", "release", str(sdlc_dir), str(goal), paused,
+            "--note", "Paused at a phase boundary (budget)"))
+        print(f"phase_report.py: PAUSED: {paused}. Nothing was started. Release, do not record or "
+              f"park: {command}", file=sys.stderr)
+        return 3
     model = flags.get("model", "")
     host_model = flags.get("host-model", "")
     requested_model = flags.get("requested-model", "")
@@ -2487,6 +2518,74 @@ def _record_end_usage(sdlc_dir, goal, phase, marker, result, agent_id=None,
 
 
 
+#: A model id or reason longer than this is cut before it reaches the action log.
+_COST_TEXT_CAP = 200
+
+
+def _write_phase_cost(sdlc_dir, goal, phase, marker, result, agent_id):
+    """#395: one `phase_cost` action-log row for this end. -> its `attempt` id.
+
+    `attempt` says which ends are the same measurement, so readers count it once:
+    - `agent_id` given and not a Codex read: goal, phase, agent id. A Claude subagent transcript is
+      read whole, so a later read of the same agent contains the earlier one (the last priced row
+      wins), and the key survives `record` removing the start marker.
+    - otherwise, with a start marker: goal, phase, start epoch, agent id (empty when inline; a
+      Codex child is read from a start time, so two windows are two measurements).
+    - otherwise: goal, phase, agent id and the token counts.
+
+    `window` (goal, phase, start epoch) lets `actionlog.cost_records` drop an unmeasured re-run of a
+    window that was already measured."""
+    tokens_in, tokens_out = result.get("tokens_in"), result.get("tokens_out")
+    epoch = (marker.get("ts_start_epoch")
+             if marker and marker.get("phase") == phase else None)
+    if agent_id and result.get("source") != "codex":
+        key = f"{goal}\0{phase}\0{agent_id}"
+    elif epoch is not None:
+        key = f"{goal}\0{phase}\0{epoch}\0{agent_id or ''}"
+    else:
+        key = f"{goal}\0{phase}\0{agent_id or ''}\0{tokens_in}\0{tokens_out}"
+    hashed = _load("state").phase_attempt_key
+    attempt = hashed(key)
+    window = hashed(f"{goal}\0{phase}\0{epoch}") if epoch is not None else None
+
+    def text(value):
+        return " ".join(str(value).split())[:_COST_TEXT_CAP] or None
+
+    fields = {"phase": phase, "attempt": attempt, "window": window, "agent_id": agent_id or None,
+              "model": text(",".join(str(m) for m in result.get("models") or []))}
+    measured = result.get("source") != "unavailable" and tokens_in is not None \
+        and tokens_out is not None
+    if measured:
+        fields.update(tokens_in=str(tokens_in), tokens_out=str(tokens_out),
+                      tokens=str(tokens_in + tokens_out))
+    cost = result.get("cost_usd") if measured else None
+    reason = None
+    if cost is not None:
+        fields["cost_usd"] = f"{cost:.6f}"
+        if result.get("unpriced_turns"):
+            reason = f"{result['unpriced_turns']} turn(s) unpriced"
+    elif not measured:
+        reason = result.get("reason") or "usage unavailable on this host"
+    else:
+        reason = result.get("reason") or "no price for this usage on this host"
+    fields["reason"] = text(reason) if reason else None
+    _load("actionlog").safe_append(sdlc_dir, goal, "phase_cost", **fields)
+    return attempt
+
+
+def _cmd_cost_goal(argv):
+    """#395: `cost <sdlc_dir> <goal>` -- per-phase and total tokens and USD. Read-only."""
+    sdlc_dir, goal = argv
+    actionlog = _load("actionlog")
+    try:
+        summary = actionlog.cost_summary(sdlc_dir, goal)
+    except ValueError as exc:
+        print(f"phase_report.py: {exc}", file=sys.stderr)
+        return 2
+    sys.stdout.write(actionlog.format_cost_summary(goal_ref(goal), summary))
+    return 0
+
+
 def cmd_end(argv):
     if len(argv) < 3:
         print("usage: phase_report.py end <sdlc_dir> <goal> <phase> [--agent-id ID] "
@@ -2692,7 +2791,11 @@ def cmd_end(argv):
     if agent_id:
         _ok, _bad = _load("phase_gate").verify_agent(agent_id)
         _vf = _ok or "missing"
+    # #395: the local spend record, BEFORE the `phase` row so the newest entry stays that row.
+    # Independent of the journal, of the budget credit above and of whether usage was measured.
+    attempt_id = _write_phase_cost(sdlc_dir, goal, phase, marker, result, agent_id)
     _load("actionlog").safe_append(sdlc_dir, goal, "phase", phase=phase, state="end",
+                                   attempt=attempt_id,
                                    agent_id=agent_id or None, verified=_vf,
                                    cost=(f"${_cost:.2f}" if _cost is not None else "unavailable"))
 
@@ -2852,9 +2955,6 @@ def _cost_args(rest):
     if any(token.startswith("--all=") for token in rest):
         return None, "--all takes no value"
     if "all" not in names:
-        if len(positionals) == 2:
-            return None, ("cost needs --all; the per-goal form `cost <dir> <goal>` (issue 395) "
-                          "is not built")
         return None, "cost needs --all"
     if len(positionals) > 1:
         return None, "cost --all takes at most one directory"
@@ -3034,8 +3134,11 @@ def _supervisor_lines(batch_dir):
 
 
 def cmd_cost(rest):
-    """Cost, parks, send-backs, escalations, review rounds and first verify per merged goal (#619,
-    #2520), from this machine's journal and action logs. Writes nothing."""
+    """`cost <dir> <goal>` (#395) is one goal's spend; `cost --all` is cost, parks, send-backs,
+    escalations, review rounds and first verify per merged goal (#619, #2520), from this machine's
+    journal and action logs. Writes nothing."""
+    if len(rest) == 2 and not any(token.startswith("--") for token in rest):
+        return _cmd_cost_goal(rest)
     def refuse(reason):
         print(f"phase_report.py cost: {reason}\n{USAGE}", file=sys.stderr)
         return 2
@@ -3083,6 +3186,7 @@ def cmd_cost(rest):
 
 
 USAGE = ("usage: phase_report.py start|end|step <sdlc_dir> <goal> <phase> [flags] "
+         "| cost <sdlc_dir> <goal> "
          "| cost --all [sdlc_dir] [--by goal|host|model] [--window N] [--batch NAME] "
          "| codex-agent-id")
 

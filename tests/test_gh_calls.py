@@ -219,3 +219,31 @@ def test_cost_verb_in_loop(tmp_path, capsys):
     loop = _load("loop")
     assert loop.main(["loop.py", "cost-report", str(tmp_path / "sd")]) == 0
     assert "$1.00" in capsys.readouterr().out
+
+
+def _log_rows(tmp_path, goal, *rows):
+    d = tmp_path / "sd" / "state" / "log"
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / (goal + ".jsonl"), "a") as f:
+        for row in rows:
+            f.write(json.dumps({"ts": "2026-01-01T00:00:00Z", **row}) + "\n")
+
+
+def test_cost_report_reads_phase_cost_rows(tmp_path):
+    gcost = _load("goal_cost")
+    _log_rows(tmp_path, "g1", {"kind": "phase_cost", "phase": "plan", "attempt": "a", "cost_usd": "1.500000"},
+          {"kind": "phase_cost", "phase": "review", "attempt": "b", "reason": "unavailable"})
+    info = gcost.goal_costs(tmp_path / "sd").get("g1")
+    assert info is not None, "no cost read from the phase_cost rows"
+    assert (info["usd"], info["priced"], info["ended"]) == (1.5, 1, 2)
+    assert "$1.50" in gcost.report(tmp_path / "sd")
+
+
+def test_cost_report_counts_an_attempt_once_and_keeps_older_rows(tmp_path):
+    gcost = _load("goal_cost")
+    paired = [{"kind": "phase_cost", "phase": "plan", "attempt": "a", "cost_usd": "1.000000"},
+              {"kind": "phase", "state": "end", "phase": "plan", "attempt": "a", "cost": "$1.00"}]
+    _log_rows(tmp_path, "g1", *paired, *paired)                       # a re-run `end`
+    _log_rows(tmp_path, "g1", {"kind": "phase", "state": "end", "phase": "research", "cost": "$0.25"})
+    info = gcost.goal_costs(tmp_path / "sd")["g1"]
+    assert (info["usd"], info["priced"], info["ended"]) == (1.25, 2, 2)

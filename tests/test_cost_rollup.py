@@ -432,10 +432,9 @@ def test_dir_is_optional_and_accepted_on_either_side_of_all(tmp_path):
 def test_dir_goal_form_is_not_run_as_the_rollup(tmp_path):
     sdlc = _sdlc(tmp_path)
     _put(sdlc, _hand_sum_rows())
-    result = _cost(tmp_path, sdlc, "101")
-    assert result.returncode == 2
-    assert "the per-goal form `cost <dir> <goal>` (issue 395) is not built" in result.stderr
-    assert result.stdout == ""
+    result = _cost(tmp_path, sdlc, "101")              # #395's per-goal form: the local action log
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "cost #101: no phase cost recorded\n"      # not the rollup
 
 
 def test_bad_arguments_are_refused_with_their_reason(tmp_path):

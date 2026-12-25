@@ -1178,7 +1178,7 @@ def test_token_budget_without_reports_never_enforces():
     # max_tokens set but the host never reported spend → run_tokens stays 0 → no stop
     with tempfile.TemporaryDirectory() as d:
         base = _backlog(d, 1)
-        _write_cfg(base, {"max_iterations": 10, "max_tokens": 1000})
+        _write_cfg(base, {"max_iterations": 10, "max_tokens": 1000, "start_headroom_tokens": 0})
         lp = _loop()
         lp.state.start_run(base)
         lp.session_start(base, os.getppid())
@@ -2399,6 +2399,8 @@ def test_next_pick_skips_prediction_entirely_when_telemetry_is_off():
     lp = _loop()
     with tempfile.TemporaryDirectory() as d:
         base = _model_choice_base(d, journal=False)
+        path = pathlib.Path(base) / "config.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "action_log": {"enabled": False}}))
         calls = []
         src = _QueueWithTitleBody(["a"], {"title": "Migrate the schema", "body": "x"}, calls=calls)
         kind, goal = lp._next(base, src, lp.state.load_config(base))
@@ -9350,3 +9352,31 @@ def test_pick_time_model_choice_reads_line_one_of_a_two_line_why(monkeypatch, ca
         lp._next(base, src, lp.state.load_config(base))
         events = _model_choice_events(base)
     assert [(e["model"], e.get("signal")) for e in events] == [("opus", "migrat")], capsys.readouterr().err
+
+
+def test_next_pick_writes_model_choice_to_action_log_with_journal_off(tmp_path):
+    """#395: a default install (journal off, `action_log` absent) keeps the pick's model choice in
+    the local action log; `action_log.enabled: false` opts out; `model_selection` off records none."""
+    lp = _loop()
+    title_body = {"title": "Migrate the schema", "body": "for the new tenant model."}
+
+    def pick(name, model_selection="auto", action_log=None):
+        d = tmp_path / name
+        d.mkdir()
+        base = _model_choice_base(d, model_selection=model_selection, journal=False)
+        if action_log is not None:
+            path = pathlib.Path(base) / "config.json"
+            cfg = json.loads(path.read_text())
+            cfg["action_log"] = action_log
+            path.write_text(json.dumps(cfg))
+        assert lp._next(base, _QueueWithTitleBody(["a"], title_body),
+                        lp.state.load_config(base)) == ("goal", "a")
+        assert _model_choice_events(base) == []
+        log = pathlib.Path(base) / "state" / "log" / "a.jsonl"
+        rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return [(r["actor"], r["model"], r.get("signal")) for r in rows
+                if r["kind"] == "model_choice"]
+
+    assert pick("default") == [("loop", "opus", "migrat")]
+    assert pick("opted-out", action_log={"enabled": False}) == []
+    assert pick("off", model_selection="off") == []
