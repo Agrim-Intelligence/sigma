@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from git_identity_support import scoped_git_identity
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DOCTOR = ROOT / "skills" / "sigma-doctor" / "scripts" / "doctor.py"
 SCRIPTS = ROOT / "skills" / "sigma-loop" / "scripts"
@@ -35,6 +37,7 @@ def _slug(path):
 def repo(tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
+    scoped_git_identity(tmp_path / "id", monkeypatch)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
     root = tmp_path / "repo"
     (root / ".sdlc").mkdir(parents=True)
