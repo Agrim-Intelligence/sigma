@@ -1909,6 +1909,25 @@ def research_decisions(sdlc_dir, goal):
     return 2
 
 
+def research_goal_check(sdlc_dir, goal):
+    """#2485: research closes only when every shortlisted goal and record is answered. 0 clean; 2 refused, after a
+    conflict parked the goal."""
+    try:
+        goal_check = _load("goal_check")
+        refusals = goal_check.leak_refusals(sdlc_dir, goal, [
+            ("the research dossier", _load("reuse").dossier_text(sdlc_dir, goal), False)])
+        refused = "; ".join(refusals) or goal_check.seam(sdlc_dir, goal)
+        if not refused:
+            goal_check.remember(sdlc_dir, goal)
+    except Exception as exc:                    # noqa: BLE001 - the check itself never refuses on its own failure
+        print("goal check: not run (%s)" % exc, file=sys.stderr)
+        return 0
+    if not refused:
+        return 0
+    print("phase_report.py: REFUSED: research may not close: %s" % refused, file=sys.stderr)
+    return 2
+
+
 def cmd_start(argv):
     if len(argv) < 3:
         print("usage: phase_report.py start <sdlc_dir> <goal> <phase> --model M "
@@ -2510,6 +2529,8 @@ def cmd_end(argv):
     relay_block(sdlc_dir, goal, phase, printed)
     sys.stdout.flush()
     decisions_rc = research_decisions(sdlc_dir, goal) if phase == "research" else 0
+    if phase == "research" and not decisions_rc:
+        decisions_rc = research_goal_check(sdlc_dir, goal)
     if model_mismatch:
         print(f"phase_report.py: phase model unverified/mismatched: expected "
               f"{expected_model or tier!r}, observed {observed_models or 'unavailable'}; "

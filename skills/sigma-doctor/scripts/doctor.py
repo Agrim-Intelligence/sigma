@@ -1855,6 +1855,22 @@ def _contention_row(cfg, sdlc_dir):
         return None
 
 
+def _goal_check_row(sdlc_dir):
+    """#2485: open goal check questions and the oldest one's age. Absent when `contention.mode` is `off` or the
+    check cannot run. Always OK: it reports, it does not gate. Never raises."""
+    try:
+        check = _load_loop_script("goal_check")
+        if check.off(check._config(sdlc_dir)):
+            return None
+        count, oldest = check.summary(sdlc_dir)
+        text = "goal check: %d open question%s" % (count, "" if count == 1 else "s")
+        if oldest is not None:
+            text += ", oldest %d day%s" % (oldest, "" if oldest == 1 else "s")
+        return _chk(text, True, "")
+    except Exception:                        # noqa: BLE001
+        return None
+
+
 def _dag_map_row(cfg, sdlc_dir, now=None):
     """#1612 LIVENESS: the stored dependency map's row. Reads the config, the map file and the small
     refresh record; no network. Absent (None) when `discovery.dag.mode` is `off`, and when the operator
@@ -5322,6 +5338,9 @@ def check(sdlc_dir=".sdlc", run=None, scheduled_tasks_dir=None, site_packages_di
     _ct = _contention_row(cfg, sdlc_dir)  # #544: absent when contention.mode is off
     if _ct is not None:
         out.append(_ct)
+    _gc = _goal_check_row(sdlc_dir)      # #2485: absent when contention.mode is off
+    if _gc is not None:
+        out.append(_gc)
     _dcy = _dag_cycles_row(cfg, sdlc_dir)  # #1615: absent with no cycle or mode off
     if _dcy is not None:
         out.append(_dcy)

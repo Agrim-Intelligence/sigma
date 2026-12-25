@@ -1,0 +1,75 @@
+{"actor": "loop", "goal": "2485", "kind": "claimed", "thread": "main", "ts": "2026-12-24T13:12:58.276Z"}
+{"actor": "loop", "base": "main", "base_resolved": "True", "branch": "sdlc/2485", "goal": "2485", "kind": "worktree_start", "thread": "main", "ts": "2026-12-24T13:13:13.145Z", "worktree": "."}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "research", "state": "start", "thread": "main", "ts": "2026-12-24T13:15:31.860Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "research", "role": "phase", "thread": "main", "ts": "2026-12-24T13:15:33.198Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "research", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T13:21:02.376Z"}
+{"actor": "loop", "agent_id": "acca6ae9f10fcdd57", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "research", "state": "end", "thread": "main", "ts": "2026-12-24T13:21:02.643Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "plan", "state": "start", "thread": "main", "ts": "2026-12-24T13:21:07.472Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "plan", "role": "phase", "thread": "main", "ts": "2026-12-24T13:21:08.280Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "plan", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T13:23:50.764Z"}
+{"actor": "loop", "agent_id": "a6a71282bbc11d292", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "plan", "state": "end", "thread": "main", "ts": "2026-12-24T13:23:51.042Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "plan_review", "state": "start", "thread": "main", "ts": "2026-12-24T13:23:51.361Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "plan_review", "role": "phase", "thread": "main", "ts": "2026-12-24T13:23:52.332Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "plan_review", "result": "fail", "role": "phase", "thread": "main", "ts": "2026-12-24T13:26:42.601Z"}
+{"actor": "loop", "agent_id": "a61c97912d5fb7893", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "plan_review", "state": "end", "thread": "main", "ts": "2026-12-24T13:26:42.937Z", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a61c97912d5fb7893", "goal": "2485", "host": "claude", "kind": "verdict", "phase": "plan_review", "plan_hash": "446d57d3797039036797c428d6923927ffef1da7bf5ae9a08cd2d074f01efcac", "route": "subagent", "thread": "main", "ts": "2026-12-24T13:26:45.986Z", "verdict": "block", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "plan", "state": "start", "thread": "main", "ts": "2026-12-24T13:26:47.954Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "plan", "role": "phase", "thread": "main", "ts": "2026-12-24T13:26:48.908Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "plan", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T13:29:27.692Z"}
+{"actor": "loop", "agent_id": "a3da132c4a843aaaa", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "plan", "state": "end", "thread": "main", "ts": "2026-12-24T13:29:27.949Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "plan_review", "state": "start", "thread": "main", "ts": "2026-12-24T13:29:28.237Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "plan_review", "role": "phase", "thread": "main", "ts": "2026-12-24T13:29:29.130Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "plan_review", "result": "fail", "role": "phase", "thread": "main", "ts": "2026-12-24T13:31:07.358Z"}
+{"actor": "loop", "agent_id": "a770eb3f7f11e56ba", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "plan_review", "state": "end", "thread": "main", "ts": "2026-12-24T13:31:07.675Z", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a770eb3f7f11e56ba", "goal": "2485", "host": "claude", "kind": "verdict", "phase": "plan_review", "plan_hash": "7cd62172ad51d4fd2dbaa3837a15ad325c8100dcc88f7a5e152292291c3c6260", "route": "subagent", "thread": "main", "ts": "2026-12-24T13:31:07.985Z", "verdict": "block", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "plan", "state": "start", "thread": "main", "ts": "2026-12-24T13:31:09.940Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "plan", "role": "phase", "thread": "main", "ts": "2026-12-24T13:31:10.807Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "plan", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T13:33:13.348Z"}
+{"actor": "loop", "agent_id": "a136dd37b41d9ad90", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "plan", "state": "end", "thread": "main", "ts": "2026-12-24T13:33:13.631Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "plan_review", "state": "start", "thread": "main", "ts": "2026-12-24T13:33:13.957Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "plan_review", "role": "phase", "thread": "main", "ts": "2026-12-24T13:33:15.101Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "plan_review", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T13:35:21.577Z"}
+{"actor": "loop", "agent_id": "a5df0d666a51455cb", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "plan_review", "state": "end", "thread": "main", "ts": "2026-12-24T13:35:21.852Z", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a5df0d666a51455cb", "goal": "2485", "host": "claude", "kind": "verdict", "phase": "plan_review", "plan_hash": "9c809b11dc627c3bdca8dc82c79a57085b022084cded1816639ef84bd0638d73", "route": "subagent", "thread": "main", "ts": "2026-12-24T13:35:23.675Z", "verdict": "warn", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-24T14:46:22.438Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T14:46:22.766Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T15:20:25.681Z"}
+{"actor": "loop", "agent_id": "ab61f3210e9771e95", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T15:20:25.998Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-24T15:25:13.423Z"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-24T15:30:01.935Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-24T15:30:02.753Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "review", "result": "fail", "role": "phase", "thread": "main", "ts": "2026-12-24T15:40:36.816Z"}
+{"actor": "loop", "agent_id": "a750090e0830e20b1", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T15:40:37.027Z", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a750090e0830e20b1", "goal": "2485", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T15:40:37.240Z", "verdict": "send-back", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-24T15:40:38.535Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T15:40:38.755Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T16:11:31.452Z"}
+{"actor": "loop", "agent_id": "a558184c143f046a7", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T16:11:31.682Z", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-24T16:11:38.493Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-24T16:11:43.980Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "review", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T16:29:51.350Z"}
+{"actor": "loop", "agent_id": "a734e55bf94a71b2b", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-24T16:29:51.624Z", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a734e55bf94a71b2b", "goal": "2485", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-24T16:29:51.863Z", "verdict": "approve", "verified": "transcript"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "retro", "state": "start", "thread": "main", "ts": "2026-12-24T16:29:52.058Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "retro", "role": "phase", "thread": "main", "ts": "2026-12-24T16:29:52.281Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "retro", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T16:30:17.980Z"}
+{"actor": "loop", "agent_id": "a8d3672f1d2a3de5a", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "retro", "state": "end", "thread": "main", "ts": "2026-12-24T16:30:18.191Z", "verified": "transcript"}
+{"actor": "loop", "exit": "4", "goal": "2485", "kind": "verify_run", "thread": "main", "ts": "2026-12-24T16:30:31.314Z"}
+{"actor": "loop", "exit": "1", "goal": "2485", "kind": "verify_run", "ms": "5716429", "ok": "False", "thread": "main", "ts": "2026-12-24T18:11:14.970Z"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-24T18:11:47.511Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-24T18:11:47.740Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "implement", "result": "ok", "role": "phase", "thread": "main", "ts": "2026-12-24T18:22:38.368Z"}
+{"actor": "loop", "agent_id": "ac490f89b98352f3d", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-24T18:22:38.556Z", "verified": "transcript"}
+{"actor": "loop", "exit": "1", "goal": "2485", "kind": "verify_run", "ms": "5526626", "ok": "False", "thread": "main", "ts": "2026-12-24T19:59:35.653Z"}
+{"actor": "loop", "exit": "0", "goal": "2485", "kind": "verify_run", "ms": "5276424", "ok": "True", "thread": "main", "ts": "2026-12-24T21:29:53.582Z"}
+{"actor": "loop", "exit": "0", "goal": "2485", "kind": "verify_run", "ms": "5597293", "ok": "True", "thread": "main", "ts": "2026-12-24T23:15:44.053Z"}
+{"actor": "loop", "exit": "0", "goal": "2485", "kind": "verify_run", "ms": "5893210", "ok": "True", "thread": "main", "ts": "2026-12-25T00:56:56.911Z"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-25T00:57:46.868Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-25T00:59:53.528Z"}
+{"actor": "loop", "agent_id": "ac369a40e06761d92", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-25T01:05:20.272Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "review", "result": "block", "role": "phase", "thread": "main", "ts": "2026-12-25T01:05:20.565Z"}
+{"actor": "loop", "gate": "post_review", "goal": "2485", "kind": "gate", "thread": "main", "ts": "2026-12-25T01:05:31.252Z", "verdict": "block", "why": "BLOCK. The five-goal judge cap is not enforced (goal_check.py, shortlist). Records named in `decisions:` or answered `undoes` are never cut, so the judged count has no upper bound and they can push every in-flight rival out. Reproduced: 7 named person decisions plus the planted opposing rival left the rival `not judged`, and `end research` returned 0 with no park. That breaks AC-4 and, through it, AC-1. Fix: hold the cap at five, keep room for rivals, and give a named record past the cap its own"}
+{"actor": "loop", "goal": "2485", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-25T01:05:41.871Z"}
+{"actor": "agent", "goal": "2485", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-25T01:05:42.145Z"}
+{"actor": "loop", "agent_id": "abcee77c4fb8c33cd", "cost": "unavailable", "goal": "2485", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-25T01:24:31.988Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2485", "kind": "agent_done", "phase": "implement", "result": "fixed", "role": "phase", "thread": "main", "ts": "2026-12-25T01:24:32.262Z"}

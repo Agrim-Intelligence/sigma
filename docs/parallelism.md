@@ -278,6 +278,91 @@ does not reset the earlier claim's record. A goal idle for 7 days (issue and foo
 holding; a PR awaiting merge does not. Not measured: two real machines, comment read-after-write delay, a live
 GitHub run, Cursor and Codex.
 
+## Goal check
+
+Code shortlists what a goal must be compared with, and the research and plan-review steps judge it; no
+model is called by the code. A verified conflict parks the goal for a person before a plan exists.
+
+**Two lines in `## Footprint`** (never bullets; optional, older installs ignore them):
+
+```markdown
+outcome: <one sentence: what is true when this goal is done>
+decisions: <id>, <id>        (or: decisions: none)
+```
+
+`reuse.py brief <sdlc> "<goal>"` prints them, the ids of the decisions a person took (newest 10, no
+words) and the `goal_check.py brief <sdlc> <goal>` command to run next.
+
+**Candidates.** Goals in flight (and open goals with a footprint record) that share a path, a contract
+or a declared decision id, plus recorded decisions of other goals (closed ones included) that a person
+or an agent took, matched by id or footprint.
+
+**Goals.** At most 5 goals are judged: goals in flight first, then, in the room left, the goals of other
+records (a person's before an agent's, newest first). The rest are printed as `not judged`.
+
+**Records.** A record the goal names in `decisions:` or answers `undoes` is always judged and takes no
+goal's slot, however many there are. Of the other records, at most 5 are judged for each judged goal,
+less that goal's named ones (so up to 25 in all); the rest are printed as `not judged`. A goal past the
+five that has a named record is printed as `not judged` if it is in flight, and only its named records
+are judged. A resolved question takes no slot.
+
+**Answers**, under a `## Goal check` heading, one bullet per id:
+
+- goals, in the research dossier: `- <goal id>: compatible -- <reason>` or
+  `- <goal id>: opposes -- "<quote of this goal>" | "<quote of that goal>" <reason>`
+- records, only in `<sdlc>/state/goal-check/answers~<goal>.md` (ignored by git):
+  `- <record id>: compatible -- <reason>` or
+  `- <record id>: undoes -- "<quote of the record>" | "<quote of this goal>" <reason>`
+
+Code verifies each quote against the goal's own text or the record's `choice` and `reason`, never
+against the dossier. A quote has 8 characters or more.
+
+| Point | What happens |
+| --- | --- |
+| `phase_report.py end research`, `start plan` | refused on a missing or wrong answer, a conflict or copied record words; a conflict also parks |
+| `work.py record-plan-review` (approving) | the same, plus a conflict the reviewer names |
+| pick | a queued goal named in an open question is left unclaimed |
+| `work.py merge` | both goals of a pair, or the goal that would undo a record, are held |
+| applier | never answers a goal check park |
+
+Only the goal that raised a question is refused; the other goal of a pair continues and cannot merge.
+A verified `undoes` of an agent's record passes, and plan review judges it.
+
+**Answering.** A person runs
+`goal_check.py resolve <sdlc> <goal> (--with <other> | --record <id>) --reason "<why>"`, then unparks. The refusal and the hold lines print the command with this install's path; the parked
+issue shows `<installed-sigma>` in its place.
+Close or rewrite the losing goal first: `resolve` releases both. Disarm an auto-merge already armed on
+the other goal. The pair is not asked again on that checkout.
+
+**Settings.** It follows `contention.mode`: `shadow` (the default) and `on` both enforce; only `off`
+disables it. A missing or rejected footprint never refuses: it prints `goal check: not run` or
+`partial`. State is in `<sdlc>/state/goal-check/`; open questions stay until answered. After 90 days a
+resolved question's file moves to `<sdlc>/state/goal-check-resolved/`, so it is still not asked again,
+and unused answers are deleted. The moved files are never pruned: one small file for each resolved
+question. A check lists their names (measured on one Linux machine, warm cache: 2 ms at 1,000 files,
+22 ms at 10,000); pick and merge holds do not. `/sigma-doctor` shows the open count and the oldest age.
+
+**Record words stay local.** A plan, dossier, acceptance or evidence file that repeats a matched
+record's words is refused at the four phase points and at `work.py commit`, and the plan is not posted
+as an issue comment.
+
+**Cost per check** on a GitHub backlog: one listing of goals in flight (1 request per 100), one issue
+read for each footprint record not in that listing (records are kept 30 days, so up to every goal of
+the last 30 days), one goal text read per judged goal and one for this goal (the word check, only on a hit, reads each
+hit record's goal and up to 5 answered goals), plus one comment read per
+rival with `contention.share: "comment"`. The applier adds one issue and comment read for each ask it
+is about to act on. Judgments stay at most 5 goals and their other records, plus the records this goal
+names or answers `undoes`. Time is not measured.
+
+**Limits.** A goal with no footprint is never judged; a queued goal never claimed is not compared; a
+rival unchanged for 7 days is ignored. The word check sees copied text (a quote, or 40 characters; a
+whole field of 20 to 39), not paraphrase, a raw `git commit`, or a comment an agent writes. State is one
+machine's. `resolve` is trusted, not verified, and the hold line shows its command to the running
+agent, which can run it; it is still recorded as `human`. A failed goal listing skips goal rivals with
+a `partial` line. Hand merges, `auto_merge: "off"`, an armed auto-merge, the `claim` verb and a hand
+start are not stopped. Model accuracy, a live GitHub run, two machines, Cursor and Codex are not
+measured.
+
 ## Measuring a pick (opt-in, #1607)
 
 When a pick is slow, turn the trace on for it:

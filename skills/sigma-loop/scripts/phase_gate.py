@@ -241,6 +241,10 @@ def start_refusal(sdlc_dir, goal, phase):
         refused = _decision_refusal(sdlc_dir, goal, phase)
         if refused:
             return refused
+    if phase == "plan":                        # #2485: after the records, before the footprint overlap
+        refused = _goal_check_refusal(sdlc_dir, goal)
+        if refused:
+            return refused
     if phase == "review":
         return _red_before_review(sdlc_dir, goal)
     if phase == "plan":                        # #544: research is done; an overlap seen now waits here
@@ -276,6 +280,14 @@ def _decision_refusal(sdlc_dir, goal, phase):
         return None
     return ("decision records: %s (answer each under `## Governing decisions`; `decisions.py brief %s` lists them)"
             % ("; ".join(problems), goal))
+
+
+def _goal_check_refusal(sdlc_dir, goal):
+    """#2485: None, or why `plan` may not start: copied record words, an unanswered candidate or an open question."""
+    goal_check = _load("goal_check")
+    refusals = goal_check.leak_refusals(sdlc_dir, goal, [
+        ("the research dossier", _load("reuse").dossier_text(sdlc_dir, goal), False)])
+    return "; ".join(refusals) or goal_check.seam(sdlc_dir, goal) or None
 
 
 def _before_run_refusal(sdlc_dir, goal):

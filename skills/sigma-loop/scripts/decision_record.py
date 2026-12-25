@@ -44,7 +44,7 @@ _LOG_ONLY = {"park": "autonomous", "failed": "autonomous", "waive": "autonomous"
              "rule-auto-approve": "autonomous"}
 _LOG_ONLY.update(dict.fromkeys(("chain-answer", "chain-approve", "chain-arm", "chain-resume", "chain-stop",
                                 "quality-waive", "accept-inline", "rule-approve", "rule-retire", "rule-reject",
-                                "land-approve", "spend-approve", "footprint-allow"), "human"))
+                                "land-approve", "spend-approve", "footprint-allow", "goal-check-resolve"), "human"))
 GESTURES.update(_LOG_ONLY)
 
 
@@ -381,6 +381,36 @@ def outbox_status(sdlc_dir):
     times = [t for t in (decision_store._id_time(n) for n in names) if t]
     oldest = (datetime.datetime.now(datetime.timezone.utc) - min(times)).total_seconds() / 86400 if times else None
     return _log_on(primary), len(names), oldest
+
+
+#: #2485: the gestures by which a person decides what a goal does; `agent` is what an agent records.
+PERSON_DECISIONS = ("unpark", "keep-parked", "chain-answer")
+
+
+def human_records(sdlc_dir, config):
+    """#2485: (records, errors): the outbox and, with `rulebook.records` on, the store. A record is kept when a
+    person decided it (`how` human and a PERSON_DECISIONS gesture) or an agent recorded it (gesture `agent`).
+    A missing outbox or store reads as empty; what exists and cannot be read is named in `errors`."""
+    found, errors = {}, []
+    try:
+        folder = os.path.join(_primary(sdlc_dir), *OUTBOX)
+        for name in sorted(os.listdir(folder)) if os.path.lexists(folder) else ():
+            if not name.endswith(".json"):
+                continue
+            try:
+                record = json.loads(pathlib.Path(folder, name).read_text(encoding="utf-8"))
+                found[str(record["id"])] = record
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                errors.append("%s: %s" % (name, type(exc).__name__))
+    except Exception as exc:                            # noqa: BLE001 - said by the caller
+        errors.append("decision log: %s" % exc)
+    try:
+        for record in decision_store.list_by(sdlc_dir, config):
+            found.setdefault(str(record.get("id")), record)
+    except Exception as exc:                            # noqa: BLE001 - said by the caller
+        errors.append("decision store: %s" % exc)
+    return [r for r in found.values()
+            if (r.get("gesture") in PERSON_DECISIONS if r.get("how") == "human" else r.get("gesture") == "agent")], errors
 
 
 # --- #2490: every goal decision, for the local graph and its link check -----------------------------
