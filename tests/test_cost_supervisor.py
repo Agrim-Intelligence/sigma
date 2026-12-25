@@ -209,6 +209,25 @@ def test_unpriced_turn_marks_the_session_incomplete(tmp_path):
                               f"(incomplete: 1 unpriced turn(s)) since {SINCE} {TAIL}")
 
 
+def test_turns_with_unreadable_usage_never_read_as_zero_tokens(tmp_path):
+    _setup(tmp_path, records=[_record()])
+
+    def turn(mid, usage):
+        row = _turn(mid, "2026-12-10T00:00:01Z")
+        row["message"]["usage"] = usage
+        return row
+
+    bad = [turn("a", {}), turn("b", "lots"), turn("c", None),
+           turn("d", {"input_tokens": 7, "output_tokens": "lots"})]
+    _transcript(tmp_path, bad)
+    assert _one(tmp_path) == (f"{SUP} {SID}: tokens unavailable | cost unavailable (incomplete: "
+                              f"4 unpriced turn(s), 4 turn(s) with unreadable usage) since {SINCE} {TAIL}")
+    _transcript(tmp_path, bad + [_turn("e", "2026-12-10T00:00:02Z", tokens_in=1_000_000)])
+    assert _one(tmp_path) == (f"{SUP} {SID}: tokens 1000007 uncached input, 0 out | cost $2.00 "
+                              f"(incomplete: 4 unpriced turn(s), 4 turn(s) with unreadable usage) "
+                              f"since {SINCE} {TAIL}")
+
+
 def test_unreadable_transcript_reads_unavailable_or_incomplete(tmp_path):
     _setup(tmp_path, records=[_record()])
     subagents = _project(tmp_path) / SID / "subagents"

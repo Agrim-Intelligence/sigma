@@ -164,20 +164,27 @@ def test_park_or_fail_after_a_pull_request_reads_state_unknown(tmp_path):
             "5": c + [_gate("post_review")],
             "6": c + [_recorded("done"), _recorded("parked")],
             "7": c + [_recorded("review"), _recorded("parked"), _a("merged", pr=1), _recorded("done")],
-            "8": c + [_recorded("review")]}
+            "8": c + [_recorded("review")],
+            # a park BEFORE the sign does not stop the merge
+            "13": c + [_recorded("parked"), _a("merge_armed", pr=13), _recorded("done")],
+            # a sign AFTER the last done is no sign for that done
+            "14": c + [_recorded("done"), _gate("post_review")],
+            # a sign before a last result that is not done does not merge the goal
+            "15": c + [_recorded("review"), _recorded("review")]}
     rows = [_jgate("9", "post_review", "pass"), _jgate("10", "merge", "pass"),
             _jgate("11", "post_review", "pass"), _jgate("12", "post_review", "pass"),
             R._merge("12")]
     logs["10"] = c
     out = _run(tmp_path, rows=rows, logs=logs)
-    assert _listed(out) == ["7", "12"]
+    assert _listed(out) == ["7", "12", "13"]
     assert _unknown(out) == ", ".join([
         "1 (last recorded parked)", f"2 ({between})", "3 (last recorded failed)",
         f"4 ({between})", "5 (pull request sign, no recorded result)",
         "6 (last recorded parked)", "8 (awaiting merge)",
         "9 (journal shows a pull request, no action log here)",
         "10 (journal shows a pull request, the action log here shows none)",
-        "11 (journal shows a pull request, no action log here)"])
+        "11 (journal shows a pull request, no action log here)",
+        "14 (done with no pull request sign)", "15 (awaiting merge)"])
 
 
 def test_merge_gate_row_is_a_pull_request_sign_but_a_waiver_is_not(tmp_path):
@@ -216,6 +223,16 @@ def test_one_block_in_three_stores_counts_once(tmp_path):
     assert got["plan-review rounds"] == "at least 1" and got["code-review rounds"] == "at least 2"
     assert got["send-backs"] == "at least 3" and got["parks"] == "at least 1"
     assert got["escalations"] == "at least 1"
+
+
+    # reconcile writes review_posted with no evidence_id: each row id is its own round
+    posted = [R._merge("1")] + [R._row("review_posted", "1", id=i, verdict="block") for i in ("p1", "p2")]
+    got = _counters(_run(tmp_path / "r", rows=posted), "1")
+    assert got["code-review rounds"] == "at least 2" and got["send-backs"] == "at least 2"
+    # an action-log post_review row without a review verdict is not a round
+    odd = [_a("claimed"), _gate("post_review", "skipped"), _gate("post_review", "pass")] + DONE
+    got = _counters(_run(tmp_path / "o", journal=False, logs={"1": odd}), "1")
+    assert got["code-review rounds"] == "1"
 
 
 def test_post_review_after_a_new_verify_is_a_second_round(tmp_path):
@@ -269,6 +286,15 @@ def test_first_verify_is_the_first_real_run(tmp_path):
     assert _counters(out, "1")["first verify"] == "fail"
     assert _counters(out, "2")["first verify"] == "pass"
     assert _counters(out, "3")["first verify"] == "unavailable (no verify run recorded)"
+
+
+def test_a_non_string_stamp_makes_only_that_goal_unreadable(tmp_path):
+    bad = [_a("claimed"), _a("recorded", result="done") | {"ts": 5}]
+    out = _run(tmp_path, rows=[R._merge("1"), R._merge("2")],
+               logs={"1": bad, "2": [_a("claimed")] + DONE})
+    assert set(_counters(out, "1").values()) == {"unavailable (action log unreadable)"}
+    assert _counters(out, "2")["parks"] == "0"
+    assert "warning: 1 action log file(s) unreadable; counters are incomplete" in out
 
 
 def test_symlinked_or_missing_log_reads_unavailable_with_reason(tmp_path):

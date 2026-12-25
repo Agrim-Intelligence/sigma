@@ -210,8 +210,8 @@ Each phase runs via one of Sigma's own `sigma-*` skills, on every host.
 python3 <installed-sigma>/skills/sigma-loop/scripts/phase_report.py cost --all .sdlc [--batch <name>]
 ```
 
-A read-only report from this machine's records: per merged goal the cost, `parks`, `send-backs` and
-`review rounds` (plan and code), then the priced total, merged goals and average per complete goal for
+A read-only report from this machine's records: per merged goal the cost, `parks`, `send-backs`,
+`escalations`, `review rounds` (plan and code) and `first verify`, then the priced total, merged goals and average per complete goal for
 each host. `--by goal|host|model` prints one breakdown; `--window N` keeps goals merged in the last N
 days; `--batch <name>` keeps one orchestrate batch and adds its supervising session. It writes nothing
 and calls no model or GitHub.
@@ -243,6 +243,8 @@ merged set and counters come from the action log.
 - This machine's records only; a log resumed in another container can be partial.
 - Counters are the records found, and pairing plan reviews and code reviews can undercount. The
   figures are as of the read and may include work outside one batch.
+- A code review `approve` and a `post_review` approval with no real verify run between them count as
+  one round, even when they were two (the same for two blocking ones).
 - Parks include dependency blocks. An unverified first test run reads as a pass, and a run that passed
   with known flakes reads as a fail. A `post_review` unblock writes a passing verdict, so it counts as
   a code review round.
@@ -256,7 +258,8 @@ merged set and counters come from the action log.
 **The batch's supervising session.** `/sigma-orchestrate` records the session with
 `batch_state.py supervisor`; the report prices that session's Claude transcript (with its subagents)
 from the recorded start. Spend before the record (preflight) is not included. Goal sessions are
-separate sessions, so they are not in that transcript. A Codex supervisor shows tokens and no cost;
+separate sessions, so they are not in that transcript. A turn with unreadable token counts marks the figure incomplete (tokens read unavailable when no turn
+is readable). A Codex supervisor shows tokens and no cost;
 Cursor reads unavailable. On a cloud supervisor, goals that ran in other containers have no record
 here and are listed as unavailable.
 

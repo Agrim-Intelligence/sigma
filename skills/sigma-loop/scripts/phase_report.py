@@ -58,8 +58,8 @@ announces a state and carries no measurement; it is an announcement, not an even
 holds the argument, and the `⚪` stays with it.
 
 `cost --all [sdlc_dir] [--by goal|host|model] [--window N] [--batch NAME]` (#619, #2520) is a
-read-only report, not a phase boundary: cost, parks, send-backs and review rounds per merged goal
-and per host, with the rules in `cost_rollup.py`. Prices come from the journal (`journal.enabled`;
+read-only report, not a phase boundary: cost, parks, send-backs, escalations, review rounds and
+first verify per merged goal, and cost per host, with the rules in `cost_rollup.py`. Prices come from the journal (`journal.enabled`;
 without it costs read unavailable); the merged set and counters also come from the action logs.
 `--batch` keeps one orchestrate batch and prices its supervising session. It writes nothing and calls
 no model or GitHub. The per-goal form `cost <dir> <goal>` is not built. Two double counts are known
@@ -496,7 +496,8 @@ def _dedup_turns_by_message_id(turns):
         else:
             entry["ts"] = min(entry["ts"], turn["ts"])
             entry["model"] = turn["model"]
-        _merge_usage_into(entry["usage"], turn["usage"])
+        if isinstance(turn["usage"], dict):      # "lots" and the like reads as no usage
+            _merge_usage_into(entry["usage"], turn["usage"])
     return [groups[key] for key in order]
 
 
@@ -558,6 +559,7 @@ def price_transcript(path, rates=None, since_ts=None):
     turns = 0
     priced_turns = 0
     unpriced_turns = 0
+    unreadable_turns = 0
     cost_usd = 0.0
     first_turn_ts = None
     raw_turns = (t for t in iter_assistant_turns(path)
@@ -570,8 +572,10 @@ def price_transcript(path, rates=None, since_ts=None):
         if model not in models:
             models.append(model)
         usage = turn["usage"]
-        tokens_in += usage_value(usage, ("input_tokens",)) or 0
-        tokens_out += usage_value(usage, ("output_tokens",)) or 0
+        counts = [usage_value(usage, (name,)) for name in ("input_tokens", "output_tokens")]
+        unreadable_turns += None in counts
+        tokens_in += counts[0] or 0
+        tokens_out += counts[1] or 0
         turn_cost = price_turn(turn, rate_rows)
         if turn_cost is None:
             unpriced_turns += 1
@@ -588,6 +592,7 @@ def price_transcript(path, rates=None, since_ts=None):
         "cost_equivalent_tokens": (cost_equivalent_tokens(priced_cost_usd, rate_rows, first_turn_ts)
                                    if unpriced_turns == 0 else None),
         "unpriced_turns": unpriced_turns,
+        "unreadable_turns": unreadable_turns,       # no readable input or output count
         "turns": turns,
         "models": models,
     }
@@ -2802,7 +2807,7 @@ def _cost_logs(sdlc_dir):
             with open(path, "rb"):
                 pass
             logs[path.stem] = actionlog.read_goal(sdlc_dir, path.stem)
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError):    # TypeError: its sort met a non-string `ts`
             bad[path.stem] = "action log unreadable"
     return logs, bad
 
@@ -2834,7 +2839,7 @@ def _claude_supervisor(session, since, rates):
             unlistable += unlisted
     except OSError:
         unlistable += 1
-    total = {"tokens_in": 0, "tokens_out": 0, "unpriced_turns": 0}
+    total = {"tokens_in": 0, "tokens_out": 0, "unpriced_turns": 0, "unreadable_turns": 0}
     cost, unreadable, turns = None, 0, 0
     for path in paths:
         try:
@@ -2857,11 +2862,14 @@ def _claude_supervisor(session, since, rates):
         return None, ("no turns since this session's start" if paths
                       else "no transcript for this session on this machine")
     gaps = [f"{count} {what}" for count, what in (
-        (total["unpriced_turns"], "unpriced turn(s)"), (unreadable, "transcript file(s) unreadable"),
+        (total["unpriced_turns"], "unpriced turn(s)"),
+        (total["unreadable_turns"], "turn(s) with unreadable usage"), (unreadable, "transcript file(s) unreadable"),
         (unlistable, "transcript folder(s) unlistable"), (int(main_file is None), "main transcript missing"))
         if count]
     shown = "cost unavailable" if cost is None else f"cost ${cost:.2f}"
-    return (f"tokens {total['tokens_in']} uncached input, {total['tokens_out']} out | {shown}"
+    tokens = ("tokens unavailable" if total["unreadable_turns"] == turns
+              else f"tokens {total['tokens_in']} uncached input, {total['tokens_out']} out")
+    return (f"{tokens} | {shown}"
             + (f" (incomplete: {', '.join(gaps)})" if gaps else "")), None
 
 
@@ -2919,8 +2927,8 @@ def _supervisor_lines(batch_dir):
 
 
 def cmd_cost(rest):
-    """Cost and cycle counters per merged goal (#619, #2520), from this machine's journal and
-    action logs. Writes nothing."""
+    """Cost, parks, send-backs, escalations, review rounds and first verify per merged goal (#619,
+    #2520), from this machine's journal and action logs. Writes nothing."""
     def refuse(reason):
         print(f"phase_report.py cost: {reason}\n{USAGE}", file=sys.stderr)
         return 2
