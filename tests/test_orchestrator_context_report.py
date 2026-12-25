@@ -1,9 +1,13 @@
 import ast
+import csv
 import importlib.util
 import json
+import math
 import pathlib
 import subprocess
 import sys
+
+import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 S = ROOT / "skills" / "sigma-loop" / "scripts"
@@ -2163,3 +2167,537 @@ def test_build_report_a_batch_dispatch_of_two_goal_slots_still_conserves_the_sha
     assert windows[400]["calls"] == 1 and windows[500]["calls"] == 0, (
         "same deterministic attribution as the 3-goal test above: dedup_calls's ts=MIN coincides "
         "with the group's earliest goal-slot, #400")
+
+
+# --------------------------------------------------------------------------- #2523: causes, roles
+
+
+def test_reader_counts_unreadable_file(tmp_path, monkeypatch):
+    """AC-2: a transcript that cannot be opened is counted, not read as zero calls. chmod is
+    useless as root, so open() itself raises."""
+    import builtins
+    path = tmp_path / "t.jsonl"
+    _write_transcript(path, [_assistant_line()])
+    real_open = builtins.open
+
+    def refusing(file, *args, **kwargs):
+        if str(file) == str(path):
+            raise PermissionError("refused")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", refusing)
+    stats = {"files": 0, "lines": 0}
+    assert list(ocr.iter_raw_assistant_calls(path, stats)) == []
+    assert stats == {"files": 1, "lines": 0}
+    assert list(ocr.iter_raw_assistant_calls(path)) == []      # without stats: as before
+
+
+def _write_raw(path, lines):
+    """Lines as they are: a str is written verbatim, anything else as JSON."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join((l if isinstance(l, str) else json.dumps(l)) + "\n" for l in lines),
+                    encoding="utf-8")
+
+
+def _bad_line(drop=None, **message):
+    obj = _assistant_line(message_id="msg_bad")
+    if drop == "timestamp":
+        del obj["timestamp"]
+    elif drop:
+        del obj["message"][drop]
+    obj["message"].update(message)
+    return obj
+
+
+@pytest.mark.parametrize("line", [
+    '{"type": "assist',                                    # truncated
+    '["not", "an", "object"]',
+    _bad_line(drop="model"),
+    _bad_line(drop="timestamp"),
+    _bad_line(usage="lots"),
+])
+def test_reader_counts_bad_lines(tmp_path, line):
+    path = tmp_path / "t.jsonl"
+    _write_raw(path, [_assistant_line(), line])
+    stats = {"files": 0, "lines": 0}
+    calls = list(ocr.iter_raw_assistant_calls(path, stats))
+    assert stats == {"files": 0, "lines": 1}
+    assert calls[0]["message_id"] == "msg_1"
+
+
+def test_reader_does_not_count_lines_that_are_not_bad(tmp_path):
+    path = tmp_path / "t.jsonl"
+    _write_raw(path, [
+        "", "   ", json.dumps({"type": "user", "message": {"role": "user", "content": "x"}}),
+        _bad_line(model="<synthetic>"), _assistant_line()])
+    stats = {"files": 0, "lines": 0}
+    assert len(list(ocr.iter_raw_assistant_calls(path, stats))) == 1
+    assert stats == {"files": 0, "lines": 0}
+
+
+def test_dedup_keeps_a_counter_only_an_earlier_snapshot_had():
+    first = {"ts": "2026-09-18 10:00:00", "model": "m-x", "message_id": "a",
+             "usage": {"output_tokens": 1, "server_tool_use": {"web_search_requests": 2}}}
+    last = {"ts": "2026-09-18 10:00:01", "model": "m-x", "message_id": "a",
+            "usage": {"output_tokens": 9}}
+    [call] = ocr.dedup_calls([first, last])
+    assert call["usage"] == {"output_tokens": 9, "server_tool_use": {"web_search_requests": 2}}
+
+
+def test_dedup_does_not_mutate_its_input():
+    raw = [{"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"x": 1}}},
+           {"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"y": 2}}}]
+    before = json.loads(json.dumps(raw))
+    ocr.dedup_calls(raw)
+    assert raw == before
+
+
+def test_dedup_merges_nested_cache_counters():
+    raw = [{"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"x": 1}}},
+           {"ts": "t", "model": "m", "message_id": "a", "usage": {"cache_creation": {"y": 2}}}]
+    [call] = ocr.dedup_calls(raw)
+    assert call["usage"] == {"cache_creation": {"x": 1, "y": 2}}
+
+
+@pytest.mark.parametrize("usage", ["lots", [1], 5])
+@pytest.mark.parametrize("alone", [True, False])
+def test_non_dict_usage_does_not_crash(tmp_path, usage, alone):
+    bad = _assistant_line(message_id="a")
+    bad["message"]["usage"] = usage
+    lines = [bad] if alone else [_assistant_line(message_id="a"), bad,
+                                 _assistant_line(message_id="a")]
+    path = tmp_path / "t.jsonl"
+    _write_transcript(path, lines)
+    [call] = ocr.dedup_calls(list(ocr.iter_raw_assistant_calls(path)))
+    assert isinstance(call["usage"], dict)
+    result = ocr._load("phase_report").price_transcript(path)
+    assert result["turns"] == 1 and result["unpriced_turns"] == (1 if alone else 0)
+
+
+# ------------------------------------------------------------- #2523: cause split (fixture card)
+
+
+def _row(model, kind, mtok=None, request=None, over=0):
+    return {"model": model, "rate_kind": kind, "usd_per_mtok": mtok, "usd_per_request": request,
+            "effective_from": "2000-01-01 00:00:00", "effective_to": None, "source": "fixture",
+            "min_prompt_tokens": over}
+
+
+_KINDS = (("input", 10.0), ("output", 100.0), ("cache_read", 1.0),
+          ("cache_write_5m", 20.0), ("cache_write_1h", 40.0))
+CARD = ([_row(m, k, mtok=v) for m in ("m-x", "m-h") for k, v in _KINDS]
+        + [_row("m-h", k, mtok=v * 5, over=100_000) for k, v in _KINDS]
+        + [_row(m, "web_search", request=0.5) for m in ("m-x", "m-h")])
+M = 1_000_000
+
+
+def _call(ts="10:00:00", inp=0, out=0, read=0, w5=0, w1=0, web=0, model="m-x"):
+    return {"ts": f"2026-09-18 {ts}", "model": model, "usage": {
+        "input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": read,
+        "cache_creation_input_tokens": w5 + w1,
+        "cache_creation": {"ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w1},
+        "server_tool_use": {"web_search_requests": web}}}
+
+
+def _causes(calls):
+    total = {k: 0.0 for k in ("startup", "reread", "reload", "new_content", "output")}
+    for _, _, causes in ocr.split_causes(calls, CARD):
+        for key, usd in causes.items():
+            total[key] += usd
+    return total
+
+
+def test_causes_sum_to_the_priced_total():
+    calls = [
+        _call("10:00:00", inp=1000, out=500, w1=40_000, w5=3000),
+        _call("10:01:00", inp=10, out=200, read=43_000, w5=2000, web=3),
+        _call("12:30:00", inp=10, out=200, w1=50_000),
+        _call("12:31:00", inp=150_000, out=100, read=1000, model="m-h"),
+        _call("12:32:00", inp=10**12, out=7),
+        _call("12:33:00", inp=999, out=999, model="nobody"),
+    ]
+    priced = [ocr._load("phase_report").price_turn(c, CARD) for c in calls]
+    assert priced.count(None) == 1
+    total = _causes(calls)
+    assert math.isclose(sum(total.values()), sum(p for p in priced if p is not None),
+                        rel_tol=0, abs_tol=1e-6)
+    assert all(v > 0 for v in total.values()), total
+    rows = ocr.split_causes(calls, CARD)
+    assert rows[-1][1] is None and rows[-1][2] == {}
+
+
+def test_first_call_input_side_is_startup():
+    got = _causes([_call(inp=M, read=M, w5=M, w1=M, out=M, web=2)])
+    # the first call's web search fee is not input: it goes to new_content
+    assert got == {"startup": 71.0, "reread": 0, "reload": 0, "new_content": 1.0, "output": 100.0}
+
+
+def test_cache_read_is_reread_and_web_fees_are_new_content():
+    got = _causes([_call("10:00:00", w5=M),
+                   _call("10:01:00", inp=M, read=2 * M, w5=M, out=M, web=1)])
+    assert got == {"startup": 20.0, "reread": 2.0, "reload": 0, "new_content": 30.5,
+                   "output": 100.0}
+
+
+def test_reload_after_expired_cache_excludes_growth():
+    got = _causes([_call("10:00:00", w5=M), _call("10:10:00", w5=1_500_000)])
+    assert math.isclose(got["reload"], 20.0) and math.isclose(got["new_content"], 10.0)
+
+
+def test_reload_is_never_more_than_was_written_nor_negative():
+    shrunk = _causes([_call("10:00:00", w5=M), _call("10:10:00", w5=M // 2)])
+    assert shrunk["reload"] == 10.0 and shrunk["new_content"] == 0
+    grown = _causes([_call("10:00:00", w5=M), _call("10:10:00", read=3 * M, w5=M)])
+    assert grown["reload"] == 0 and grown["new_content"] == 20.0
+    nothing_written = _causes([_call("10:00:00", w5=M), _call("10:10:00", out=M)])
+    assert nothing_written["reload"] == 0
+
+
+@pytest.mark.parametrize("wrote,second,reload", [
+    ({"w1": M}, "10:10:00", 0), ({"w5": M}, "10:10:00", 20.0),
+    ({"w5": M}, "10:05:00", 20.0), ({"w5": M}, "10:04:59", 0),
+    ({"w1": M}, "11:00:00", 20.0), ({"w1": M}, "10:59:59", 0),
+])
+def test_reload_waits_for_the_written_ttl(wrote, second, reload):
+    assert _causes([_call("10:00:00", **wrote), _call(second, w5=M)])["reload"] == reload
+
+
+def test_reload_ttl_comes_from_the_latest_call_that_wrote():
+    read_only_between = [_call("10:00:00", w1=M), _call("10:01:00", read=M),
+                         _call("10:11:00", w5=M)]
+    assert _causes(read_only_between)["reload"] == 0
+    five_minutes_last = [_call("10:00:00", w1=M), _call("10:01:00", w5=M),
+                         _call("10:11:00", w5=M)]
+    assert _causes(five_minutes_last)["reload"] == 20.0
+
+
+def test_reload_ttl_defaults_to_five_minutes_when_nothing_was_written_yet():
+    assert _causes([_call("10:00:00", read=M), _call("10:10:00", w5=M)])["reload"] == 20.0
+
+
+def test_reload_is_never_claimed_for_an_unparseable_ts():
+    bad = _call(w5=M)
+    bad["ts"] = "zzz"
+    assert _causes([_call("10:00:00", w5=M), bad])["reload"] == 0
+
+
+def test_an_unpriced_call_still_counts_as_the_previous_call():
+    got = _causes([_call("10:00:00", w5=M), _call("10:01:00", w5=2 * M, model="nobody"),
+                   _call("10:10:00", w5=2 * M)])
+    assert got["reload"] == 40.0 and got["new_content"] == 0
+
+
+def test_aggregate_pricing_uses_the_base_tier():
+    rates = ocr._load("phase_report").load_rate_rows()
+    ts = "2026-12-24 00:00:00"
+    usd, by_kind, lower = ocr.price_aggregate("claude-haiku-5-5", {"input": 1_000_000}, ts, rates)
+    assert (usd, by_kind, lower) == (0.10, {"input": 0.10}, True)
+    usd, by_kind, lower = ocr.price_aggregate(
+        "claude-sonnet-5-6", {"input": 1_000_000, "web_search": 3, "web_fetch": 0}, ts, rates)
+    assert math.isclose(usd, 2.03) and lower is False
+    assert math.isclose(by_kind["web_search"], 0.03) and by_kind["web_fetch"] == 0
+    assert ocr.price_aggregate("claude-sonnet-5-6", {"web_fetch": 1}, ts, rates)[0] is None
+    assert ocr.price_aggregate("nobody", {"input": 1}, ts, rates)[0] is None
+
+
+# ------------------------------------------------------------- #2523: roles, missing, folders
+
+SID = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return tmp_path
+
+
+def _line(mid, ts="10:00:00", **kw):
+    return _assistant_line(message_id=mid, model="m-x", ts=f"2026-09-18T{ts}.000Z", **kw)
+
+
+def _folder(home, name="p1"):
+    return home / ".claude" / "projects" / name
+
+
+def _main(home, lines):
+    _write_raw(_folder(home) / f"{SID}.jsonl", lines)
+    return _folder(home) / f"{SID}.jsonl"
+
+
+def _agent(home, agent_id, lines=None, meta=None, folder="p1", sub=""):
+    base = _folder(home, folder) / SID / "subagents" / sub
+    base.mkdir(parents=True, exist_ok=True)
+    if lines is not None:
+        _write_raw(base / f"agent-{agent_id}.jsonl", lines)
+    if meta is not None:
+        _write_raw(base / f"agent-{agent_id}.meta.json", [meta])
+    return base / f"agent-{agent_id}.jsonl"
+
+
+def _report(home, **kw):
+    return ocr.build_report(home / "sdlc", SID, home=home, rates=CARD, **kw)
+
+
+def test_report_splits_by_role_including_depth_one_phases(home):
+    _main(home, [_line("o1")])
+    _agent(home, "r", [_line("r1"), _line("r2", "10:00:05")],
+           {"spawnDepth": 1, "description": "#5 P2 RESEARCH - map it"})
+    _agent(home, "i", [_line("i1")], {"spawnDepth": 2, "description": "#5 P5 IMPLEMENT — do"},
+           sub="workflows/w1")
+    _agent(home, "g", [_line("g1")], {"spawnDepth": 1, "description": "#5 goal-slot -- full"})
+    _agent(home, "n", [_line("n1")], {"spawnDepth": 1, "description": 7})
+    _agent(home, "m", [_line("m1")])
+    report = _report(home)
+    roles = report["by_role"]
+    assert {k: v["calls"] for k, v in roles.items()} == {
+        "main session": 1, "P2 RESEARCH": 2, "P5 IMPLEMENT": 1, "goal-slot": 1,
+        "other subagent": 2}
+    assert math.isclose(sum(report["causes"].values()),
+                        sum(r["cost_usd"] for r in roles.values()), rel_tol=0, abs_tol=1e-6)
+    assert report["records_missing"] == {"files": 0, "lines": 0}
+    text = "\n".join(ocr.render_text(report))
+    assert "BY CAUSE (whole session" in text and "startup $" in text
+    assert "BY ROLE  P2 RESEARCH  calls=2  $" in text
+    assert "PARTIAL" not in text
+
+
+def test_report_cause_and_role_are_none_when_nothing_is_priced(home):
+    _main(home, [_assistant_line(model="nobody")])
+    report = _report(home)
+    assert report["causes"] is None and report["by_role"]["main session"]["cost_usd"] is None
+    assert "BY CAUSE (whole session, --goal does not narrow)  cost: unavailable" in "\n".join(
+        ocr.render_text(report))
+
+
+def test_window_filter_keeps_classification_from_full_history(home):
+    _main(home, [_line("o1", cache_creation=M), _line("o2", "10:01:00", cache_read=M)])
+    report = _report(home, since="2026-09-18T10:00:30Z")
+    assert report["by_role"]["main session"]["calls"] == 1
+    assert report["causes"]["startup"] == 0 and report["causes"]["reread"] == 1.0
+
+
+def _user(content):
+    return {"type": "user", "message": {"role": "user", "content": content}}
+
+
+def _tool(name, tool_input):
+    line = _line("t1")
+    line["message"]["content"] = [{"type": "tool_use", "id": "tu", "name": name,
+                                   "input": tool_input}]
+    return line
+
+
+def _bash(command):
+    return _tool("Bash", {"command": command})
+
+
+def _skill(args, skill="sigmaloop:sigma-goal"):
+    return _tool("Skill", {"skill": skill, "args": args})
+
+
+def _tags(args="5 --land", name="/sigmaloop:sigma-goal"):
+    return (f"<command-message>x</command-message>\n<command-name>{name}</command-name>\n"
+            f"<command-args>{args}</command-args>")
+
+
+_PROSE = _user("Run the sigma-goal skill for goal 5 with the --land option.")
+
+
+@pytest.mark.parametrize("lines", [
+    [_PROSE, _skill("5 --land")],
+    [_skill("--land 5", "sigma-goal")],
+    [_bash('python3 $L/work.py start .sdlc 5 --land --session-pid "$PPID"; echo rc=$?')],
+    [_bash('L=x\npython3 "$L/work.py" start .sdlc 5 \\\n  --land')],
+    [_bash("cd /r && /usr/bin/python work.py start .sdlc 5 --land 2>&1")],
+    [_bash("if true; then python3 work.py start .sdlc 5 --land; fi")],
+    [_bash("for g in 5; do python3 work.py start .sdlc $g --land; done")],
+    [_user(_tags())],
+    [_user([{"type": "text", "text": _tags()}])],
+    [_user("<command-name>/sigma-goal</command-name><command-args>5 --land</command-args>")],
+])
+def test_goal_session_role_from_tool_and_command_records(tmp_path, lines):
+    path = tmp_path / "t.jsonl"
+    _write_raw(path, lines)
+    assert ocr.is_goal_session(path) is True
+
+
+@pytest.mark.parametrize("lines", [
+    [_PROSE],
+    [_user("/sigma-goal 5 --land")],
+    [_tool("Agent", {"prompt": "/sigma-goal 5 --land", "command": "python3 work.py start . 5 --land"})],
+    [_skill("5")],
+    [_skill("5 --landing")],
+    [_skill("5 --land", "sigmaloop:sigma-loop")],
+    [_bash("python3 work.py start .sdlc 5")],
+    [_bash("python3 work.py start .sdlc 5; echo --land")],
+    [_bash('grep -n "python3 work.py start .sdlc 5 --land" log')],
+    [_bash("echo python3 work.py start .sdlc 5 --land")],
+    [_user("the supervisor sent " + _tags())],
+    [_user([{"type": "tool_result", "content": _tags()}])],
+    [_user(_tags("5"))],
+    [_user(_tags("5 --landing"))],
+    [_user(_tags(name="/sigma-loop"))],
+    [_tool("Bash", ["x"]), _bash(5), _tool("Skill", "x"), _skill(5), _user(7), _user([3]),
+     {"type": "user", "message": 3}, {"type": "assistant", "message": {"content": 4}}, "[1]", "{"],
+])
+def test_launch_text_alone_is_not_a_goal_session(tmp_path, lines):
+    path = tmp_path / "t.jsonl"
+    _write_raw(path, lines)
+    assert ocr.is_goal_session(path) is False
+
+
+def test_a_goal_session_is_named_in_by_role(home):
+    _main(home, [_line("o1"), _skill("5 --land")])
+    assert list(_report(home)["by_role"]) == ["goal session"]
+
+
+def _refuse(monkeypatch, path):
+    import builtins
+    real_open = builtins.open
+
+    def refusing(file, *args, **kwargs):
+        if str(file) == str(path):
+            raise PermissionError("refused")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", refusing)
+
+
+@pytest.mark.parametrize("case,files,lines", [
+    ("main", 1, 0), ("subagent", 1, 0), ("meta_alone", 1, 0), ("bad_meta", 1, 0),
+    ("non_object_meta", 1, 0), ("unlistable_dir", 1, 0), ("bad_line", 0, 1),
+])
+def test_report_counts_missing_records_and_never_zero(home, monkeypatch, case, files, lines):
+    meta = {"spawnDepth": 1, "description": "#5 P2 RESEARCH"}
+    main = _main(home, ["{"] if case == "bad_line" else [_line("o1")])
+    if case == "main":
+        _refuse(monkeypatch, main)
+    if case == "subagent":
+        _refuse(monkeypatch, _agent(home, "a", [_line("a1")], meta))
+    if case == "meta_alone":
+        _agent(home, "a", meta=meta)
+    if case in ("bad_meta", "non_object_meta"):
+        _agent(home, "a", [_line("a1")], "{" if case == "bad_meta" else "[1]")
+    if case == "unlistable_dir":
+        blocked = _agent(home, "a", [_line("a1")], meta, sub="deep").parent
+        real_iterdir = pathlib.Path.iterdir
+
+        def iterdir(self):
+            if self == blocked:
+                raise PermissionError("refused")
+            return real_iterdir(self)
+
+        monkeypatch.setattr(pathlib.Path, "iterdir", iterdir)
+    report = _report(home)
+    assert report["records_missing"] == {"files": files, "lines": lines}
+    assert (f"PARTIAL: {files} record file(s) and {lines} line(s) could not be read; "
+            "not in any total") in ocr.render_text(report)
+    roles = report["by_role"]
+    if case in ("main", "bad_line"):
+        assert roles["main session"]["cost_usd"] is None
+        assert report["orchestrator"]["cost_usd"] is None
+    elif case in ("subagent", "meta_alone"):
+        assert roles["P2 RESEARCH"]["cost_usd"] is None
+    elif case == "unlistable_dir":
+        assert list(roles) == ["main session"]
+    else:
+        assert roles["other subagent"]["calls"] == 1
+
+
+def test_an_unreadable_goal_transcript_is_named_in_its_row(home, monkeypatch):
+    _main(home, [_line("o1")])
+    path = _agent(home, "g", [_line("g1")],
+                  {"spawnDepth": 1, "description": "#5 goal-slot", "toolUseId": "tu"})
+    phase = _agent(home, "p", [_line("p1")],
+                   {"spawnDepth": 2, "description": "#5 P2 RESEARCH", "parentAgentId": "g"})
+    _refuse(monkeypatch, path)
+    [row] = _report(home, detail=True)["goals"]
+    assert row["subagent"] == {"source": "unavailable", "reason": "transcript unreadable"}
+    _refuse(monkeypatch, phase)
+    [row] = _report(home, detail=True)["goals"]
+    assert row["phases"][0]["reason"] == "transcript unreadable"
+    assert "calls" not in row["phases"][0]
+
+
+def test_report_finds_subagents_filed_under_another_project_folder(home):
+    _main(home, [_line("o1")])
+    (_folder(home) / SID).mkdir(parents=True)
+    _agent(home, "a", [_line("a1")], {"description": "#5 P2 RESEARCH"}, folder="p2")
+    assert _report(home)["by_role"]["P2 RESEARCH"]["calls"] == 1
+
+
+def test_a_symlinked_directory_is_not_followed(home, tmp_path):
+    _main(home, [_line("o1")])
+    _agent(home, "a", [_line("a1")])
+    elsewhere = tmp_path / "elsewhere"
+    _write_raw(elsewhere / "agent-z.jsonl", [_line("z1")])
+    (_folder(home) / SID / "subagents" / "link").symlink_to(elsewhere, target_is_directory=True)
+    assert _report(home)["by_role"]["other subagent"]["calls"] == 1
+
+
+def test_agent_in_two_project_folders_is_counted_once(home):
+    _main(home, [_line("o1")])
+    idless = _line(None, "10:00:09")
+    meta = {"description": "#5 P2 RESEARCH"}
+    _agent(home, "a", [_line("a1"), idless], meta, folder="p1")
+    _agent(home, "a", [_line("a1"), idless, _line("a2", "10:00:10")], meta, folder="p2")
+    _agent(home, "b", [idless, idless])
+    roles = _report(home)["by_role"]
+    assert roles["P2 RESEARCH"]["calls"] == 3
+    assert roles["other subagent"]["calls"] == 2
+    once = ocr._load("phase_report").price_turn(ocr.dedup_calls(list(
+        ocr.iter_raw_assistant_calls(_folder(home) / SID / "subagents" / "agent-b.jsonl")))[0], CARD)
+    assert math.isclose(roles["P2 RESEARCH"]["cost_usd"], 3 * once)
+
+
+BENCH = ROOT / "docs" / "bench"
+RATE_CARD = ROOT / "skills" / "sigma-loop" / "rates" / "anthropic_list_prices.csv"
+TOKEN_KINDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+
+
+def test_committed_baseline_is_consistent():
+    # #2523 AC-3. The prices are read straight from the CSV here, on purpose: a check that called
+    # price_aggregate or select_rate would agree with any mistake those two make.
+    data = json.loads((BENCH / "cost-baseline-orchestrate.json").read_text(encoding="utf-8"))
+    prose = (BENCH / "cost-baseline-orchestrate.md").read_text(encoding="utf-8")
+    assert set(data) == {"collected_on", "source", "limits", "sample_size", "date_from",
+                         "date_to", "not_readable", "total_decreased", "sessions"}
+    assert data["source"] and data["limits"] and all(data["limits"])
+    sessions = data["sessions"]
+    assert data["sample_size"] == len(sessions) > 0
+    assert isinstance(data["not_readable"], int) and isinstance(data["total_decreased"], int)
+    dates = [s["date"] for s in sessions]
+    assert (data["date_from"], data["date_to"]) == (min(dates), max(dates))
+    assert data["collected_on"] >= data["date_to"]
+
+    with open(RATE_CARD, encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    tiered = {r["model"] for r in rows if r["min_prompt_tokens"]}
+    required = {"goal", "date", "host_cost_usd", "repriced_usd", "lower_bound", "models"}
+    models = set()
+    for s in sessions:
+        assert required <= set(s) <= required | {"web_search_requests", "subagents"}, s
+        assert type(s["goal"]) is int
+        day = s["date"] + " 00:00:00"
+        usd, fee = 0.0, None
+        for model, tokens in s["models"].items():
+            models.add(model)
+            assert set(tokens) == set(TOKEN_KINDS), s["goal"]
+            current = {r["rate_kind"]: r for r in rows
+                       if r["model"] == model and not r["min_prompt_tokens"]
+                       and r["effective_from"] <= day
+                       and (not r["effective_to"] or day < r["effective_to"])}
+            for kind in TOKEN_KINDS:
+                usd += tokens[kind] * float(current[kind]["usd_per_mtok"]) / 1e6
+            fee = next((float(r["usd_per_request"]) for r in rows
+                        if r["model"] == model and r["rate_kind"] == "web_search"
+                        and r["effective_from"] <= day), fee)
+        usd += s.get("web_search_requests", 0) * (fee or 0.0)
+        assert s["repriced_usd"] == pytest.approx(usd, abs=1e-5), s["goal"]
+        assert s["lower_bound"] is bool(tiered & set(s["models"])), s["goal"]
+
+    assert f"{len(sessions)} sessions" in prose
+    for text in (data["date_from"], data["date_to"], "no cause ranking", "token kind",
+                 f"${sum(s['host_cost_usd'] for s in sessions):.2f}",
+                 f"${sum(s['repriced_usd'] for s in sessions):.2f}", *sorted(models)):
+        assert text in prose, text
