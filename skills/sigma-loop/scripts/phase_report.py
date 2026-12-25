@@ -57,12 +57,14 @@ at this boundary)`: 51 characters, most prominent position, no information, fore
 announces a state and carries no measurement; it is an announcement, not an event. `start_lines`
 holds the argument, and the `⚪` stays with it.
 
-`cost --all [sdlc_dir] [--by goal|host|model] [--window N]` (#619) is a read-only report, not a
-phase boundary: cost per merged goal per host from the journal, with the rules in `cost_rollup.py`.
-It needs `journal.enabled`, writes nothing and calls no model or GitHub. The per-goal form
-`cost <dir> <goal>` is not built. Two double counts are known and not reconciled: a hand-reported
-`loop.py spend` that restates a measured attempt, and re-running a markerless `end`, which writes a
-second id-less `phase` + `spend` pair that is summed again.
+`cost --all [sdlc_dir] [--by goal|host|model] [--window N] [--batch NAME]` (#619, #2520) is a
+read-only report, not a phase boundary: cost, parks, send-backs and review rounds per merged goal
+and per host, with the rules in `cost_rollup.py`. Prices come from the journal (`journal.enabled`;
+without it costs read unavailable); the merged set and counters also come from the action logs.
+`--batch` keeps one orchestrate batch and prices its supervising session. It writes nothing and calls
+no model or GitHub. The per-goal form `cost <dir> <goal>` is not built. Two double counts are known
+and not reconciled: a hand-reported `loop.py spend` that restates a measured attempt, and re-running
+a markerless `end`, which writes a second id-less `phase` + `spend` pair that is summed again.
 
 DO NOT NARRATE THE NOT-KNOWING. That is the rule both halves come from, and it is #2100's `✅`
 finding applied to words: an absence is not a fact worth a clause. `end_facts` therefore names the
@@ -1775,7 +1777,7 @@ def step_lines(ref, phase, tier, title, step_num, step_total, brief, host_model=
 
 
 _VALUE_FLAGS = ("--model", "--host-model", "--requested-model", "--agent-id", "--title",
-                "--num", "--total", "--brief", "--pid", "--by", "--window")
+                "--num", "--total", "--brief", "--pid", "--by", "--window", "--batch")
 
 
 def _flags(argv):
@@ -2764,7 +2766,7 @@ def _cost_args(rest):
             positionals.append(token)
         i += 1
     flags = _flags(rest)
-    unknown = [name for name in names if name not in ("all", "by", "window")]
+    unknown = [name for name in names if name not in ("all", "by", "window", "batch")]
     if unknown:
         return None, f"unknown flag --{unknown[0]}"
     if any(token.startswith("--all=") for token in rest):
@@ -2783,11 +2785,142 @@ def _cost_args(rest):
         if not (re.fullmatch(r"[0-9]{1,5}", window) and 1 <= int(window) <= 36500):
             return None, "--window must be a number of days from 1 to 36500"
         window = int(window)
-    return (positionals[0] if positionals else ".sdlc", by, window), None
+    return (positionals[0] if positionals else ".sdlc", by, window, flags.get("batch")), None
+
+
+def _cost_logs(sdlc_dir):
+    """({goal: action-log rows}, {goal: why it was not read}). A symlinked log is never followed,
+    and a file is opened once here first because `read_goal` reads an unopenable one as empty."""
+    actionlog = _load("actionlog")
+    logs, bad = {}, {}
+    base = pathlib.Path(sdlc_dir) / "state" / "log"
+    for path in sorted(base.glob("*.jsonl")):
+        if path.is_symlink():
+            bad[path.stem] = "action log is a symlink"
+            continue
+        try:
+            with open(path, "rb"):
+                pass
+            logs[path.stem] = actionlog.read_goal(sdlc_dir, path.stem)
+        except (OSError, ValueError):
+            bad[path.stem] = "action log unreadable"
+    return logs, bad
+
+
+def _batch_goals(batch_dir):
+    """(goal ids, entries skipped, why the list was not read) from a batch's `goals.json`."""
+    try:
+        entries = json.loads((batch_dir / "goals.json").read_text(encoding="utf-8-sig"))["goals"]
+        numbers = [g.get("n") if isinstance(g, dict) else None for g in entries]
+        if not isinstance(entries, list):
+            raise ValueError("goals is not a list")
+    except (OSError, ValueError, KeyError, TypeError):
+        return [], 0, "goals.json is unreadable or malformed"
+    good = [str(n) for n in numbers if type(n) is int]
+    return list(dict.fromkeys(good)), len(numbers) - len(good), None
+
+
+_AS_READ = "(as of this read; includes any unrelated work of that session)"
+
+
+def _claude_supervisor(session, since, rates):
+    """(token and cost text, why unavailable) for one Claude session, main file and subagents."""
+    main_file = find_claude_main_transcript(session)
+    paths, unlistable = [main_file] if main_file is not None else [], 0
+    try:
+        for folder in _claude_session_dirs(session):
+            found, unlisted = _jsonl_under(folder / "subagents")
+            paths += found
+            unlistable += unlisted
+    except OSError:
+        unlistable += 1
+    total = {"tokens_in": 0, "tokens_out": 0, "unpriced_turns": 0}
+    cost, unreadable, turns = None, 0, 0
+    for path in paths:
+        try:
+            with open(path, "rb"):            # price_transcript reads an unopenable file as empty
+                pass
+        except OSError:
+            unreadable += 1
+            continue
+        priced = price_transcript(path, rates=rates, since_ts=since)
+        if priced is None:
+            continue
+        turns += priced["turns"]
+        for key in total:
+            total[key] += priced[key]
+        if priced["cost_usd"] is not None:
+            cost = (cost or 0.0) + priced["cost_usd"]
+    if not turns:
+        if unreadable or unlistable:
+            return None, "transcript unreadable"
+        return None, ("no turns since this session's start" if paths
+                      else "no transcript for this session on this machine")
+    gaps = [f"{count} {what}" for count, what in (
+        (total["unpriced_turns"], "unpriced turn(s)"), (unreadable, "transcript file(s) unreadable"),
+        (unlistable, "transcript folder(s) unlistable"), (int(main_file is None), "main transcript missing"))
+        if count]
+    shown = "cost unavailable" if cost is None else f"cost ${cost:.2f}"
+    return (f"tokens {total['tokens_in']} uncached input, {total['tokens_out']} out | {shown}"
+            + (f" (incomplete: {', '.join(gaps)})" if gaps else "")), None
+
+
+def _codex_supervisor(session, since):
+    if _codex_rollout(session) is None:
+        return None, "no transcript for this session on this machine"
+    totals = find_codex_token_totals(since, session_id=session)
+    if totals is None:
+        return None, "no turns since this session's start"
+    return (f"tokens {totals['tokens_in']} input (includes cached), {totals['tokens_out']} out | "
+            "cost unavailable"), None
+
+
+def _supervisor_lines(batch_dir):
+    """One line per supervising session recorded in the batch. Never added to the goals' total."""
+    head = "supervising session"
+    try:
+        text = (batch_dir / "supervisors.jsonl").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        text = ""
+    except OSError:
+        return [f"{head}: unavailable (supervisor record unreadable)"]
+    sessions = {}
+    for raw in text.splitlines():
+        try:
+            row = json.loads(raw)
+            session, at = str(row.get("session") or ""), row.get("at")
+        except (ValueError, AttributeError):
+            continue
+        number = type(at) in (int, float)
+        kept = sessions.get(session)
+        if kept is None or (number and (kept[0] is None or at < kept[0])):
+            sessions[session] = (at if number else None, row.get("host"))
+    if not sessions:
+        return [f"{head}: unavailable (no supervisor record in this batch)"]
+    rates, out = load_rate_rows(), []
+    for session, (at, host) in sessions.items():
+        if not session:
+            out.append(f"{head}: unavailable (no session id was recorded)")
+            continue
+        if _unsafe_id_reason(session) or not session.isprintable():
+            out.append(f"{head}: unavailable (recorded session id is unsafe)")
+            continue
+        try:
+            since = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+        except (TypeError, ValueError, OverflowError, OSError):
+            out.append(f"{head} {session}: unavailable (start time is not a number)")
+            continue
+        figures, why = (_codex_supervisor(session, since) if host == "codex"
+                        else _claude_supervisor(session, since, rates))
+        out.append(f"{head} {session}: unavailable ({why})" if why
+                   else f"{head} {session}: {figures} since {since} {_AS_READ}")
+    return out
 
 
 def cmd_cost(rest):
-    """Cost per merged goal per host (#619), read from the journal. Writes nothing."""
+    """Cost and cycle counters per merged goal (#619, #2520), from this machine's journal and
+    action logs. Writes nothing."""
     def refuse(reason):
         print(f"phase_report.py cost: {reason}\n{USAGE}", file=sys.stderr)
         return 2
@@ -2795,14 +2928,23 @@ def cmd_cost(rest):
     opts, error = _cost_args(rest)
     if error:
         return refuse(error)
-    sdlc_dir, by, window = opts
+    sdlc_dir, by, window, batch = opts
     if not pathlib.Path(sdlc_dir).is_dir():
         return refuse(f"not a directory: {sdlc_dir}")
+    batch_dir, only, skipped, problem = None, None, 0, None
+    if batch is not None:
+        if batch in ("", ".") or _load("state").unsafe_goal_reason(batch):
+            return refuse(f"not a batch name: {batch!r}")
+        batch_dir = pathlib.Path(sdlc_dir) / "state" / "orchestrate" / batch
+        if not batch_dir.is_dir():
+            return refuse(f"no such batch: {batch_dir}")
+        only, skipped, problem = _batch_goals(batch_dir)
     ledger = _load("ledger")
     try:
         config = _load("state").load_config(sdlc_dir)
     except Exception as exc:                        # noqa: BLE001 - refused with its reason
         return refuse(f"cannot read config.json: {exc}")
+    logs, bad = _cost_logs(sdlc_dir)
     rows, unreadable = [], 0
     journal_on = ledger.journal_on(sdlc_dir, config)
     if journal_on:
@@ -2816,15 +2958,18 @@ def cmd_cost(rest):
     rollup = _load("cost_rollup")
     report = rollup.aggregate(rows, _load("work").stem,
                               since=None if window is None else time.time() - window * 86400,
-                              parse_ts=ledger._parse_iso8601)
+                              parse_ts=ledger._parse_iso8601, logs=logs, bad=bad, only=only)
     for line in rollup.lines(report, by, ledger.JOURNAL_RETENTION_DAYS, window, unreadable,
-                             journal_on):
+                             journal_on, bad_logs=len(bad),
+                             supervisor=None if batch_dir is None else _supervisor_lines(batch_dir),
+                             batch_problem=problem, skipped=skipped):
         print(line)
     return 0
 
 
 USAGE = ("usage: phase_report.py start|end|step <sdlc_dir> <goal> <phase> [flags] "
-         "| cost --all [sdlc_dir] [--by goal|host|model] [--window N] | codex-agent-id")
+         "| cost --all [sdlc_dir] [--by goal|host|model] [--window N] [--batch NAME] "
+         "| codex-agent-id")
 
 
 def main(argv):

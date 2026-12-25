@@ -95,7 +95,13 @@ def _hand_sum_rows():
 
 RETENTION = ("journal retention: 30 days, approximate (whole files are dropped by age); "
              "these are not lifetime totals")
-ORCHESTRATOR = "orchestrator spend: unavailable (no orchestrator spend meter exists)"
+ORCHESTRATOR = ("orchestrator spend: unavailable (pass --batch <name> to price a batch's "
+                "supervising session)")
+NOCOVER = "action log does not cover this goal from its claim"
+COUNTERS = ("    plan-review rounds: unavailable (no plan-review verdict recorded) | "
+            "code-review rounds: unavailable (no code-review verdict recorded) | "
+            f"send-backs: unavailable ({NOCOVER}) | parks: unavailable ({NOCOVER}) | "
+            f"escalations: unavailable ({NOCOVER}) | first verify: unavailable ({NOCOVER})")
 FOOTER = [
     ORCHESTRATOR,
     "host: inferred from the model family; Cursor is never named; unrecognised ids read unknown",
@@ -103,19 +109,23 @@ FOOTER = [
     "so early attempts can be missing",
     "host-reported: a `loop.py spend` that restates a measured attempt is counted twice",
     "average: complete goals only; an incomplete subtotal leaves out its unpriced attempts",
+    "counters come from records on this machine; a log resumed in another container can be partial",
 ]
 
 
 def test_three_merged_goals_two_hosts_match_the_hand_sum(tmp_path):
     out = _lines(tmp_path, _hand_sum_rows())
     assert out == [
-        "cost rollup: journal on this machine",
+        "cost rollup: records on this machine",
         RETENTION,
         "merged goals: 3",
         "per goal:",
         "  101: $3.50 | hosts: claude",
+        COUNTERS,
         "  102: $1.25 | hosts: codex",
+        COUNTERS,
         "  103: $1.05 | hosts: claude, codex",
+        COUNTERS,
         "per host:",
         "  claude: priced $3.90 | merged goals 2 | complete 2 | average per complete goal $1.95",
         "  codex: priced $1.90 | merged goals 2 | complete 2 | average per complete goal $0.95",
@@ -351,8 +361,8 @@ def test_journal_off_says_so_and_reads_nothing(tmp_path):
     result = _cost(tmp_path, "--all", sdlc)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
-        "cost rollup: journal on this machine",
-        "journal: off (journal.enabled is not true); nothing read",
+        "cost rollup: records on this machine",
+        "journal: off (journal.enabled is not true); journal not read",
         RETENTION,
         ORCHESTRATOR,
     ]

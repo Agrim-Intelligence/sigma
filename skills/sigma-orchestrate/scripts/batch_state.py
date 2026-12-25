@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Portable batch state for `/sigma-orchestrate`: `goals.json`, `state.json`, `launches.jsonl`, `decisions.json` and
-`tracker.md` pushed to an ops branch, so a cloud supervisor and a handoff supervisor can read what a local one wrote.
+"""Portable batch state for `/sigma-orchestrate`: `goals.json`, `state.json`, `launches.jsonl`, `supervisors.jsonl`,
+`decisions.json` and `tracker.md` pushed to an ops branch, so a cloud supervisor and a handoff supervisor can read what a local one wrote.
 Tests: tests/test_orchestrate_batch_state.py. Standard library plus `git`.
 
 The tracker directory `.sdlc/state/orchestrate/<batch>` is git-ignored local state a cloud session cannot see. This
@@ -9,10 +9,11 @@ temporary index: no file is ever written in the root checkout, and the checked-o
 
   batch_state.py publish <repo> <batch> <T> [--remote origin] [--branch sigma-batch-state]
   batch_state.py fetch   <repo> <batch> <T> [--remote origin] [--branch sigma-batch-state]
+  batch_state.py supervisor <T>      # add this session to supervisors.jsonl (once per id), for `cost --all --batch`
   batch_state.py rebuild <issues.json> --batch B [--base main]      # no branch: rebuild from `orchestrate:<batch>` labels
 
 Rules: a push is never forced. When the remote moved, the branch is fetched and our files are re-applied on its tip
-(`launches.jsonl` is merged as a union of rows, the rest is last writer), up to 3 tries; then it stops loudly. State
+(`launches.jsonl` and `supervisors.jsonl` are merged as a union of rows, the rest is last writer), up to 3 tries; then it stops loudly. State
 holds numbers, labels and reasons only, never a secret. UNMEASURED against a real hosted remote.
 """
 import argparse
@@ -22,8 +23,10 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 
-FILES = ("goals.json", "state.json", "launches.jsonl", "decisions.json", "tracker.md")
+UNION = ("launches.jsonl", "supervisors.jsonl")       # appended to by every supervisor: merged, never overwritten
+FILES = ("goals.json", "state.json", "decisions.json", "tracker.md") + UNION
 DEFAULT_BRANCH = "sigma-batch-state"
 IDENT = ["-c", "user.name=sigma-orchestrate", "-c", "user.email=sigma-orchestrate@users.noreply.github.com",
          "-c", "commit.gpgsign=false"]
@@ -74,6 +77,26 @@ def _union_rows(a, b):
     return "\n".join(sorted(out, key=key)) + ("\n" if out else "")
 
 
+def record_supervisor(tdir):
+    """Append {"at", "session", "host"} for this session to `tdir`/supervisors.jsonl unless its id is already there
+    (the first start time is kept). -> the row kept. A host that exports no session id records an empty one."""
+    claude, codex = os.environ.get("CLAUDE_CODE_SESSION_ID", ""), os.environ.get("CODEX_THREAD_ID", "")
+    row = {"at": time.time(), "session": claude or codex,
+           "host": "claude" if claude else "codex" if codex else "unknown"}
+    path = pathlib.Path(tdir) / "supervisors.jsonl"
+    text = path.read_text() if path.is_file() else ""
+    for line in text.splitlines():
+        try:
+            old = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(old, dict) and old.get("session") == row["session"]:
+            return old
+    with path.open("a") as f:
+        f.write(("\n" if text and not text.endswith("\n") else "") + json.dumps(row) + "\n")
+    return row
+
+
 def _commit(repo, tip, batch, files, branch):
     """A commit on `tip` (or a root commit) whose tree is tip's tree with `<batch>/<name>` replaced by `files`."""
     with tempfile.TemporaryDirectory() as td:
@@ -102,8 +125,9 @@ def publish(repo, batch, tdir, remote="origin", branch=DEFAULT_BRANCH):
     for attempt in range(TRIES):
         tip = _tip(repo, remote, branch)
         files = dict(mine)
-        if tip and "launches.jsonl" in mine:
-            files["launches.jsonl"] = _union_rows(_show(repo, tip, "%s/launches.jsonl" % batch), mine["launches.jsonl"])
+        for name in UNION:
+            if tip and name in mine:
+                files[name] = _union_rows(_show(repo, tip, "%s/%s" % (batch, name)), mine[name])
         commit = _commit(repo, tip, batch, files, branch)
         pushed = _git(repo, "push", "--quiet", remote, "%s:refs/heads/%s" % (commit, branch), check=False)
         if pushed.returncode == 0:
@@ -112,7 +136,7 @@ def publish(repo, batch, tdir, remote="origin", branch=DEFAULT_BRANCH):
 
 
 def fetch(repo, batch, tdir, remote="origin", branch=DEFAULT_BRANCH):
-    """Write the branch's copy of the batch into `tdir`, merging launches.jsonl with any local rows.
+    """Write the branch's copy of the batch into `tdir`, merging the UNION files with any local rows.
     -> the file names written ([] when the branch has none for this batch)."""
     tip = _tip(repo, remote, branch)
     if not tip:
@@ -124,7 +148,7 @@ def fetch(repo, batch, tdir, remote="origin", branch=DEFAULT_BRANCH):
         if text is None:
             continue
         target = pathlib.Path(tdir) / name
-        if name == "launches.jsonl" and target.is_file():
+        if name in UNION and target.is_file():
             text = _union_rows(text, target.read_text())
         target.write_text(text)
         written.append(name)
@@ -164,6 +188,7 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("repo"); p.add_argument("batch"); p.add_argument("tdir")
         p.add_argument("--remote", default="origin"); p.add_argument("--branch", default=DEFAULT_BRANCH)
+    p = sub.add_parser("supervisor"); p.add_argument("tdir")
     p = sub.add_parser("rebuild"); p.add_argument("issues"); p.add_argument("--batch", required=True)
     p.add_argument("--base", default="main")
     a = ap.parse_args(argv)
@@ -172,6 +197,8 @@ def main(argv=None):
             print(publish(a.repo, a.batch, a.tdir, a.remote, a.branch))
         elif a.cmd == "fetch":
             print(json.dumps(fetch(a.repo, a.batch, a.tdir, a.remote, a.branch)))
+        elif a.cmd == "supervisor":
+            print(json.dumps(record_supervisor(a.tdir)))
         else:
             doc, state = rebuild(json.load(open(a.issues)), a.batch, a.base)
             print(json.dumps({"goals": doc, "state": state}, indent=2))

@@ -207,13 +207,19 @@ Each phase runs via one of Sigma's own `sigma-*` skills, on every host.
 ## Cost per merged goal
 
 ```sh
-python3 <installed-sigma>/skills/sigma-loop/scripts/phase_report.py cost --all .sdlc
+python3 <installed-sigma>/skills/sigma-loop/scripts/phase_report.py cost --all .sdlc [--batch <name>]
 ```
 
-A read-only report from this machine's journal: what each merged goal cost, and the priced total,
-merged goals and average per complete goal for each host. `--by goal|host|model` prints one breakdown;
-`--window N` keeps goals merged in the last N days. It needs `journal.enabled: true`, writes nothing
+A read-only report from this machine's records: per merged goal the cost, `parks`, `send-backs` and
+`review rounds` (plan and code), then the priced total, merged goals and average per complete goal for
+each host. `--by goal|host|model` prints one breakdown; `--window N` keeps goals merged in the last N
+days; `--batch <name>` keeps one orchestrate batch and adds its supervising session. It writes nothing
 and calls no model or GitHub.
+
+**Which goals count.** A goal is merged when the journal or the action log says so: a `merge_observed`
+event, a `merged` record, or a `done` record together with a pull request sign. A goal the two cannot
+decide reads `unknown` with the reason. Without `journal.enabled: true` costs read unavailable, and the
+merged set and counters come from the action log.
 
 - **No price is guessed.** An attempt with no price (or partly priced, or a phase that started and
   never ended) counts as `unpriced` and is in no dollar total. A goal with no price reads
@@ -231,11 +237,33 @@ and calls no model or GitHub.
   start marker as stale and writes a second, unmeasured end, which marks the goal incomplete.
 - **An end without an `attempt_id`** takes a `spend` row of its goal and phase only when the input
   and output token counts match.
-- **Orchestrator spend is not included**; no meter for it exists.
 
-Measured on a 4-core Linux container with generated journals: 0.23 s for 10,000 rows and 1.4 s for
-100,000. It is one linear scan that holds every retained row in memory. Tested offline on written
-journals only; not run against a real project's journal.
+**Limits of the merged set and counters.**
+
+- This machine's records only; a log resumed in another container can be partial.
+- Counters are the records found, and pairing plan reviews and code reviews can undercount. The
+  figures are as of the read and may include work outside one batch.
+- Parks include dependency blocks. An unverified first test run reads as a pass, and a run that passed
+  with known flakes reads as a fail. A `post_review` unblock writes a passing verdict, so it counts as
+  a code review round.
+- A confirmed merge recorded first as parked because `source.complete()` raised (#1201), then as
+  `done`, reads `unknown` unless a `merged` or `merge_observed` record exists. A park followed by a
+  hand merge also reads `unknown`.
+- A `done` written before #232 could follow an armed, unmerged pull request. A `done` passes without
+  the merge read when the work record is missing.
+- A date taken from `done` is when it was observed, not when the merge happened.
+
+**The batch's supervising session.** `/sigma-orchestrate` records the session with
+`batch_state.py supervisor`; the report prices that session's Claude transcript (with its subagents)
+from the recorded start. Spend before the record (preflight) is not included. Goal sessions are
+separate sessions, so they are not in that transcript. A Codex supervisor shows tokens and no cost;
+Cursor reads unavailable. On a cloud supervisor, goals that ran in other containers have no record
+here and are listed as unavailable.
+
+Measured on a 4-core Linux container with generated journals, before the action log was read as well:
+0.23 s for 10,000 rows and 1.4 s for 100,000. The action logs and `--batch` are not timed. It is one
+linear scan that holds every retained row in memory. Tested offline on written records only; not run
+against a real project's journal or a real batch.
 
 ## Match the model to the goal (optional)
 
