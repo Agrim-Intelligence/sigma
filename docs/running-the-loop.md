@@ -228,7 +228,7 @@ Each phase runs via one of Sigma's own `sigma-*` skills, on every host.
 ## Cost per merged goal
 
 ```sh
-python3 <installed-sigma>/skills/sigma-loop/scripts/phase_report.py cost --all .sdlc [--batch <name>]
+python3 <installed-sigma>/skills/sigma-loop/scripts/phase_report.py cost --all .sdlc
 ```
 
 A read-only report from this machine's records: per merged goal the cost, `parks`, `send-backs`,
