@@ -72,10 +72,12 @@ def _resolve(dirs, env=CLAUDE, run=None, execpath=EXE):
 ], ids=["claude", "session-id-only", "no-marker", "codex", "forced-codex", "both-markers",
         "bad-override"])
 def test_only_a_claude_code_session_gets_the_type(dirs, env, expected):
+    assert _resolve(dirs) == NAME, "baseline: the untouched setup gets the type"
     assert _resolve(dirs, env) == expected
 
 
 def test_a_missing_definition_prints_nothing(dirs):
+    assert _resolve(dirs) == NAME, "baseline: the untouched setup gets the type"
     (dirs[1] / "agents" / "goal-worker.md").unlink()
     assert _resolve(dirs) == ""
 
@@ -88,6 +90,7 @@ def test_a_missing_definition_prints_nothing(dirs):
 ], ids=["no-file", "unreadable", "invalid-json", "not-utf8", "top-list", "key-absent",
         "not-an-object", "empty-object", "false", "string-true", "one", "null"])
 def test_the_key_is_opt_in_and_only_json_true_enables_it(dirs, content):
+    assert _resolve(dirs) == NAME, "baseline: the untouched setup gets the type"
     config = dirs[0] / "config.json"
     config.unlink()
     if content == "DIRECTORY":
@@ -107,11 +110,13 @@ def test_the_key_is_opt_in_and_only_json_true_enables_it(dirs, content):
     ("wrapper 2.1.300 (Claude Code)", ""),
 ])
 def test_the_version_must_be_known_and_new_enough(dirs, stdout, expected):
+    assert _resolve(dirs) == NAME, "baseline: the untouched setup gets the type"
     assert _resolve(dirs, run=_Run(stdout)) == expected
 
 
 @pytest.mark.parametrize("execpath", [None, "", "claude"], ids=["unset", "empty", "relative"])
 def test_an_unknown_binary_is_never_run(dirs, execpath):
+    assert _resolve(dirs) == NAME, "baseline: the untouched setup gets the type"
     run = _Run()
     env = {"CLAUDECODE": "1", "CLAUDE_CODE_VERSION": "9.9.9"}
     assert _resolve(dirs, env, run, execpath) == ""
@@ -125,6 +130,7 @@ def test_an_unknown_binary_is_never_run(dirs, execpath):
     _Run("9.0.0 (Claude Code)", code=1),
 ], ids=["missing-binary", "hang", "null-byte", "nonzero-exit"])
 def test_a_failed_version_probe_prints_nothing(dirs, run):
+    assert _resolve(dirs) == NAME, "baseline: the untouched setup gets the type"
     assert _resolve(dirs, run=run) == ""
 
 
@@ -156,9 +162,15 @@ def test_the_default_root_is_this_plugin(dirs):
     assert _module().resolve(dirs[0], env, run=_Run()) == NAME
 
 
+@pytest.mark.skipif(os.name != "posix", reason="shell script executable")
 @pytest.mark.parametrize("args", [[], ["no-such-sdlc"]], ids=["no-argument", "missing-dir"])
-def test_the_cli_prints_nothing_and_exits_zero(tmp_path, args):
+def test_the_cli_prints_nothing_and_exits_zero(dirs, tmp_path, args):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX", "SIGMA"))}
+    control = subprocess.run([sys.executable, str(SCRIPT), str(dirs[0])], cwd=tmp_path,
+                             env={**env, "CLAUDECODE": "1",
+                                  "CLAUDE_CODE_EXECPATH": _fake_claude(tmp_path, "2.1.248")},
+                             capture_output=True, text=True, timeout=30)
+    assert control.stdout.strip() == NAME, "control: the same script does print when it may"
     out = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=tmp_path, env=env,
                          capture_output=True, text=True, timeout=30)
     assert (out.returncode, out.stdout) == (0, "")
@@ -209,7 +221,9 @@ def test_the_dispatch_rule_is_stated(phrase):
     (True, {"CLAUDECODE": "1"}, "2.1.247", ""),
 ], ids=["enabled", "scrubbed-env", "key-false", "old-version"])
 def test_the_documented_command(tmp_path, enabled, env, version, expected):
-    [command] = [c for c in re.findall(r"`([^`\n]+)`", _section_1a()) if "goal_worker.py" in c]
+    commands = [c for c in re.findall(r"`([^`\n]+)`", _section_1a()) if "goal_worker.py" in c]
+    assert len(commands) == 1, "section 1a documents exactly one resolver command"
+    command = commands[0]
     command = command.replace("${CLAUDE_SKILL_DIR}", str(SKILL))
     (tmp_path / ".sdlc").mkdir()
     (tmp_path / ".sdlc" / "config.json").write_text(
@@ -219,6 +233,12 @@ def test_the_documented_command(tmp_path, enabled, env, version, expected):
     out = subprocess.run(["bash", "-c", command], cwd=tmp_path, env=full, capture_output=True,
                          text=True, timeout=30)
     assert (out.returncode, out.stdout.strip()) == (0, expected), out.stderr
+    if not expected:   # nothing printed means something only if the same command can print
+        (tmp_path / ".sdlc" / "config.json").write_text(json.dumps(ON), encoding="utf-8")
+        full.update(CLAUDECODE="1", CLAUDE_CODE_EXECPATH=_fake_claude(tmp_path, "2.1.248"))
+        control = subprocess.run(["bash", "-c", command], cwd=tmp_path, env=full,
+                                 capture_output=True, text=True, timeout=30)
+        assert control.stdout.strip() == NAME, control.stderr
 
 
 # --- the config key ---------------------------------------------------------------------------
@@ -226,7 +246,7 @@ def test_the_documented_command(tmp_path, enabled, env, version, expected):
 def test_the_template_ships_it_off_and_says_what_it_costs():
     template = json.loads((ROOT / "skills" / "sigma-init" / "templates" / "config.json.tmpl")
                           .read_text(encoding="utf-8"))
-    assert template["goal_worker"] == {"enabled": False}
+    assert template.get("goal_worker") == {"enabled": False}
     note = template["_goal_worker"]
     for phrase in ("enabled", "Claude Code", "cost more"):
         assert phrase in note, phrase

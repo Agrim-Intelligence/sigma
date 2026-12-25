@@ -54,12 +54,9 @@ def test_no_keys_a_plugin_agent_ignores():
         assert not _top_level(key), key
 
 
-def test_only_the_goal_worker_asks_for_one_hour():
-    assert _one_hour(AGENTS) == ["goal-worker.md"]
-
-
-def test_the_one_hour_scan_sees_a_second_definition(tmp_path):
-    """No phase definition exists today, so the scan's red control is planted here."""
+def test_only_the_goal_worker_asks_for_one_hour(tmp_path):
+    """No phase definition exists today, so the scan's red control is planted first."""
     (tmp_path / "goal-worker.md").write_text("experimental:\n  cacheTtl: 1h\n", encoding="utf-8")
     (tmp_path / "phase-x.md").write_text("experimental:\n  cacheTtl: 1h\n", encoding="utf-8")
     assert _one_hour(tmp_path) == ["goal-worker.md", "phase-x.md"]
+    assert _one_hour(AGENTS) == ["goal-worker.md"]
