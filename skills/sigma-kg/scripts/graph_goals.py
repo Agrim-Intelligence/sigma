@@ -87,8 +87,8 @@ def goals_line(data):
 
 
 def _goal(graph, number):
-    """The id of goal `number`, adding a node only if none is there."""
-    node_id = "Goal:%s#%d" % (graph.repo, number)
+    """The id of goal `number` (or a local goal id), adding a node only if none is there."""
+    node_id = "Goal:%s#%s" % (graph.repo, number)
     graph.nodes.setdefault(node_id, {"id": node_id, "type": "Goal", "name": str(number)})
     return node_id
 

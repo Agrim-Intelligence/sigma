@@ -1,303 +1,245 @@
-# Plan #2490: every decision is in the graph and attached
+# Plan #2490, slice 2: goal decisions are in the graph and attached
 
-Worktree: `.sdlc/work/2490`. Research: `.sdlc/research/2490.md`. Acceptance: `.sdlc/acceptance/2490.md`.
-ADR and PDR only; goal decisions join when #2484 lands. No model call, no network, nothing sent. No step commits.
+Worktree: `.sdlc/work/2490`. Research: `.sdlc/research/2490.md` (section "Slice 2"). Acceptance: `.sdlc/acceptance/2490.md`, unchanged.
+Slice 1 (ADR and PDR, PR #2536) is merged. This slice adds only goal decisions (#2484).
+No model call, no network, nothing sent, nothing written except `graph.py build --out`. No step commits.
 No test is skipped, disabled or quarantined.
 
 ## Governing decisions
 
-None: `decisions.py binding` returned 0 accepted records (research).
+None: `decisions.py binding` returned 0 accepted records (slice 1 research). Re-run it before implementing.
 
 ## Design
 
-### One home for the rule
-`decisions.py` gains `link_report(repo_root, sdlc_dir, tracked=None)` (owner: the record format). It lists record files,
-parses them, resolves every `applies_to` and `supersedes` item once, and returns the records (with resolved targets and
-`unplaced`), the faults `(clause, reason, record paths, item, message)` and a note. Clause 4 is its own pure function,
-`supersession_faults(records)`, over parsed records only, so the gate can run it on the merge base too. `graph.py` (build, status, check) and `work.py`
-only consume it: matching stays in `_path_matches` / `_unmatchable`. `tracked` is `{path: blob id}`; `graph.py` passes its
-own hardened `ls-files`, the default runs `git -c core.fsmonitor=false ls-files -s -z`. No facts cache, so the parser
-fingerprint (BR-2) does not change: record files are few and are read each time.
+### What is read
+- **Local records:** `state/decision-outbox/*.json` under the MAIN checkout's `.sdlc` (on by default, git-ignored).
+- **Tracked store:** `<store_dir>/*.json`, including `archive-<year>.json`, under the VIEW's `.sdlc` (opt-in, default
+  `decisions`), as ADRs are read from the view. An uncommitted store record in the main checkout is therefore not seen
+  from a goal worktree. `store_dir` comes from the main checkout's config.
+- Names starting `_` and names not ending `.json` are not records. Files are read whether or not `decision_log` or
+  `rulebook` is on. `decision_store._all` is not reused: it is inert when closed and drops unreadable files.
 
-`sdlc_dir` is always the owning checkout's `.sdlc`, never the view's: `graph.py check [DIR]`, `build` and `status`
-pass `Checkout(DIR).main / ".sdlc"` (where `build` already reads loader names), and `work.py` passes its own. Records
-and tracked files come from the view; config and the feature registry come from that `sdlc_dir`.
+### One owner
+`decision_record.report(outbox_sdlc, store_sdlc, goals_dirs, bound)` returns records, faults and a note, with the fault
+shape of `decisions.link_report`. Listing is separate from parsing, so the count does not depend on the parser.
+`decisions.link_report` is not changed.
 
-### The four clauses
-| Clause | Fails when | Record named |
-| --- | --- | --- |
-| 1 | a file in a record folder is not read as a record: misnamed, not a regular file, unreadable, or over the 1 MiB read cap | that file |
-| 2 | the record declares nothing: `applies_to` absent, empty, a block scalar, or no frontmatter | that record |
-| 3 | a declared item resolves to nothing: `path:` matching no tracked file; `feature:` not in the registry; an item that can never match; `<prefix>:` with an empty value, whatever the prefix (`path:`, `foo:`, `:`) | that record |
-| 4 | status `superseded` with no `accepted`, `superseded` or `deprecated` record declaring `supersedes` it; or `supersedes` naming a missing id, itself or the other kind; or, from a declarer that is not `proposed`, a target that is not `superseded` | the superseded record, or the declarer and its target |
+**One record per id. Which copy wins:** loose tracked file, then tracked archive entry (lowest year first), then local
+outbox copy. The losing copies are not judged.
 
-A clause-1 file is judged by clause 1 only. Clause 3 is not applied to `superseded` or `deprecated` records.
-A supersede declaration is **valid** when its target is a record that was read, of the declarer's kind, and not the
-declarer. An ADR and a PDR may share a stem: the same kind wins. `foo:value` (unknown prefix) can never match; `foo:`
-(empty value) is faulted by the row above. Neither changes what binds: `_item_applies` is untouched.
+### Id shape
+A record id is what `decision_store.new_id` writes: `[0-9]{8}T[0-9]{6}-[0-9a-f]{8}`. A loose file whose stem does not
+match (or an archive not named `archive-[0-9]{4}.json`) is still one record, but its name appears nowhere: node
+`GoalDecision:<repo>/file/<first 16 hex of sha256(name)>`, printed as `<folder>/<unrecognised:hash>`, no edge (an
+evidence path would carry the name). An archive entry with a bad id is `<archive>/file/<index>`.
 
-Pass with no records prints `no decision records exist`. Cannot tell (bad config, unreadable folder, a folder leaving
-the checkout, `git ls-files` failing) is never a pass.
+### The goal a record names (normalised in the reader; the writers are not changed)
+Real writers store what they were given (`gate_hold._log_park`, `handoff.py:669`, `decisions.py record`): an int, a
+number as text, `#12`, a local goal id, or a goal file path.
 
-### How an item resolves (the graph's `governs` edges)
-| Item | Target | Fault if missing |
-| --- | --- | --- |
-| `everything` | `Repo:<repo>` | never |
-| `path:<glob>` | every matching tracked file that has a `File` node | clause 3 (no tracked file matches) |
-| `feature:<name>` | `Feature:<repo>/<name>`, the unit in the owning checkout's registry (case-folded, registry spelling) | clause 3; with no registry folder it goes to `Repo` and is not judged |
-| `contract:<name>`, bare component name | `Repo:<repo>` | never (nothing to resolve against); counted in `unresolved` as `decision_contract` / `decision_component` |
+| `issue` | Reads as |
+| --- | --- |
+| positive int, `12`, `#12` (1 to 9 digits, no leading zero) | GitHub goal 12 |
+| `[0-9]{4,}-[A-Za-z0-9_-]{1,80}`, bare, or as `<id>.md` or `<...>/goals/<id>.md` | that local goal id |
+| 4 or more digits with a leading zero (`0001`) | local goal id |
+| `null` | repository-wide |
+| anything else (prose, spaces, `owner/repo#1`, bool, missing key) | unusable |
 
-Every record with no resolved target gets `governs` to `Repo`. `unplaced: true` is set for a record failing clause 1, 2 or
-3, never for one that merely fell back.
+A local id enters the graph only when a goal file for it exists, so a record cannot put a sentence-like slug there.
 
-`governs` edges go only to `File` nodes that exist: a tracked symlink, submodule or other path `_scan` skips counts as
-existing for clause 3 but gets no edge (a record matching only such paths falls back to `Repo`).
+### Node and edges
+- Node `GoalDecision:<repo>/<id>`, `name` = id; `how`; `date`; and `unplaced`, `unread`, `incomplete` where true.
+- **Schema-valid under every fault:** a bad or missing `how` is omitted and `incomplete` set; `date` is omitted unless
+  the first 10 characters of `time` fully match `YYYY-MM-DD`.
+- **No `choice`, `reason`, `rule_id`, `answer`, `area` or `origin`, and no raw `issue` text.**
+- A usable goal: `decided_in` to `Goal:<repo>#<id>`. `graph_goals._goal` formats with `%d` today and raises on a local
+  id; it becomes `%s` of `str(id)`. `graph_query.py:511` already splits the id as text.
+- Repository-wide: `governs` to `Repo`, placed. Failing clause 1, 2 or 3: `unplaced`, `governs` to `Repo`.
+- Evidence: `doc`, the record file's path, line 1, blob of its bytes. A path that cannot be an evidence path gives no edge.
 
-The registry is read with `feature_registry.read(feature_registry.registry_dir(sdlc_dir))`, which merges the shards
-over the index; compare with `feature_registry.unit_key` on both sides. A worktree copy may be stale and is not read.
+### The four clauses for a goal decision
+| Clause | Fails when |
+| --- | --- |
+| 1 | not read as a record: (a) a symlink or not a regular file; (b) a loose file over 1 MiB; (c) not a JSON object (decode error, `ValueError`, `RecursionError`); (d) stem not the id shape; (e) `id` differs from the stem; (f) `how` not `autonomous`, `human`, `imported`; (g) an archive that is not `{"records": [...]}`; (h) an archive entry that is not an object with a well-shaped id |
+| 2 | `issue` unusable (table above) |
+| 3 | a local goal id with no goal file in the main checkout's or the view's `.sdlc/goals/`. A GitHub number is never judged (no network) |
+| 4 | not asked: the format has no `supersedes` and no status, and nothing writes one. ADR and PDR keep clause 4 |
 
-A `supersedes` edge is emitted only for a valid declaration from a declarer that is not `proposed`, to a target whose
-status is `superseded`. A cross-kind, self or missing target gets no edge (`sysgraph.py` rejects a cross-kind edge and
-`build` would exit 1); it is a clause-4 fault.
-The Repo edge never satisfies clause 2 (clause 2 reads the declaration, not the edges).
+A bad `time` is not a fault. A fault message never quotes record content.
 
-### Nodes
-`ADR:<repo>/<stem>` / `PDR:<repo>/<stem>` for a file with a record name; `Repo:<repo>` only when a decision exists.
-A misnamed file is `<KIND>:<repo>/file/<full file name>`: `record()` strips `.md`, and the full name alone would still
-give a file `2026-01-01-a` the id of `2026-01-01-a.md`, so the `file/` segment keeps the two apart. Names are escaped
-before they enter an id, a node or output: control, unprintable and undecodable bytes as `\xNN` (other unprintable
-characters as `\uNNNN`), a backslash doubled. An id over the 500-character limit is cut and ends in a hash of the raw
-name. Matching against tracked and diff paths uses the raw name. A file whose name needed escaping gets its node and no
-edge, since no evidence `file` can name it. **Every file in a record folder
-gets a node** (every non-dot entry but `README.md`, as lint lists them), even one that cannot be read (`unread: true`,
-`unplaced: true`, clause 1). A missing or invalid required attribute is omitted and the node gets `incomplete: true`;
-text over 2,000 characters is cut. `sysgraph.py` then does not require an absent attribute on an `incomplete` node
-(present values are still checked). `status: superseded` is kept only when a `supersedes` edge is emitted to the node;
-a record that declares it without one has `status` omitted, `no_successor: true` (and `incomplete: true` where status
-is required, the PDR).
-Evidence: `source: doc`, record path, line of the declaring key, the record's blob id; an unreadable untracked entry has
-no bytes, so it gets the node and no edge.
+### Cannot tell (exit 2 in `check`; `goal decisions: cannot tell: <why>` in `build` and `status`)
+- `config.json` exists and is unreadable, not JSON or not an object (absent means defaults).
+- `.sdlc/state`, the outbox or the store folder is a symlink.
+- A record folder that exists cannot be listed.
+- A yearly archive over the memory bound. **The 1 MiB cap does not apply to archives**: the bound is
+  `graph._budget() // graph.PARSE_COST` (half of available memory, over 100), passed in as `bound`. No memory reading,
+  with an archive present, is also cannot tell. It is never reported as a fault of the records.
 
-### Commands
-- `graph.py check [DIR]`: exit 0 pass, 1 faults (one line each: `clause N: <ADR|PDR> <path>: <why>`), 2 usage or cannot
-  tell. Needs git only: no `fcntl`, Python 3.10, memory reading or store, and not `knowledge_graph.enabled`.
-  DIR picks the view; config and registry come from the owning checkout's `.sdlc` (above).
-- `graph.py build`: adds the nodes and edges; prints `decision files: N  nodes: M` and the unplaced list. A record fault
-  never changes its exit code. Cannot tell prints `decisions: cannot tell: ...` and builds the rest.
-- `graph.py status`: prints the same count and one line per unplaced decision (never truncated), before any early
-  return about the store; still writes nothing. Cannot tell prints the same line and the store report follows.
-- All three catch `decisions.CannotTell` (with `architecture_doc.Refusal` and `OSError`), never a traceback, taking the
-  classes from the one `decisions` module object `graph.py` loaded (`_load` does not cache: a second load has another
-  class).
+The reader is wrapped so that no `ValueError`, `OSError` or `RecursionError` escapes as a traceback.
 
-### The gate (`work.py pr`)
-New `_decision_link_refusal(sdlc_dir, rec, run)` beside the two record gates. `pr()` has already returned on a dirty
-worktree (`git status --porcelain`), so the files read are HEAD's and the gate has no uncommitted case.
-1. No file in any record folder of the worktree: return None, no `git` call through `run`.
-2. Touched records = diff `<remote>/<base>...HEAD`, `--no-renames`.
-3. A fault blocks (`REFUSED:`, nothing pushed) when it names a touched record, or when it is a clause-4 fault that the
-   merge base does not have. So removing a `supersedes:` line or deleting a successor is refused although the faulted
-   record is untouched. The base side is `supersession_faults` over `decisions._read_folder` at
-   `git merge-base <remote>/<base> HEAD`; faults are the same when reason, record paths and item are equal. It is read
-   only when the branch touches a record folder and a clause-4 fault names no touched record.
-4. Every other fault is printed to stderr as a warning. A renamed governed file (clause 3) lands here.
-5. Cannot tell: refuse when the branch touches a record folder (or the diff itself fails), warn otherwise.
-An enforcement-table row states its conditions: `work.py pr` only; a hand-opened PR or a later push is not checked.
+### Command output
+- `build` and `status` add `goal decisions: N  nodes: M` (`status`: `goal decisions: N`) only when `N > 0`, then
+  `unplaced: GoalDecision <path> (clause n)`. ADR and PDR lines do not change.
+- `check`: `clause N: GoalDecision <path>: <why>`, counted toward exit 1. `no decision records exist` prints only when
+  both kinds are empty.
+- `graph_query.py`: `Cited.untracked` includes `GoalDecision`.
+
+### Gate (design section 4: a bad link is refused in the pull request that adds it)
+Tracked store records are on branches, so `work.py pr` checks them. `_decision_link_refusal` also runs `report` on the
+worktree's tracked store (no outbox), with goal folders from the worktree and the main checkout:
+- A fault on a loose record the branch added or changed refuses.
+- A fault in a changed archive refuses only if the same (clause, id) is not at the merge base (read with `git show`);
+  a fold moves old records and must not block on them. Other faults warn.
+- Cannot tell refuses a branch that touches the store folder and warns otherwise.
+- No `*.json` in the worktree's store: no `run` call, as today. **Local outbox records are never read by the gate.**
+
+The refusal is added inside the existing function, so the enforcement table keeps one entry with a longer `mechanism`.
 
 ## Choices the design leaves open (state these in the PR body)
-
-1. Bare component names and `contract:` items are never clause-3 faults; they attach to the repository node.
-2. `feature:` is judged against the owning checkout's `.sdlc/features/`, and not judged where that folder does not
-   exist. A unit that exists only on a goal branch reads as missing.
-3. New optional frontmatter `supersedes:` (one id, a comma list or a block list). Existing `superseded` records without a
-   successor declaring it make `graph.py check` fail until the key is added. This is a change to the record format;
-   no ADR is drafted for it, so the PR body must put it to the reviewer as a choice.
-4. A `proposed` record's `supersedes` only has to name an existing record of its kind, so a goal can draft one without
-   editing the accepted record it would replace.
-5. Clause split: nothing declared is clause 2; a declared item that resolves to nothing (including one that can never
-   match) is clause 3.
-6. `superseded` and `deprecated` records are exempt from clause 3.
-7. Clause 1 means "Sigma cannot read this file as a record"; the file still gets a node so the counts always agree.
-8. `work.py pr` blocks for records the branch added or changed, and for clause-4 faults that are new since the merge
-   base; everything else is a warning. Bare `check` still exits 1. No CI line is documented, because bare `check` there would block unrelated pull requests.
-9. `proposed` records are checked like accepted ones.
-10. sysgraph 1.1 gains the `incomplete` exemption (no version bump).
-11. `check` is not added to `decisions.py lint`, doctor or the `/sigma-kg` skill page.
+The six open questions in the research file, each resolved as its recommendation.
 
 ## Files
-- `skills/sigma-loop/scripts/decisions.py`: `link_report`, `supersession_faults`, `supersedes` reader, tracked-file
-  default, name escaping.
-- `skills/sigma-init/scripts/architecture_doc.py`: `record_entries` factored from `_check_record_folder`; lint the `supersedes` key.
-- `skills/sigma-kg/scripts/graph.py`: nodes, edges, `check`, status and build lines, usage text.
-- `skills/sigma-kg/scripts/sysgraph.py`: the `incomplete` exemption.
-- `skills/sigma-loop/scripts/work.py`: the gate, the shared touched-records diff, its enforcement row.
-- `docs/enforcement.md` (generated), `docs/knowledge-graph.md`, `docs/architecture-doc.md`, `docs/system-graph.md`, `CHANGELOG.md`.
-- `tests/test_decision_links.py` (new), `tests/test_decision_link_gate.py` (new), `tests/test_sysgraph.py`, `tests/test_architecture_doc.py`.
+
+| File | Change |
+| --- | --- |
+| `skills/sigma-loop/scripts/decision_record.py` | add `report()`, id shape and goal normalisation |
+| `skills/sigma-kg/scripts/graph.py` | call it, add nodes and edges, pass the bound, print lines, join `check` |
+| `skills/sigma-kg/scripts/graph_goals.py` | `_goal` accepts a local goal id |
+| `skills/sigma-kg/scripts/graph_query.py` | `GoalDecision` in the untracked citation set |
+| `skills/sigma-loop/scripts/work.py` | `_decision_link_refusal` also judges the tracked store |
+| `docs/enforcement.md` | the `_decision_link_refusal` row also names tracked goal records |
+| `tests/test_goal_decision_graph.py` | new |
+| `docs/knowledge-graph.md`, `docs/system-graph.md`, `docs/decision-rulebook.md`, `docs/architecture-doc.md` | what is read, clause table, what stays out, what `pr` refuses |
+| `skills/sigma-kg/SKILL.md`, `CHANGELOG.md` | one entry each |
 
 ## Tasks
 
-Run tests with `$HOME/.sigma-venv312/bin/python -m pytest <selector>` from the worktree. Each step: write the test, see it
-fail for the stated reason, write the least code, see it pass.
+Each task: write the failing tests, run `$HOME/.sigma-venv312/bin/python -m pytest <selector>`, see them fail for the
+stated reason, write the minimal code, see them pass. Fixtures are throwaway git repositories (harness as in
+`tests/test_decision_links.py`); no test touches the real outbox. Every test that is not marked `pin:` first asserts
+that the `GoalDecision` node, fault or refusal it is about exists, so it is red before the code.
 
-### T1. sysgraph exemption
-1. `tests/test_sysgraph.py::test_incomplete_node_may_omit_required_attributes`: a PDR with `incomplete: true` and no
-   `must_not` validates; the same without the flag does not; with the flag and `status: "bogus"` does not.
-2. Change `_check_attributes`. Done: that test and all of `tests/test_sysgraph.py` pass.
-
-### T2. Listing rule and `supersedes` lint
-1. `tests/test_architecture_doc.py::test_lint_refuses_a_bad_supersedes_value` (documented `lint <dir>` gesture): empty
-   value, a non-record-name item, and a good list that passes.
-2. Factor `record_entries(base, folder)` (name, path, problem); add the finding. Done: whole file passes unchanged.
-
-### T3. `link_report` and `graph.py check` (`tests/test_decision_links.py`, real git, real CLI child)
-1. One test per row of the control table below, each asserting exit 1, **the exact set of clause numbers** printed
-   (only the planted one) and the record's path. Each fixture also asserts exit 0 once repaired.
-2. `test_check_with_no_records_passes_and_says_so` (exit 0, the sentence); `test_check_cannot_tell_is_not_a_pass`
-   (bad config, `decisions_dir` = ADR folder, unreadable folder: exit 2); `test_check_url_system_root_says_adrs_not_read`;
-   `test_check_needs_no_fcntl_or_store` (in process, `_require_fcntl` raising; no `.sdlc/state` created);
-   `test_check_runs_no_planted_fsmonitor`.
-   Also `test_a_unit_only_in_the_root_registry_resolves` (real goal worktree, the unit only in the root's
-   `.sdlc/features/`, written in another case: `check` from the worktree exits 0), and
-   `test_an_empty_value_under_any_prefix_is_clause_3` (`foo:`, `path:`).
-3. `test_a_renamed_governed_file_names_the_record` (`git mv`, one non-ASCII path): clause 3 naming the record.
-4. Implement in `decisions.py`, wire `check` in `graph.py`.
-
-### T4. Graph nodes, build and status (same test file)
-1. `test_graph_holds_one_node_per_decision_file`: good, unplaced, misnamed, symlink, untracked and no-frontmatter files;
-   node count equals an `os.listdir` count made by the test; `build` exit 0; `sysgraph.py validate` on `--out` is clean.
-   Also `test_misnamed_twin_gets_its_own_node` (`2026-01-01-a` beside `2026-01-01-a.md`: two nodes) and
-   `test_a_control_character_name_builds_escaped` (a newline and `\x01` in misnamed files: `build` exit 0, validate
-   clean, `status` prints the escaped name on one line). The non-UTF-8 case is asserted on the escape function with a
-   surrogate-escaped string everywhere, and in the same CLI test where the filesystem accepts the name (macOS may
-   refuse to create it; the test does not skip).
-2. `test_a_file_hidden_from_the_parser_fails_clause_1`: in process, make the parse step return nothing for one path;
-   `check` names it under clause 1 and the node is marked `unread`.
-3. `test_unplaced_decision_is_kept_marked_and_listed_by_status`: status with the store absent and present, and it writes
-   nothing; 21 unplaced records are all listed.
-4. `test_hostile_records_still_build`: PDR without `must_not`, status outside the enum, 2,001-character statement,
-   BOM, `superseded` with no successor (node has `no_successor`, no `status`), self-`supersedes`: build exit 0.
-   Also `test_a_cross_kind_supersedes_builds_without_an_edge`: a PDR declaring `supersedes` a superseded ADR, and the
-   reverse: `build` exit 0, validate clean, no `supersedes` edge, target marked `no_successor`, `check` clause 4; with
-   an ADR and a PDR of one stem, the edge joins the declarer's own kind.
-5. `test_governs_and_supersedes_edges`: each row of the resolution table; a `path:` glob that also matches a
-   symlink and a submodule gets edges to the `File` nodes only; no edge or node at all with no records; two builds
-   byte-identical.
-   Also `test_build_and_status_report_cannot_tell` (bad config: the `cannot tell` line, no traceback; `build` still
-   builds the rest).
-6. Implement in `graph.py`. Done: this file and all of `tests/test_graph.py` pass.
-
-### T5. The gate (`tests/test_decision_link_gate.py`, fixtures as in `tests/test_adr_pr_refusal.py`)
-1. `test_a_branch_adding_a_dead_link_is_refused_and_nothing_is_pushed` (through `work.pr`, `ls-remote` empty).
-2. `test_a_branch_renaming_a_governed_file_warns_and_pushes` (through `work.pr`; stderr names the record; pushed).
-3. `test_an_unrelated_goal_passes_with_an_old_broken_link`.
-4. `test_cannot_tell_refuses_only_a_branch_that_touches_records`; `test_no_record_files_costs_no_run_call`.
-   `test_removing_a_supersedes_line_is_refused` and `test_deleting_a_successor_is_refused` (through `work.pr`). The
-   successor in both is `deprecated`, so `_adr_record_refusal` allows the change and the refusal seen is this gate's;
-   the faulted target is untouched. The unrelated-goal test (3) also carries an old clause-4 fault.
-5. Implement, add the enforcement row, regenerate `docs/enforcement.md`. Done: also `tests/test_enforcement_table.py`,
-   `tests/test_adr_pr_refusal.py`, `tests/test_decision_records.py`, `tests/test_decisions.py` pass.
-
-### T6. Docs and changelog
-- `docs/knowledge-graph.md`: decisions in the local graph, `check` with its exit codes and clauses, limits (bare names and
-  `contract:` not judged, edges = records x matched files, hand-opened PRs), remove "no decisions" from the limits line.
-  The command is written in the same `<installed-sigma>` form as the two beside it.
-- `docs/architecture-doc.md`: the `supersedes` key row, how to supersede (set the old status and add the key), what a
-  rename does, the `work.py pr` row in the "what refuses" table.
-- `docs/system-graph.md`: `Repo:<repo>`, `Feature:<repo>/<name>`, the `file/` id of a misnamed record, `unplaced`,
-  `unread`, `incomplete`, `no_successor`.
-- `CHANGELOG.md`: one bullet under `## Unreleased` with a "Before you upgrade" sentence (old superseded records fail
-  `check`; lint now validates `supersedes`) and what was not run (macOS, Windows, Cursor, Codex, live GitHub). No version
-  bump: acaf58d added only an Unreleased bullet.
-
-### T7. Proof
-- Run the control table; record each red in the evidence.
-- Gesture from the docs: `python3 skills/sigma-kg/scripts/graph.py check` in this checkout must print
-  `no decision records exist` and exit 0; then in a scratch repo plant one fault per clause and see exit 1.
-- Measure `check` and `build` wall time on a scratch repo with 100 records, `path:` items, about 3,600 and 36,000 files;
-  put the numbers, and the records x items x files ceiling, in the docs. Not measured means say so.
-- Selectors to run: the four test files, `tests/test_graph.py`, `tests/test_script_help.py`,
-  `tests/test_enforcement_table.py`, `tests/test_no_network_in_core.py`, `tests/test_unattended_isolation.py`,
-  `tests/test_doc_links.py`, `tests/test_doc_claims.py`, `tests/test_documented_gestures.py`; then
-  `python3 tools/readiness/write_surface.py check . docs/launch/write-surface.json`. The full suite is `loop.py verify`.
+1. `graph_goals._goal` and the reader: listing, id shape, clause 1, copy precedence, archive bound.
+2. Goal normalisation, clauses 2 and 3, using records written by the real writers.
+3. Graph nodes and edges, schema validity, no free text, main and view roots.
+4. `check`, `status`, `build` lines and every cannot-tell case.
+5. `graph_query` citation.
+6. `work.py` gate.
+7. Docs and changelog; run `$HOME/.sigma-venv312/bin/python -m pytest tests/test_doc_links.py tests/test_doc_claims.py tests/test_documented_gestures.py tests/test_enforcement_table.py`.
 
 ## Break-each-clause controls
 
-Break one thing, see the named test red, restore. Every row is a separate run.
+The tests of the five review controls (fold key, entry with no id, file name, merge-base caps, 1a before the open) are only listed here:
+`## Tests` holds at most 25 selectors.
+
+Break one at a time, run, record the red test, restore.
 
 | Guard | Break | Red in |
 | --- | --- | --- |
-| clause 1 name | accept any file name | misnamed test |
-| clause 1 regular file | drop the lstat check | symlink test, directory test |
-| clause 1 readable, cap | treat read failure as empty; drop the cap | unreadable test, oversize test |
-| clause 1 isolation | run clauses 2 and 3 on unread records | exact-clause-set assertion |
-| clause 2 | drop it | empty list, no frontmatter tests |
-| clause 2 vs fallback | judge clause 2 from the edges | same tests |
-| clause 3 path | always resolve | dead `path:`, dead item beside a live one, rename |
-| clause 3 feature | always resolve; judge with no registry | missing-unit test; no-registry pass test |
-| clause 3 unmatchable, empty value | drop each; fault only known prefixes | brace glob test; `path:` and `foo:` empty-value tests |
-| owning registry | read the view's `.sdlc/features/`; compare without the fold | root-only unit test |
-| clause 3 exemption | exempt nothing; exempt `proposed` too | superseded-with-dead-path pass test; proposed dead-path fail test |
-| clause 4 no successor | drop; let a `proposed` declarer count | two successor tests |
-| clause 4 missing id, self, other kind | drop each | three tests |
-| clause 4 target not superseded | drop; apply to `proposed` declarers | accepted-declarer test; proposed-draft pass test |
-| `everything`, `contract:`, bare name | judge them | `applies_to: kafka` pass test and siblings |
-| cannot tell | return "none" | exit-2 test |
-| node per file | build nodes from parsed records only | node-count test |
-| hidden parser | skip the clause-1 comparison | hidden-file test |
-| status listing | print after the store early return; cap the list | status tests |
-| supersedes edge: target status | always emit; never omit status | build-validate and hostile tests |
-| supersedes edge: same kind | drop it; let the other kind win a shared stem | cross-kind test |
-| supersedes edge: self, proposed declarer | drop each | self-`supersedes` marker assertion; proposed-only successor marker assertion |
-| `no_successor` marker | never set it | hostile and cross-kind tests |
-| misnamed id | build it from `record()`'s id; drop `file/`; drop the escape | twin test; twin test; control-character test |
-| edges to existing nodes | emit for every tracked match | symlink and submodule edge test |
-| cannot tell in build, status | stop catching it | build-and-status cannot-tell test |
-| sysgraph exemption | remove it; exempt every node | T1, existing required-attribute tests |
-| gate touched filter | block all faults; block no touched fault | rename and unrelated tests; refused test |
-| gate new clause 4 | warn on every untouched fault; block every clause 4 | removed-line and deleted-successor tests; unrelated test |
-| gate cannot tell | always warn; always refuse | cannot-tell test, both halves |
-| gate no-records shortcut | drop it | no-run-call test |
-| gate placement | move after the push | `ls-remote` assertion |
+| 1a symlink | follow it | `test_clause_1_unreadable_file_is_named_and_kept` |
+| 1b size | drop the cap | same, oversized case |
+| 1c parse | skip unparseable files; separately, stop catching `RecursionError` | same |
+| 1d stem shape | accept any stem | `test_unrecognised_file_name_never_reaches_output` |
+| 1e id equals stem | drop it | `test_clause_1_id_differs_from_file_name` |
+| 1f `how` | accept any value | `test_clause_1_bad_how` |
+| 1g, 1h archive | skip a bad archive; separately, skip a bad entry | `test_clause_1_unreadable_archive` |
+| 2 unusable | accept any `issue` | `test_clause_2_unusable_issue` |
+| 2 `#N` and path forms | drop each form in turn | `test_issue_forms_from_real_writers_are_normalised` |
+| 2 `null` | treat as a fault | `test_null_issue_is_repository_level_and_placed` |
+| 3 lookup | never fail | `test_clause_3_missing_local_goal` |
+| 3 view goals folder | read the main one only | same, goal file only on the branch |
+| 3 scope | judge numbers too | `test_github_number_is_never_judged` |
+| local edge | restore `%d` | `test_local_goal_id_gets_decided_in_edge` |
+| count | build records from parsed files only | `test_node_count_equals_record_count_with_one_hidden` |
+| precedence | drop dedupe; separately, reverse each pair of the order | `test_one_node_per_id_and_which_copy_wins` |
+| archive bound | apply 1 MiB to archives | `test_large_yearly_archive_is_read` |
+| schema | keep a bad `how`; separately, a non-ISO date | `test_fragment_with_every_fault_validates` |
+| no free text | copy `choice`; separately, raw `issue` | `test_no_record_text_reaches_the_fragment` |
+| roots | read the outbox from the view; separately, the store from main | `test_tracked_store_is_read_from_the_view_and_outbox_from_main` |
+| cannot tell | remove each case in turn (config, three symlinks, listing, archive bound) | `test_cannot_tell` |
+| no-records line | judge ADR and PDR only | `test_records_present_never_print_no_records` |
+| gate touched | block nothing; separately, block every fault; separately, skip the merge-base comparison | `test_work_pr_refuses_a_bad_tracked_record` |
+| gate fold key | key a loose odd-named file by its path; separately, key an odd entry by its content | `test_work_pr_lets_a_real_fold_move_a_file_with_a_non_standard_name` |
+| gate entry with no id | key every one alike | `test_work_pr_tells_two_entries_without_an_id_apart` |
+| gate file name | drop the not-UTF-8 check | `test_work_pr_refuses_a_store_file_name_that_is_not_utf_8` |
+| merge-base size caps | drop the cap; separately, fetch every loose blob whatever its size | `test_the_merge_base_store_is_read_within_the_size_caps` |
+| 1a before the open | drop the `lstat` check (without `O_NOFOLLOW`, as on Windows) | `test_clause_1_symlink_is_named_where_open_cannot_refuse_one` |
+| gate outbox | read the outbox in the gate | `test_work_pr_never_blocks_on_a_local_record` |
+| citation | leave `GoalDecision` out | `test_query_reports_untracked_record_citation` |
+
+After the unit breaks, run the documented gesture `python3 skills/sigma-kg/scripts/graph.py check .` on a planted
+fixture and see exit 1; and `work.py pr` in the gate fixture and see `REFUSED:`.
 
 ## Scale and recovery
-Cost is records x `applies_to` items x tracked files, about 2 million `fnmatch` calls for 100 records of 3 items here
-(estimate until T7 measures it); 10x in both dimensions is 100x that, the named ceiling. Edges grow with matched files and
-stay under `build`'s memory check. The gate's base read adds one `ls-tree` and one `cat-file` per record folder, linear
-in records, and only in the case of step 3. Nothing is stored, so recovery is running the command again.
+
+One read and one parse per record on every `build`, `status`, `check`, and on `pr` for the tracked store. Measured
+2026-12-24 (Linux, 4 cores, Python 3.13.18, warm cache, 1 KB records, read + parse + blob hash, two runs): 1,000 in
+0.015 s, 10,000 in 0.086 s, 100,000 in 0.88 s. Node and edge assembly, archive parsing and cold cache: not measured;
+measure with 10,000 records before the PR. Unplaced lines are not truncated. Nothing prunes the outbox (doctor warns
+at 5,000). A year's archive grows without limit and ends in "cannot tell" at the memory bound; say so in the docs.
+Recovery: no cache and no new state; the next run re-reads.
 
 ## Reuse
-- RU-1: `record()` stays the parser; `link_report` builds on it and `_applies_to`'s list reading serves `supersedes` too.
-- RU-2: `record_folders` locates both folders, URL note included.
-- RU-3: `_path_matches`, `_path_glob`, `_unmatchable` decide clause 3 and the edges.
-- RU-4: `_check_record_folder`'s listing becomes `record_entries`, shared by lint and `link_report`.
-- RU-5: `sysgraph._check_supersession` is left as the fragment backstop; T4 runs `validate` on every supersession fixture.
-- RU-6: the diff and path unquoting in `_adr_record_refusal` become one helper used by both gates.
-- RU-7: `Graph._edge` and `fragment` assemble the decision edges; the facts store is not used.
-- RU-8: `status` gains the decision lines; `_scan` supplies the file list.
-- Also: `feature_registry.read(registry_dir(sdlc_dir))` (`feature_registry.py:626`, `:245`) and its `unit_key` fold
-  answer `feature:`; no second reader of `.sdlc/features/` is written. `decisions._read_folder` reads the merge-base
-  records for the gate.
+
+- RU-1: parser and fault shape, `skills/sigma-loop/scripts/decisions.py`: fault shape reused; the Markdown parser does not apply.
+- RU-2: record folder lookup: not used; goal records have their own store and outbox folders.
+- RU-3: `applies_to` matching: not used; a goal record has none.
+- RU-5: supersession agreement: not used; a goal record has no `supersedes`.
+- RU-4: record enumeration: its rule (list before parsing) is followed; the Markdown lister does not read JSON.
+- RU-6: branch-touched records, `work._branch_paths` and `_as_record_paths`: reused for the tracked store.
+- RU-7: graph assembly, `skills/sigma-kg/scripts/graph.py`: extended, no cache.
+- RU-8: unplaced lines in `status`, `skills/sigma-kg/scripts/graph.py`: extended.
+- `graph_goals._goal`, `graph.goal_of` id rule, `decision_store.settings`, `decision_record.OUTBOX`: reused.
+- Run `python3 skills/sigma-loop/scripts/reuse.py brief .sdlc "2490" plan` and cite any remaining RU id it lists.
 
 ## Test map
-- AC-1: `tests/test_decision_links.py`
-- AC-2: `tests/test_decision_links.py`
-- AC-3: `tests/test_decision_link_gate.py`
-- AC-4: `tests/test_decision_links.py`
-- AC-5: `tests/test_decision_links.py`
+
+- AC-1: `tests/test_goal_decision_graph.py::test_clause_1_unreadable_file_is_named_and_kept`
+- AC-2: `tests/test_goal_decision_graph.py::test_unplaced_is_kept_and_listed_by_status`
+- AC-3: `tests/test_goal_decision_graph.py::test_renamed_governed_file_names_no_goal_decision` (asserts the ADR or PDR is named and `pr` is not refused), with the slice 1 rename test
+- AC-4: `tests/test_goal_decision_graph.py::test_node_count_equals_record_count_with_one_hidden`
+- AC-5: `tests/test_goal_decision_graph.py::test_no_records_passes_and_says_so` pin; `test_records_present_never_print_no_records` is its control
 
 ## Tests
-- `tests/test_decision_links.py`
-- `tests/test_decision_link_gate.py`
-- `tests/test_sysgraph.py::test_incomplete_node_may_omit_required_attributes`
-- `tests/test_architecture_doc.py::test_lint_refuses_a_bad_supersedes_value`
+
+- `tests/test_goal_decision_graph.py::test_clause_1_unreadable_file_is_named_and_kept`
+- `tests/test_goal_decision_graph.py::test_clause_1_id_differs_from_file_name`
+- `tests/test_goal_decision_graph.py::test_clause_1_bad_how`
+- `tests/test_goal_decision_graph.py::test_clause_1_unreadable_archive`
+- `tests/test_goal_decision_graph.py::test_unrecognised_file_name_never_reaches_output`
+- `tests/test_goal_decision_graph.py::test_clause_2_unusable_issue`
+- `tests/test_goal_decision_graph.py::test_issue_forms_from_real_writers_are_normalised`
+- `tests/test_goal_decision_graph.py::test_null_issue_is_repository_level_and_placed`
+- `tests/test_goal_decision_graph.py::test_clause_3_missing_local_goal`
+- `tests/test_goal_decision_graph.py::test_github_number_is_never_judged`
+- `tests/test_goal_decision_graph.py::test_local_goal_id_gets_decided_in_edge`
+- `tests/test_goal_decision_graph.py::test_unplaced_is_kept_and_listed_by_status`
+- `tests/test_goal_decision_graph.py::test_node_count_equals_record_count_with_one_hidden`
+- `tests/test_goal_decision_graph.py::test_one_node_per_id_and_which_copy_wins`
+- `tests/test_goal_decision_graph.py::test_large_yearly_archive_is_read`
+- `tests/test_goal_decision_graph.py::test_fragment_with_every_fault_validates`
+- `tests/test_goal_decision_graph.py::test_no_record_text_reaches_the_fragment`
+- `tests/test_goal_decision_graph.py::test_tracked_store_is_read_from_the_view_and_outbox_from_main`
+- `tests/test_goal_decision_graph.py::test_cannot_tell`
+- `tests/test_goal_decision_graph.py::test_records_present_never_print_no_records`
+- `tests/test_goal_decision_graph.py::test_no_records_passes_and_says_so` pin: the base already passes with no records
+- `tests/test_goal_decision_graph.py::test_work_pr_refuses_a_bad_tracked_record`
+- `tests/test_goal_decision_graph.py::test_work_pr_never_blocks_on_a_local_record` pin: the base gate never reads the outbox
+- `tests/test_goal_decision_graph.py::test_renamed_governed_file_names_no_goal_decision` pin: slice 1 already names the ADR or PDR; asserts that name and an unrefused `pr`
+- `tests/test_goal_decision_graph.py::test_query_reports_untracked_record_citation`
 
 ## Risks
-- A `path:` record drafted before its code exists is refused at `pr` (choice 9).
-- A `feature:` unit later removed from the registry, or an unreadable registry shard, reads as gone.
-- The owning checkout's `.sdlc/features/` may itself be behind the default branch, so a new unit can read as missing
-  until it is pulled; the same commit can then check differently on two machines.
-- Hand-opened pull requests, where records are usually accepted, are not checked.
-- `sdlc:in-progress` #2484 may touch `decisions.py`; not fetched.
+
+- A local record fault turns `check` red on that machine only; CI, which has no outbox, stays green. State it in the docs.
+- A tracked record with a prose goal is refused at `pr`; its owner edits `issue` in the record.
+- Two machines on one commit build different graphs (different local records), as they already do for goal files.
+- A fixture that runs as root cannot make a folder unlistable by mode; inject the listing error instead.
 
 ## Done when
-Every AC maps to a passing test, every control row has been seen red, the selectors in T7 pass and `loop.py verify` is green.
+
+- `$HOME/.sigma-venv312/bin/python -m pytest tests/test_goal_decision_graph.py tests/test_decision_links.py tests/test_decision_link_gate.py tests/test_graph.py tests/test_sysgraph.py tests/test_decision_records.py tests/test_no_network_in_core.py` passes.
+- The configured verify command passes.
+- `python3 tools/readiness/write_surface.py check . docs/launch/write-surface.json` passes.
+- `tests/test_decision_link_gate.py` and `tests/test_enforcement_table.py` pass.
+- Each control above was seen red under its own break.
+- `graph.py build`, `status` and `check` were run end to end on this repository, output in the PR body.

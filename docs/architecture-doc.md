@@ -179,7 +179,7 @@ empty and a conflict quotes a sentence that is in the record; a model judges whe
 | `phase_report.py end research` | a missing or wrong answer; a `conflicts` answer also parks the goal for its owner |
 | `phase_report.py start plan` / `start implement` | a missing answer or a `conflicts` answer |
 | `work.py record-plan-review` (approving) | the plan or the reviewer omits an id (`--review-output <file>` on subagent and inline routes), any conflict, unreadable records |
-| `work.py pr` (links) | a record the branch adds or changes fails `graph.py check`; a supersession fault the merge base does not have; a branch touching a record folder that cannot be judged |
+| `work.py pr` (links) | a record the branch adds or changes fails `graph.py check`; a supersession fault the merge base does not have; a branch touching a record folder that cannot be judged; the same for tracked goal decisions |
 | `work.py pr` | an applicable id, diff paths included, answered in neither dossier nor plan; any conflict; with `gates.plan_review`, an id the recorded review did not answer; an unfetchable default branch |
 
 `reuse.py check-plan` names the plan's missing ids earlier. `decisions.py check <goal> [--stage
@@ -258,6 +258,11 @@ Not checked:
 **Links.** `graph.py check` ([clauses](knowledge-graph.md#decision-records-in-the-graph)) says which records point
 at nothing. Renaming a governed file makes a `path:` item dead: `work.py pr` warns and pushes, and a person updates
 the record. A record the branch adds or changes must pass the check.
+
+The same holds for the [goal decisions](knowledge-graph.md#goal-decisions-in-the-graph) in the tracked store
+(`.sdlc/<store_dir>/`): one the branch adds or changes with a fault refuses the PR. A fault in a changed
+`archive-<year>.json` refuses only if the merge base does not already have it, since archiving moves old records. To
+repair one, correct the field the message names (usually `issue`). The git-ignored local log never blocks a PR.
 
 **Where a record lives.** A decision about one service is recorded in that service repository. A
 decision that crosses services is recorded centrally, in the system repository.

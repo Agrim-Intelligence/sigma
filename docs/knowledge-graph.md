@@ -102,7 +102,8 @@ A graph of one git checkout, built from its own files with no model and no netwo
 [system graph fragment](system-graph.md): files, Python functions and classes, imports, the modules loader
 functions name, the paths each plan's `## Files` section names (`planned`) and the code each research
 record's reuse table marks `reuse` or `extend` (`reused`), and every ADR and PDR file with what it governs and
-supersedes ([below](#decision-records-in-the-graph)). Those edges cite a file, a line, that file's
+supersedes ([below](#decision-records-in-the-graph)), and every [goal decision](#goal-decisions-in-the-graph) with
+the goal it was made in. Those edges cite a file, a line, that file's
 git blob id and HEAD's commit time. It also holds [goals and what they changed](#goals-and-what-they-changed),
 whose edges cite a commit id or an issue URL. It does not need
 `knowledge_graph.enabled`. Besides your own commands, `reuse.py candidates`
@@ -282,7 +283,7 @@ and `status` lists every one. A file whose name needed escaping (control or unde
 | 4 | a `superseded` record that no `accepted`, `superseded` or `deprecated` record `supersedes`; a `supersedes` naming a missing id, itself or the other kind; or a decided record superseding one that is not `superseded` |
 
 Exit 0 pass (with no record files it prints `no decision records exist`), 1 one line per fault
-(`clause N: <ADR|PDR> <path>: <why>`), 2 usage or cannot tell (bad config, a folder that cannot be listed or
+(`clause N: <ADR|PDR|GoalDecision> <path>: <why>`), 2 usage or cannot tell (bad config, a folder that cannot be listed or
 leaves the checkout, git failing). `work.py pr` refuses only what the branch broke
 ([what refuses](architecture-doc.md#decision-records)).
 
@@ -304,6 +305,55 @@ records; 3,771 edges, 38 MiB peak); at 36,000 files `check` took 5.1 to 5.2 s an
 (0.7 s with no records; 36,820 edges, 127 MiB). `work.py pr` runs the same check when the repository holds a
 record. 1,000 records or 360,000 files were not run; linear extrapolation puts ten times both at about 100 times
 the 36,000-file figure.
+
+### Goal decisions in the graph
+
+`build`, `status` and `check` also read every goal decision, whether or not `decision_log` or `rulebook.records` is on:
+
+- the [local decision log](decision-rulebook.md#local-decision-log), `.sdlc/state/decision-outbox/*.json` of the
+  **main** checkout (git-ignored, on by default);
+- the tracked store, `.sdlc/<store_dir>/*.json` and its `archive-<year>.json` files, of the checkout DIR is in, as ADRs
+  are. `store_dir` comes from the main checkout's config. An uncommitted store record in the main checkout is not seen
+  from a goal worktree.
+
+Names that start with `_` or do not end in `.json` are not records. Each record is one `GoalDecision` node. Where one id
+is in several places, one copy counts and the others are not judged: the loose tracked file, then the archive of the
+lowest year, then the local copy. A record that names a goal has a `decided_in` edge to it; any other governs `Repo`.
+
+**No text of a record enters the graph**: not `choice`, `reason`, `rule_id`, `answer`, `area`, `origin` or the raw
+`issue`. A file written with `--out` holds a record's id, `how`, date and goal, and on its edge the path of the record
+file and the git blob hash of the **whole** file, `choice` and `reason` included. Whoever holds that file cannot read the
+text, but can test a guess at it: if a local record's other fields are known and its text is short or predictable, the
+right guess gives the same hash. Do not pass on an `--out` file built with local records if that matters. A local goal's
+id includes its slug (`0001-x`), which also enters the graph, but only when that goal's file exists. A file whose name is not a record id is shown as `<folder>/<unrecognised:hash>` with no edge. (If git tracks that file it is also a
+`File` node under its own name, like any tracked file.)
+
+A goal is named by a number, `12` or `#12`, a local goal id (`0001-x`) or its goal file (`.sdlc/goals/0001-x.md`).
+
+| Clause | Fails for a goal decision when |
+| --- | --- |
+| 1 | it is not read as a record: a symlink or not a regular file, unreadable, over 1 MiB, not a JSON object, not named as a record id, an `id` that differs from the file name, a `how` that is not `autonomous`, `human` or `imported`; an archive that is not `{"records": [...]}`, or an entry in it that is not an object with a record id |
+| 2 | its `issue` is missing or names no goal. `null` means the whole repository and passes |
+| 3 | it names a local goal with no file in `.sdlc/goals/` of the main checkout or of DIR. A GitHub number is never judged: that would need the network |
+| 4 | not asked: a goal decision records no supersession and no status |
+
+`build` and `status` print `goal decisions: N` (`build` adds `nodes: M`) and list every unplaced one, only where there
+is one. `check` prints `goal decisions: N  faults: F` and counts its faults toward exit 1. It exits 2 with
+`goal decisions: cannot tell: <why>` when the config is unreadable, `.sdlc/state`, the local log or the store is a
+symlink, a folder cannot be listed, or a yearly archive is larger than one 200th of the available memory (or memory
+cannot be read). `build` and `status` print that line and go on.
+
+Limits. A fault in a local record turns `check` red on that machine only: CI has no local log, and `work.py pr` never
+reads it ([what `pr` refuses](architecture-doc.md#decision-records)). For the same reason two machines on one commit can
+build different graphs. To repair a record, edit the named field, or delete the file. Nothing prunes the local log, and
+a year's archive grows without limit until it ends in "cannot tell" at the memory bound. Every unplaced record is
+printed, never truncated.
+
+Nothing is cached: each run reads and parses every record once. Measured on 2026-12-24 (Linux
+container, 4 cores, 15 GiB, Python 3.13.18, warm file cache, two runs, a checkout of two files): 10,000 local records of
+about 0.9 KB took `check` 0.3 s (32 MiB) and `build` 0.6 s (62 MiB peak); 100,000 took 2.1 s (117 MiB) and 5.3 s (382 MiB).
+With no record they took 0.1 s. An archive of 10,000 records (9.2 MB) took 0.1 s and 0.4 s; one of 100,000 (92 MB) was
+over the 82 MB bound of that machine and gave "cannot tell". A cold file cache was not measured.
 
 ### The store
 
@@ -329,7 +379,7 @@ reports `locked` while a build holds the store exclusively, or holds it without 
   other code in a fixed table (`LANGUAGES` in `graph.py`): shell, PowerShell, JavaScript, TypeScript, Go, Rust,
   Java, Kotlin, Scala, Ruby, PHP, C, C++, C#, Swift, Objective-C, Lua, Perl, R, SQL and `.pyi`. A file with any
   other extension, or none, is not counted there, even if it is code (`.vue`, `.dart` or a script with no
-  extension). No `calls` or `tested_by` edges or goal decisions yet.
+  extension). No `calls` or `tested_by` edges yet.
 - Imports are resolved from the source text: beside the file, then the checkout root, then the standard
   library, then the only path that ends that way; a package wins over a module of the same name. When `X` in
   `from X import name` is found, `name` is looked for only inside `X`. `sys.path` changes are not followed.
