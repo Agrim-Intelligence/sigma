@@ -367,6 +367,7 @@ def aggregate(rows, stem, since=None, parse_ts=None, logs=None, bad=None, only=N
     return {
         "unknown": unknown,
         "missing": [goal for goal in only if goal not in ever] if only is not None else [],
+        "listed": None if only is None else len(only),
         "counters": {goal: ({name: (None, bad[goal], False) for name in counters([], None)}
                             if goal in bad else counters(mine.get(goal, []), logs.get(goal)))
                      for goal in by_goal},
@@ -442,9 +443,12 @@ def lines(report, by, retention_days, window, unreadable, journal_on, bad_logs=0
     if skipped:
         out.append(f"warning: {skipped} goals.json entries without an integer goal number skipped")
     incomplete = f" (incomplete: {len(missing)} batch goal(s) have no merge record)" if missing else ""
-    nothing = bool(missing) and not goals
-    out.append("merged goals: unavailable (no batch goal has a merge record on this machine)"
-               if nothing else f"merged goals: {len(goals)}{incomplete}")
+    no_ids = bool(skipped) and report["listed"] == 0       # every entry was skipped
+    nothing = no_ids or (bool(missing) and not goals)
+    why = ("no goals.json entry has an integer goal number" if no_ids
+           else "no batch goal has a merge record on this machine")
+    out.append(f"merged goals: unavailable ({why})" if nothing
+               else f"merged goals: {len(goals)}{incomplete}")
     if missing:
         named = [f"{goal} ({unknown[goal]})" if goal in unknown else goal
                  for goal in sorted(missing, key=_goal_order)]
@@ -468,7 +472,8 @@ def lines(report, by, retention_days, window, unreadable, journal_on, bad_logs=0
               "be partial"]
     if not journal_on:
         return out + ["priced total: unavailable (journal off)"] + spend + footer
-    total = "unavailable" if nothing else _money(report["total"])
+    total = ((f"unavailable ({why})" if no_ids else "unavailable") if nothing
+             else _money(report["total"]))
     return out + [
         f"priced total: {total}{incomplete}",
         f"mixed-host goals: {report['mixed']}",

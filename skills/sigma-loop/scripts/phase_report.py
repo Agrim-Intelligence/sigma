@@ -451,7 +451,7 @@ def assistant_turn(raw_line):
         return None
     try:
         obj = json.loads(raw_line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or obj.get("type") != "assistant":
         return None
@@ -842,27 +842,33 @@ def scan_transcript_models(slug, worktree_prefix, rates, home=None):
 
 
 def _codex_rollout(session_id, home=None):
+    """The one exact rollout of `_codex_rollout_matches`, else None."""
+    matches = _codex_rollout_matches(session_id, home=home)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _codex_rollout_matches(session_id, home=None):
     """Find one exact rollout, using a UUIDv7's creation date for the normal bounded lookup.
 
     Codex places rollouts under a local-calendar date, which can differ by one day from the UUID's
     UTC date. Only UUIDv7 IDs permit this bounded lookup; older ID forms return unavailable rather
-    than scan an unbounded session history. Ambiguous restored copies are refused.
+    than scan an unbounded session history. Ambiguous restored copies are refused by the caller.
     """
     if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", session_id):
-        return None
+        return []
     roots = [root for root in codex_sessions_roots(home) if root.is_dir()]
     if not roots:
-        return None
+        return []
     pattern = f"rollout-*{session_id}.jsonl"
     matches = []
     uuid7 = re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}", session_id)
     if not uuid7:
-        return None
+        return []
     millis = _uuid7_millis(session_id)
     try:
         day = datetime.datetime.fromtimestamp(millis / 1000, datetime.timezone.utc).date()
     except (OverflowError, ValueError):
-        return None
+        return []
     for offset in (-1, 0, 1):
         local_day = day + datetime.timedelta(days=offset)
         for sessions in roots:
@@ -870,7 +876,7 @@ def _codex_rollout(session_id, home=None):
             matches.extend(path for path in folder.glob(pattern)
                            if path.stem == f"rollout-{session_id}"
                            or path.stem.endswith(f"-{session_id}"))
-    return matches[0] if len(matches) == 1 else None
+    return matches
 
 
 _CODEX_AGENT_ID = re.compile(
@@ -952,7 +958,21 @@ def codex_request_usage(obj):
     return None, None, None
 
 
-def find_codex_token_totals(since_ts, home=None, session_id=None):
+def _codex_claims_usage(obj):
+    """The stream a rollout row claims to carry usage for, readable or not, else None. A
+    `token_count` whose `info` is null carries none (rate-limit and session-start events)."""
+    kind, payload = obj.get("type"), obj.get("payload")
+    if kind == "token_usage_record":
+        return "record"
+    if kind == "token_count":
+        return "legacy"
+    if (kind == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count"
+            and payload.get("info") is not None):
+        return "event"
+    return None
+
+
+def find_codex_token_totals(since_ts, home=None, session_id=None, report=None):
     """Count one Codex rollout's request deltas at or after the phase start.
 
     Modern rollouts write both `token_usage_record.payload.usage` and `event_msg` token_count for
@@ -969,7 +989,12 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
     from the chosen stream, `{"model" (None when unknown), "ts" (norm_ts string), the five raw
     fields, "split_reported"}`. The rows are returned, never written to the ledger. The
     cross-stream refusal still compares only (tokens_in, tokens_out, count).
+
+    `report` (#2520), when a dict is passed, is filled for one rollout found: `why` (the reason,
+    with a None return) or `unreadable` (usage rows missing from a returned total). The return
+    value does not depend on it.
     """
+    report = {} if report is None else report
     rollout = _codex_rollout(session_id, home=home)
     if rollout is None:
         return None
@@ -979,15 +1004,30 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
                for kind in ("record", "event", "legacy")}
     current_model = None
     previous_event = None
+    bad = {kind: 0 for kind in streams}
+    garbled = undated = 0
     try:
         with open(rollout, "r", encoding="utf-8", errors="replace") as fh:
             for raw_line in fh:
                 try:
                     obj = json.loads(raw_line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    garbled += bool(raw_line.strip())
                     continue
                 if not isinstance(obj, dict):
+                    garbled += 1
                     continue
+                ts, claim = obj.get("timestamp"), _codex_claims_usage(obj)
+                if not isinstance(ts, str):
+                    if claim:
+                        bad[claim] += 1
+                    else:
+                        undated += 1
+                elif norm_ts(ts) >= since_norm:
+                    report["activity"] = True
+                    if claim and _codex_usage_pair(codex_request_usage(obj)[1],
+                                                   modern=claim != "legacy") is None:
+                        bad[claim] += 1
                 payload = obj.get("payload") or {}
                 if not isinstance(payload, dict):
                     continue
@@ -996,7 +1036,6 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
                     if isinstance(model, str) and model:
                         current_model = model
                     continue
-                ts = obj.get("timestamp")
                 if not isinstance(ts, str) or norm_ts(ts) < since_norm:
                     continue
                 kind, usage, info = codex_request_usage(obj)
@@ -1029,6 +1068,7 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
                 if not current_model:
                     stream["unknown"] += 1
     except OSError:
+        report["why"] = "rollout unreadable"
         return None
 
     def refusal_key(stream):
@@ -1036,6 +1076,7 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
 
     if (streams["record"]["count"] and streams["event"]["count"]
             and refusal_key(streams["record"]) != refusal_key(streams["event"])):
+        report["why"] = "the rollout's two usage streams disagree"
         return None
     for kind in ("record", "event", "legacy"):
         stream = streams[kind]
@@ -1047,7 +1088,19 @@ def find_codex_token_totals(since_ts, home=None, session_id=None):
                 totals["unknown_model_turns"] = stream["unknown"]
             totals["split_reported"] = stream["split"]
             totals["requests"] = stream["rows"]
+            # the two modern streams duplicate each other: count only what no stream covers
+            report["unreadable"] = max(streams[k]["count"] + bad[k] for k in streams) - stream["count"]
             return totals
+    if any(bad.values()):
+        report["why"] = f"{max(bad.values())} usage row(s) unreadable"
+    elif garbled:
+        report["why"] = f"{garbled} rollout line(s) unreadable"
+    elif undated:
+        report["why"] = f"{undated} row(s) with unreadable timestamps"
+    elif report.get("activity"):
+        report["why"] = "no token usage recorded since this session's start"
+    else:
+        report["why"] = "no turns since this session's start"
     return None
 
 
@@ -2807,7 +2860,8 @@ def _cost_logs(sdlc_dir):
             with open(path, "rb"):
                 pass
             logs[path.stem] = actionlog.read_goal(sdlc_dir, path.stem)
-        except (OSError, ValueError, TypeError):    # TypeError: its sort met a non-string `ts`
+        # TypeError: its sort met a non-string `ts`; RecursionError: a line nested too deeply
+        except (OSError, ValueError, TypeError, RecursionError):
             bad[path.stem] = "action log unreadable"
     return logs, bad
 
@@ -2828,6 +2882,22 @@ def _batch_goals(batch_dir):
 _AS_READ = "(as of this read; includes any unrelated work of that session)"
 
 
+def _unreadable_lines(path):
+    """Lines that are no JSON object, or an assistant turn without a readable timestamp."""
+    count = 0
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except (ValueError, RecursionError):
+                obj = None
+            count += not isinstance(obj, dict) or (
+                obj.get("type") == "assistant" and not get_str(obj, "timestamp"))
+    return count
+
+
 def _claude_supervisor(session, since, rates):
     """(token and cost text, why unavailable) for one Claude session, main file and subagents."""
     main_file = find_claude_main_transcript(session)
@@ -2840,11 +2910,10 @@ def _claude_supervisor(session, since, rates):
     except OSError:
         unlistable += 1
     total = {"tokens_in": 0, "tokens_out": 0, "unpriced_turns": 0, "unreadable_turns": 0}
-    cost, unreadable, turns = None, 0, 0
+    cost, unreadable, turns, garbled = None, 0, 0, 0
     for path in paths:
         try:
-            with open(path, "rb"):            # price_transcript reads an unopenable file as empty
-                pass
+            garbled += _unreadable_lines(path)  # price_transcript reads an unopenable file as empty
         except OSError:
             unreadable += 1
             continue
@@ -2859,6 +2928,9 @@ def _claude_supervisor(session, since, rates):
     if not turns:
         if unreadable or unlistable:
             return None, "transcript unreadable"
+        if garbled:
+            return None, ("transcript has no readable turn since this session's start: "
+                          f"{garbled} unreadable line(s)")
         return None, ("no turns since this session's start" if paths
                       else "no transcript for this session on this machine")
     gaps = [f"{count} {what}" for count, what in (
@@ -2874,13 +2946,17 @@ def _claude_supervisor(session, since, rates):
 
 
 def _codex_supervisor(session, since):
-    if _codex_rollout(session) is None:
-        return None, "no transcript for this session on this machine"
-    totals = find_codex_token_totals(since, session_id=session)
+    matches = len(_codex_rollout_matches(session))
+    if matches != 1:
+        return None, (f"ambiguous: {matches} rollout files match this session" if matches
+                      else "no transcript for this session on this machine")
+    report = {}
+    totals = find_codex_token_totals(since, session_id=session, report=report)
     if totals is None:
-        return None, "no turns since this session's start"
+        return None, report["why"]
+    gap = report["unreadable"]
     return (f"tokens {totals['tokens_in']} input (includes cached), {totals['tokens_out']} out | "
-            "cost unavailable"), None
+            "cost unavailable" + (f" (incomplete: {gap} usage row(s) unreadable)" if gap else "")), None
 
 
 def _supervisor_lines(batch_dir):

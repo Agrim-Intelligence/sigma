@@ -45,3 +45,12 @@
 {"actor": "agent", "goal": "2520", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-25T06:05:01.649Z"}
 {"actor": "loop", "agent_id": "a22cddac3e8971b46", "cost": "unavailable", "goal": "2520", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-25T06:46:29.772Z", "verified": "transcript"}
 {"actor": "agent", "goal": "2520", "kind": "agent_done", "phase": "implement", "result": "review findings fixed, 948 related passed", "role": "phase", "thread": "main", "ts": "2026-12-25T06:46:30.123Z"}
+{"actor": "loop", "goal": "2520", "kind": "phase", "phase": "review", "state": "start", "thread": "main", "ts": "2026-12-25T06:46:49.903Z"}
+{"actor": "agent", "goal": "2520", "kind": "agent_dispatch", "model": "off", "phase": "review", "role": "phase", "thread": "main", "ts": "2026-12-25T06:46:50.759Z"}
+{"actor": "loop", "agent_id": "a8d3d48bea37f1c2e", "goal": "2520", "host": "claude", "kind": "verdict", "phase": "review", "route": "subagent", "thread": "main", "ts": "2026-12-25T07:01:25.174Z", "verdict": "send-back", "verified": "transcript"}
+{"actor": "loop", "agent_id": "a8d3d48bea37f1c2e", "cost": "unavailable", "goal": "2520", "kind": "phase", "phase": "review", "state": "end", "thread": "main", "ts": "2026-12-25T07:01:25.414Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2520", "kind": "agent_done", "phase": "review", "result": "send-back: codex supervisor", "role": "phase", "thread": "main", "ts": "2026-12-25T07:01:25.706Z"}
+{"actor": "loop", "goal": "2520", "kind": "phase", "phase": "implement", "state": "start", "thread": "main", "ts": "2026-12-25T07:01:27.006Z"}
+{"actor": "agent", "goal": "2520", "kind": "agent_dispatch", "model": "off", "phase": "implement", "role": "phase", "thread": "main", "ts": "2026-12-25T07:01:27.332Z"}
+{"actor": "loop", "agent_id": "a22cddac3e8971b46", "cost": "unavailable", "goal": "2520", "kind": "phase", "phase": "implement", "state": "end", "thread": "main", "ts": "2026-12-25T07:08:09.480Z", "verified": "transcript"}
+{"actor": "agent", "goal": "2520", "kind": "agent_done", "phase": "implement", "result": "codex findings fixed, 1052 related passed", "role": "phase", "thread": "main", "ts": "2026-12-25T07:08:09.804Z"}

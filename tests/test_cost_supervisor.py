@@ -196,6 +196,12 @@ def test_missing_record_or_transcript_reads_unavailable_not_zero(tmp_path):
     _transcript(tmp_path, [_turn("m", "2026-12-09T00:00:00Z", tokens_in=1)])
     _batch(sdlc, records=[_record()])
     assert _one(tmp_path) == f"{SUP} {SID}: unavailable (no turns since this session's start)"
+    main = _project(tmp_path) / f"{SID}.jsonl"
+    stamped = _turn("m", "2026-12-10T00:00:01Z") | {"timestamp": 5}
+    for text in ("garbage\n[]\n", json.dumps(stamped) + "\n{\n", "[" * 100_000 + "\n{\n"):
+        main.write_text(text)
+        assert _one(tmp_path) == (f"{SUP} {SID}: unavailable (transcript has no readable turn "
+                                  "since this session's start: 2 unreadable line(s))"), text[:40]
 
 
 def test_unpriced_turn_marks_the_session_incomplete(tmp_path):
@@ -276,6 +282,11 @@ def test_batch_goals_with_no_local_record_are_named_and_total_incomplete(tmp_pat
         assert f"merged goals: 1{incomplete}" in out and f"priced total: $3.50{incomplete}" in out
         assert ("merge state unknown on this machine (not counted): 4 (awaiting merge)") in out, by
         assert len(_sup(out)) == 1, by
+    _batch(sdlc, ("3", True))                                # no entry names a goal number
+    out = _run(tmp_path)
+    why = "unavailable (no goals.json entry has an integer goal number)"
+    assert f"merged goals: {why}" in out and f"priced total: {why}" in out
+    assert "warning: 2 goals.json entries without an integer goal number skipped" in out
     _batch(sdlc, (3, 4))
     out = _run(tmp_path)
     assert "merged goals: unavailable (no batch goal has a merge record on this machine)" in out
@@ -302,3 +313,53 @@ def test_codex_session_shows_tokens_and_cost_unavailable(tmp_path):
     assert _sup(out) == [f"{SUP} {sid}: tokens 800 input (includes cached), 80 out | "
                          f"cost unavailable since {SINCE} {TAIL}"]
     assert "priced total: $4.75" in out                     # never added to the goals' total
+
+    at, early = "2026-12-10T00:00:01Z", "2026-12-09T00:00:00Z"
+    unavailable = f"{SUP} {sid}: unavailable (%s)"
+    good, bad = event(at, 500, 0, 50), event(at, "lots", 0, 1)
+
+    def modern(kind, payload, ts=at):
+        return {"type": kind, "timestamp": ts, "payload": payload}
+
+    def info(value):
+        return modern("event_msg", {"type": "token_count", "info": value})
+
+    record = modern("token_usage_record", {"usage": {"input_tokens": 1, "output_tokens": 1}})
+    other = info({"last_token_usage": {"input_tokens": 2, "output_tokens": 2}})
+    activity = modern("response_item", {"type": "message"})
+    for rows, why in (
+            ([bad, bad], "2 usage row(s) unreadable"),
+            ([event(5, 1, 0, 1)], "1 usage row(s) unreadable"),
+            ([modern("token_usage_record", "lots")], "1 usage row(s) unreadable"),
+            ([info("lots")], "1 usage row(s) unreadable"),
+            ([modern("response_item", {}, ts=5)], "1 row(s) with unreadable timestamps"),
+            ([activity, info(None)], "no token usage recorded since this session's start"),
+            ([modern("turn_context", {"model": "m"})],
+             "no token usage recorded since this session's start"),
+            ([record, other], "the rollout's two usage streams disagree"),
+            ([event(early, "lots", 0, 1), info(None) | {"timestamp": early}],
+             "no turns since this session's start")):
+        _jsonl(rollout, rows)
+        assert _one(tmp_path) == unavailable % why, rows
+    for text in ("garbage\n[]\n", "[" * 100_000 + "\n{\n"):
+        rollout.write_text(text)
+        assert _one(tmp_path) == unavailable % "2 rollout line(s) unreadable"
+
+    def total(tokens_in, out, gap=""):
+        return (f"{SUP} {sid}: tokens {tokens_in} input (includes cached), {out} out | "
+                f"cost unavailable{gap} since {SINCE} {TAIL}")
+
+    one_bad = " (incomplete: 1 usage row(s) unreadable)"
+    for rows, line in (([good, bad], total(500, 50, one_bad)),
+                       ([good, info(None)], total(500, 50)),
+                       # the other stream covers a malformed record row: nothing is missing
+                       ([modern("token_usage_record", {}), other], total(2, 2)),
+                       ([modern("token_usage_record", {})] * 2 + [other], total(2, 2, one_bad))):
+        _jsonl(rollout, rows)
+        assert _one(tmp_path) == line, rows
+    _jsonl(rollout.with_name(f"rollout-y-{sid}.jsonl"), [good])
+    assert _one(tmp_path) == unavailable % "ambiguous: 2 rollout files match this session"
+    rollout.with_name(f"rollout-y-{sid}.jsonl").unlink()
+    rollout.unlink()
+    rollout.symlink_to(rollout)                              # open() fails, even as root
+    assert _one(tmp_path) == unavailable % "rollout unreadable"

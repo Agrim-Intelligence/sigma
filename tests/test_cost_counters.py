@@ -170,13 +170,16 @@ def test_park_or_fail_after_a_pull_request_reads_state_unknown(tmp_path):
             # a sign AFTER the last done is no sign for that done
             "14": c + [_recorded("done"), _gate("post_review")],
             # a sign before a last result that is not done does not merge the goal
-            "15": c + [_recorded("review"), _recorded("review")]}
+            "15": c + [_recorded("review"), _recorded("review")],
+            # only a park after the LAST sign before done stops the merge
+            "16": c + [_gate("post_review"), _recorded("parked"), _gate("post_review"),
+                       _recorded("done")]}
     rows = [_jgate("9", "post_review", "pass"), _jgate("10", "merge", "pass"),
             _jgate("11", "post_review", "pass"), _jgate("12", "post_review", "pass"),
             R._merge("12")]
     logs["10"] = c
     out = _run(tmp_path, rows=rows, logs=logs)
-    assert _listed(out) == ["7", "12", "13"]
+    assert _listed(out) == ["7", "12", "13", "16"]
     assert _unknown(out) == ", ".join([
         "1 (last recorded parked)", f"2 ({between})", "3 (last recorded failed)",
         f"4 ({between})", "5 (pull request sign, no recorded result)",
@@ -290,11 +293,15 @@ def test_first_verify_is_the_first_real_run(tmp_path):
 
 def test_a_non_string_stamp_makes_only_that_goal_unreadable(tmp_path):
     bad = [_a("claimed"), _a("recorded", result="done") | {"ts": 5}]
-    out = _run(tmp_path, rows=[R._merge("1"), R._merge("2")],
+    sdlc = tmp_path / ".sdlc" / "state" / "log"             # a line too deeply nested to parse
+    sdlc.mkdir(parents=True)
+    (sdlc / "3.jsonl").write_text("[" * 100_000 + "\n")
+    out = _run(tmp_path, rows=[R._merge("1"), R._merge("2"), R._merge("3")],
                logs={"1": bad, "2": [_a("claimed")] + DONE})
+    assert set(_counters(out, "3").values()) == {"unavailable (action log unreadable)"}
     assert set(_counters(out, "1").values()) == {"unavailable (action log unreadable)"}
     assert _counters(out, "2")["parks"] == "0"
-    assert "warning: 1 action log file(s) unreadable; counters are incomplete" in out
+    assert "warning: 2 action log file(s) unreadable; counters are incomplete" in out
 
 
 def test_symlinked_or_missing_log_reads_unavailable_with_reason(tmp_path):
