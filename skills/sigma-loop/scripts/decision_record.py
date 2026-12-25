@@ -520,8 +520,8 @@ def _blank_record(path, file, rid, name, archived=False):
 class _Reader:
     """Collects records and faults; one record per id, the first one offered wins."""
 
-    def __init__(self, goals_dirs, bound, digest):
-        self.goals_dirs, self.bound, self.digest = goals_dirs, bound, digest
+    def __init__(self, goals_dirs, bound, blob_of):
+        self.goals_dirs, self.bound, self.blob_of = goals_dirs, bound, blob_of
         self.records, self.faults, self.seen = [], [], set()
         self._cap = self._goals = None
 
@@ -553,7 +553,7 @@ class _Reader:
             return self._fault(one, 1, "unread", "not read as a record: %s" % exc)
         except _OverCap:
             return self._fault(one, 1, "unread", "not read as a record: over the %d-byte read cap" % RECORD_CAP)
-        one["blob"] = self.digest(data) if self.digest else None
+        one["blob"] = self.blob_of(data) if self.blob_of else None
         if not known:
             return self._fault(one, 1, "name", "not read as a record: the file is not named <record id>.json")
         body = _json_object(data)
@@ -578,7 +578,7 @@ class _Reader:
             why = str(exc)
         except _OverCap:
             raise CannotTell("%s is over what this machine's free memory allows (%d bytes)" % (file, self._cap))
-        blob = self.digest(data) if self.digest and data is not None else None
+        blob = self.blob_of(data) if self.blob_of and data is not None else None
         if data is not None:
             body = _json_object(data)
         entries = body.get("records") if body else None
