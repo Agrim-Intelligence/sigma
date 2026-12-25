@@ -5,3 +5,4 @@
 {"detail": null, "hash": "c0bc121912be70c258ecd9086a46074b9508ae9837eef752ca7fa845d0469638", "kind": "assertion", "test": "tests/test_skill_smoke.py::test_script_skill_cards_have_no_runner_findings", "ts": "2026-12-24T21:49:35Z"}
 {"detail": null, "hash": "d6801afe0e5d99d3d10404e4146a59908084515d12f15c7fe7a227e5f910f1d4", "kind": "assertion", "test": "tests/test_skill_structure.py::test_every_path_a_shipped_doc_names_ships", "ts": "2026-12-24T21:49:35Z"}
 {"detail": null, "hash": "5614bb54a73748a0ad48b18e66a53161f81842f265fdde54518240c1fd6b4a0d", "kind": "assertion", "test": "tests/test_skill_structure.py::test_the_verdict_survives_every_estimator", "ts": "2026-12-24T21:49:35Z"}
+{"detail": null, "hash": "5614bb54a73748a0ad48b18e66a53161f81842f265fdde54518240c1fd6b4a0d", "kind": "assertion", "test": "tests/test_skill_structure.py::test_the_verdict_survives_every_estimator", "ts": "2026-12-24T22:45:50Z"}
