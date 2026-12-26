@@ -269,18 +269,16 @@ def test_unlistable_subagents_folder_is_partial_not_ready(repo, monkeypatch, loc
     _transcript(_slug(repo), "s1.jsonl", PRICED)
     _transcript(_slug(repo), "s1/subagents/workflows/w1/agent-a.jsonl", UNKNOWN)
     target = _projects() / _slug(repo) / "s1" / locked
-    # injected, because a permission bit does not stop root
-    scandir, listdir = os.scandir, os.listdir
+    # injected, because a permission bit does not stop root. On `Path.iterdir`, the seam the
+    # scanner walks with: 3.10's pathlib holds its own reference to `os.listdir`.
+    real = pathlib.Path.iterdir
 
-    def deny(real):
-        def listing(path=".", *args):
-            if not isinstance(path, int) and pathlib.Path(path) == target:
-                raise PermissionError(13, "denied", str(path))
-            return real(path, *args)
-        return listing
+    def deny(path):
+        if path == target:
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
 
-    monkeypatch.setattr(os, "scandir", deny(scandir))
-    monkeypatch.setattr(os, "listdir", deny(listdir))
+    monkeypatch.setattr(pathlib.Path, "iterdir", deny)
     state = _state(repo)
     assert state.startswith("PARTIAL") and "1 unreadable" in state, state
 

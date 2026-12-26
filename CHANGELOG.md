@@ -4,9 +4,18 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+## 1.0.45 — 2026-12-25 — token cost reporting, related-only tests per goal, decision records and a local graph
+
+You can now see where tokens go per goal, run only related tests while a feature's goals land, and hold new goals to recorded decisions.
+
+Before you upgrade: goal decisions are now recorded locally by default, research can park a goal and a merge can be held, the new-infrastructure review gate is on by default, and a repository with accepted ADRs is gated at once. With `budget.max_tokens` set, a pick now needs 75,000 tokens of headroom by default. Three identical verify failures with no change between them park a goal. Feature and bug goals with uncheckable acceptance criteria are stopped, and every machine sharing a repository must update the plugin. Details below. Whether token cost falls is not yet measured; this release adds the figures to measure it.
+
 Before you upgrade: **research can now park a goal and a merge can be held.** A goal whose footprint overlaps another goal in flight or a recorded decision must answer that candidate before research closes or planning starts, also with `contention.mode` unset (`shadow`) and also for dossiers written before this release; set it to `off` to disable. Not measured: model accuracy, a live GitHub run, two machines, Cursor, Codex.
 
 - **Stop goals with opposing outcomes or undone decisions before a plan exists (#2485)**: code shortlists what a goal must be compared with; at most 5 shortlisted goals are judged and the rest are listed as not judged; a record the goal names or answers `undoes` is always judged and takes no goal's slot, and of the other records at most 5 are judged for each judged goal. The research and plan-review steps answer them with quotes that code verifies, and a conflict parks the goal. New `goal_check.py brief|resolve`, optional `outcome:` and `decisions:` footprint lines, a pick hold, a merge hold, a `/sigma-doctor` row, and a refusal when a file repeats a decision record's words. See [goal check](docs/parallelism.md#goal-check).
+
+**The mutation gate works on Python 3.10 again.** Reading a mutmut tally raised on 3.10, whose Unicode
+tables lack one of the emoji names used.
 
 **Phase records keep the token split, first-turn context and turn count (#2522).** Each `phase_cost` row now also holds `uncached_input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `first_turn_context` and `turns`. Behaviour change: in that row, `tokens_in` and `tokens_out` read `unavailable` where they used to be `0`, a partial sum or absent, and `model` reads `unavailable` when none was observed. Tested on fixture transcripts, not on a paid host run; Cursor, macOS and Windows are not measured. See [the action log](docs/action-log-and-ledger.md).
 

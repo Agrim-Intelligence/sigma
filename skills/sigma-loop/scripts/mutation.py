@@ -104,7 +104,8 @@ def changed_lines(diff_text):
 #: mutmut prints one progress line per mutant, redrawn in place with carriage returns, and the LAST
 #: redraw is the tally. In its default output each count FOLLOWS an emoji; with --simple-output it
 #: follows a plain word. Measured on mutmut 2.5.1 (tests/fixtures/mutmut/). The emoji are written as
-#: \N escapes so this source stays plain ASCII and cannot be mis-encoded again.
+#: \N or \U escapes so this source stays plain ASCII and cannot be mis-encoded again.
+#: DOTTED LINE FACE is \U0001FAE5, not \N: Python 3.10's name table (Unicode 13) does not have it.
 _LABELS = {
     "killed": r"(?:\N{PARTY POPPER}|KILLED)",
     "timeout": r"(?:\N{ALARM CLOCK}|TIMEOUT)",
@@ -113,7 +114,7 @@ _LABELS = {
     "skipped": r"(?:\N{SPEAKER WITH CANCELLATION STROKE}|SKIPPED)",
     # mutmut 3.x only. Counted, never in the rate: a mutant no test reaches, or one a type checker
     # caught, says nothing about whether the new tests check anything.
-    "no_tests": r"\N{DOTTED LINE FACE}",
+    "no_tests": "\U0001FAE5",
     "type_check": r"\N{MAGE}",
 }
 
