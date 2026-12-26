@@ -4,7 +4,6 @@ Short test names on purpose: `loop.py verify` reads a red run's reason from pyte
 summary, which pytest drops when the node id is too long for an 80-column line.
 """
 import re
-import sys
 from pathlib import Path
 
 from changelog_layout import entry_text_naming
