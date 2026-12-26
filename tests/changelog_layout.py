@@ -13,6 +13,12 @@ def entries_naming(text, marker):
     return [e for e in re.split(r"\n(?=- \*\*)", text) if e.startswith("- **") and marker in e]
 
 
+def entry_text_naming(text, marker):
+    """The entries from `entries_naming`, each cut at the next `## ` heading (the last bullet of a section
+    otherwise carries the following release's prose), joined."""
+    return "\n".join(e.split("\n## ", 1)[0] for e in entries_naming(text, marker))
+
+
 def simulate_release(text, version="9.9.9", date="2099-01-01"):
     """The layout a release commit produces: Unreleased emptied, its entries under a new dated heading."""
     head, sep, rest = text.partition("\n## Unreleased\n")

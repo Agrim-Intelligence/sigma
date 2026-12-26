@@ -595,6 +595,8 @@ VERSION_ALLOW = {
     ("tools/cloud/README.md", "24.04.5"): "the Ubuntu point release, measured in the cloud container (#2225); not a Sigma release",
     ("tools/cloud/README.md", "3.13.18"): "the Python interpreter version, measured in the cloud container (#2225); not a Sigma release",
     ("tools/cloud/README.md", "9.2.0"): "the pytest version, measured in the cloud container (#2225); not a Sigma release",
+    ("docs/whats-new-1.0.45.md", "1.0.45"): "the release this page documents, named in its own title",
+    ("docs/whats-new-1.0.45.md", "1.0.44"): "the previous release, named as the baseline this page describes changes from",
     ("tools/cloud/README.md", "3.8.0"): "the pytest-xdist version, measured in the cloud container (#2225); not a Sigma release",
     ("tools/cloud/README.md", "2.56.1"): "the git version, measured in the cloud container (#2225); not a Sigma release",
 }

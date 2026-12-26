@@ -24,6 +24,7 @@ import subprocess
 import time
 
 import pytest
+from changelog_layout import entry_text_naming
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 S = REPO / "skills/sigma-loop/scripts"
@@ -622,11 +623,9 @@ def test_the_docs_state_the_order_and_what_was_not_measured():
     cloud = (REPO / "docs/cloud-sessions.md").read_text()
     assert "#2079" in cloud and "/usr/bin/python3" in cloud and "uv run --frozen" in cloud, "cloud-sessions.md"
     log = (REPO / "CHANGELOG.md").read_text()
-    # The entry sits under "## Unreleased" until its release, then under that release's heading (and under later ones as releases pile up): read the first twenty-one sections.
-    top = log.split("## Unreleased", 1)[1]
-    head = top.split("\n## ", 21)
-    entry = "\n".join(head[:21])
-    assert "#2079" in entry and "uv" in entry and "interpreter" in entry, "CHANGELOG.md"
+    # read the #2079 entry wherever releases have moved it (#1074)
+    entry = entry_text_naming(log, "#2079")
+    assert "uv" in entry and "interpreter" in entry, "CHANGELOG.md"
 
 
 # --- review findings: the probe is bounded as a group, bookkeeping errors refuse, a symlinked .venv is pinned ---
