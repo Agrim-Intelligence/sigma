@@ -4,7 +4,10 @@ Short test names on purpose: `loop.py verify` reads a red run's reason from pyte
 summary, which pytest drops when the node id is too long for an 80-column line.
 """
 import re
+import sys
 from pathlib import Path
+
+from changelog_layout import entry_text_naming
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -189,9 +192,9 @@ def test_acceptance_docs_name_extend_and_check_gestures():
     # second review F3: the lever that exists (restore the issue, or a new goal), never a re-record through unpark
     assert "re-recording through" not in text and "`/sigma-unpark` has no acceptance path" in text
     assert "restores the issue's `## Done when` to match the record" in text and "file a new one" in text
-    # the entry sits under "## Unreleased" until its release, then under that release's heading: read both
-    unreleased = "\n".join(_doc("CHANGELOG.md").split("## Unreleased", 1)[1].split("\n## ", 13)[:13])
-    assert "re-recording through" not in unreleased and "files a new one" in unreleased
+    # read the #2222 entry wherever releases have moved it (#1074)
+    entry = entry_text_naming(_doc("CHANGELOG.md"), "#2222")
+    assert "re-recording through" not in entry and "files a new one" in entry
 
 
 def test_acceptance_cloud_sessions_documents_append_only_rewrite_rules():
@@ -211,10 +214,10 @@ def test_acceptance_cloud_sessions_documents_exit_limits_and_pre_commit_residual
     assert "can be fabricated by anyone who can comment" in text and "force-push" in text
 
 
-def test_acceptance_changelog_unreleased_entry():
-    unreleased = "\n".join(_doc("CHANGELOG.md").split("## Unreleased", 1)[1].split("\n## ", 13)[:13])
-    assert "#2222" in unreleased and "append-only" in unreleased and "goal_readiness" in unreleased
-    assert "Residuals" in unreleased and "Not measured" in unreleased
+def test_acceptance_changelog_entry():
+    entry = entry_text_naming(_doc("CHANGELOG.md"), "#2222")
+    assert "append-only" in entry and "goal_readiness" in entry
+    assert "Residuals" in entry and "Not measured" in entry
 
 
 def test_acceptance_work_py_control_table_names_guard_exits():

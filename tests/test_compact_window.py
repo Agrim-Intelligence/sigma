@@ -69,7 +69,11 @@ def test_subagent_inheritance_pin():
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """A repo dir, an empty CLAUDE_CONFIG_DIR and managed paths that do not exist."""
+    """A repo dir, an empty HOME and CLAUDE_CONFIG_DIR, and managed paths that do not exist."""
+    # `apply` reads the user settings from the env dict it is given, falling back to `Path.home()`;
+    # the tests pass `{}`, so HOME must be empty or the machine's own settings decide the result.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.delenv(KEY, raising=False)     # a developer's own window must not leak in
     monkeypatch.setattr(cw, "MANAGED_SETTINGS_PATHS",
