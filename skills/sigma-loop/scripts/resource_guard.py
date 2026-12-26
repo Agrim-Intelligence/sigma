@@ -10,9 +10,10 @@ THE CONTRACT.
     swapouts_at (wall-clock seconds when it was read), pressure, cpu_count, load1.
   * macOS reads through ctypes: `sysctlbyname` (hw.memsize, vm.swapusage, kern.memorystatus_vm_pressure_level) and
     `host_statistics64` (available = free + inactive pages). `pressure` is the OS level 1, 2 or 4.
-  * Linux reads /proc and cgroup v2 under `root`: MemAvailable, reduced to the smallest `memory.max - memory.current`
-    of every visible cgroup ancestor; `pswpout` from /proc/vmstat; `pressure` is {"some": avg10, "full": avg10} from
-    /proc/pressure/memory, or None when the file is absent; cpu_count from the affinity mask, reduced by `cpu.max`.
+  * Linux reads /proc and cgroup v1 and v2 under `root`: MemAvailable, reduced to the smallest room of every visible
+    cgroup ancestor, which is `memory.max - memory.current` (v2) or `limit - (usage - total_inactive_file)` (v1);
+    `pswpout` from /proc/vmstat; `pressure` is {"some": avg10, "full": avg10} from /proc/pressure/memory, or None when
+    the file is absent; cpu_count from the affinity mask, reduced by `cpu.max` (v2 only; the v1 CPU quota is not read).
   * `footprint(pid) -> (bytes, approx) | None`. macOS: `ri_phys_footprint` from `proc_pid_rusage` (resident size is
     NOT the measure: summed RSS undercounted summed footprint by about 2.5x on a measured 24 GiB machine). Linux:
     `Pss` from smaps_rollup, else `statm` resident pages with approx=True. An unreadable or missing pid is None.
@@ -91,6 +92,18 @@ def _kv_bytes(text):
     return out
 
 
+def _walk_up(root, mount, rel):
+    """Directories from cgroup `rel` up to and including the mount point, all under `root`."""
+    top = os.path.normpath(os.path.join(root, mount.lstrip("/")))
+    path = os.path.normpath(os.path.join(top, rel.strip().lstrip("/")))
+    chain = []
+    while True:
+        chain.append(path)
+        if path == top or len(path) <= len(top):
+            return chain
+        path = os.path.dirname(path)
+
+
 def _cgroup_chain(root):
     """Directories from the process's cgroup up to the v2 mount, or [] when there is no readable v2 mapping."""
     cg, mi = _try(os.path.join(root, "proc/self/cgroup")), _try(os.path.join(root, "proc/self/mountinfo"))
@@ -106,14 +119,7 @@ def _cgroup_chain(root):
             break
     if rel is None or mount is None:
         return []
-    top = os.path.normpath(os.path.join(root, mount.lstrip("/")))
-    path = os.path.normpath(os.path.join(top, rel.strip().lstrip("/")))
-    chain = []
-    while True:
-        chain.append(path)
-        if path == top or len(path) <= len(top):
-            return chain
-        path = os.path.dirname(path)
+    return _walk_up(root, mount, rel)
 
 
 def _cgroup_room(chain):
@@ -141,6 +147,53 @@ def _cgroup_limit(chain):
         if value > 0:
             cap = value if cap is None else min(cap, value)
     return cap
+
+
+def _cgroup_v1_chain(root):
+    """`_cgroup_chain` for the cgroup v1 hierarchy that holds the memory controller."""
+    cg, mi = _try(os.path.join(root, "proc/self/cgroup")), _try(os.path.join(root, "proc/self/mountinfo"))
+    if cg is None or mi is None:
+        return []
+    entries = (line.split(":", 2) for line in cg.splitlines())                    # a path may itself hold ":"
+    rel = next((e[2] for e in entries if len(e) == 3 and "memory" in e[1].split(",")), None)
+    if rel is None:
+        return []
+    for line in mi.splitlines():
+        left, _, right = line.partition(" - ")
+        fields, fs = left.split(), right.split()
+        if len(fields) >= 5 and fs[:1] == ["cgroup"] and "memory" in fs[-1].split(","):
+            base, mount = fields[3], fields[4]
+            if (rel + "/").startswith(base + "/"):    # the mount shows only this subtree (a container's view)
+                rel = rel[len(base):]
+            return _walk_up(root, mount, rel)
+    return []
+
+
+def _count(text):
+    text = (text or "").strip()
+    return int(text) if text.isdecimal() else None
+
+
+def _cgroup_v1_memory(chain):
+    """(room, limit) over a v1 chain; None where no level gives one. Inactive file cache is reclaimable, so it is not
+    counted as used; when it cannot be read it is. The room is never above the limit."""
+    rooms, caps = [], []
+    for directory in chain:
+        stat = dict(line.split()[:2] for line in (_try(os.path.join(directory, "memory.stat")) or "").splitlines()
+                    if len(line.split()) >= 2)
+        limits = [n for n in (_count(_try(os.path.join(directory, "memory.limit_in_bytes"))),
+                              _count(stat.get("hierarchical_memory_limit"))) if n is not None]
+        used = _count(_try(os.path.join(directory, "memory.usage_in_bytes")))
+        if limits:
+            caps.append(min(limits))
+            if used is not None:
+                cache = _count(stat.get("total_inactive_file")) or 0
+                rooms.append(max(min(limits) - max(used - cache, 0), 0))
+    return min(rooms, default=None), min((c for c in caps if c > 0), default=None)
+
+
+def _least(*values):
+    return min((v for v in values if v is not None), default=None)
 
 
 def _cgroup_cpus(chain):
@@ -172,7 +225,7 @@ def _pressure(text):
 
 
 def linux_sample(root="/", cpus=None):
-    """Sample from a /proc and cgroup-v2 tree under `root`. `cpus` overrides the affinity count (fixtures)."""
+    """Sample from a /proc and cgroup (v1 or v2) tree under `root`. `cpus` overrides the affinity count (fixtures)."""
     meminfo = _try(os.path.join(root, "proc/meminfo"))
     if meminfo is None:
         raise Unsupported("/proc/meminfo is unreadable")
@@ -181,10 +234,11 @@ def linux_sample(root="/", cpus=None):
         raise Unsupported("/proc/meminfo lacks MemTotal or MemAvailable")
     total, available = mem["MemTotal"], min(mem["MemAvailable"], mem["MemTotal"])
     chain = _cgroup_chain(root)
-    room = _cgroup_room(chain)
+    v1_room, v1_limit = _cgroup_v1_memory(_cgroup_v1_chain(root))     # a hybrid host mounts both; the smaller binds
+    room = _least(_cgroup_room(chain), v1_room)
     if room is not None:
         available = min(available, room)
-    limit = _cgroup_limit(chain)
+    limit = _least(_cgroup_limit(chain), v1_limit)
     if limit is not None:                       # #1772: a container's total is its cgroup limit, not the host's
         total = min(total, limit)
         available = min(available, total)

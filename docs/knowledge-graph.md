@@ -372,7 +372,7 @@ reports `locked` while a build holds the store exclusively, or holds it without 
 
 ### Limits
 
-- Memory budget: half of the machine's available memory at start (cgroup limits included). A file whose size
+- Memory budget: half of the machine's available memory at start (cgroup v1 and v2 limits included). A file whose size
   times 100 does not fit in what is left is skipped. There is no time limit.
 - Assembly is all in memory, and each build reads and hashes every `.py`, plan and research file.
 - Only Python is parsed; every other file is a `File` node only. `unparsed languages` counts, by extension, the

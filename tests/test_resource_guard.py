@@ -97,6 +97,142 @@ def test_linux_cgroup_limit_above_meminfo_is_ignored(tmp_path):
     assert s.available == 8 * GIB and s.total == 16 * GIB
 
 
+MIB = 1024 * 1024
+V1_UNLIMITED = 9223372036854771712          # what a 4 KiB-page kernel prints for "no limit"
+V1_TOP = "sys/fs/cgroup/memory"
+
+
+def v1_level(root, rel, limit=V1_UNLIMITED, used=0, stat=""):
+    """One directory of the v1 memory hierarchy; `rel` is relative to the mount point."""
+    for name, value in (("memory.limit_in_bytes", limit), ("memory.usage_in_bytes", used), ("memory.stat", stat)):
+        _write(root, f"{V1_TOP}/{rel}/{name}", f"{value}\n")
+
+
+def v1_fixture(root, *, path="/app", base="/", v2="0::/\n", **leaf):
+    """A v1 tree as a hybrid host shows it: an empty v2 mount, decoys that are not the memory controller, and the
+    memory hierarchy mounted from `base`. `leaf` is the level `app`; the mount point itself is unlimited."""
+    fixture(root)
+    _write(root, "proc/self/cgroup", "9:name=memory:/decoy\n5:cpu,cpuacct:/decoy\n"
+                                     f"4:hugetlb,memory:{path}\n{v2}")
+    _write(root, "proc/self/mountinfo",
+           "29 25 0:25 / /sys/fs/cgroup/tmp rw - tmpfs memory rw,memory\n"
+           "30 25 0:26 / /sys/fs/cgroup/unified rw - cgroup2 cgroup2 rw\n"
+           "31 25 0:27 / /sys/fs/cgroup/named rw - cgroup cgroup rw,name=memory\n"
+           "32 25 0:28 / /sys/fs/cgroup/cpu rw - cgroup cgroup rw,cpu,cpuacct\n"
+           f"33 25 0:29 {base} /{V1_TOP} rw,relatime - cgroup cgroup rw,hugetlb,memory\n")
+    v1_level(root, ".")
+    v1_level(root, "app", **leaf)
+    return pathlib.Path(root)
+
+
+def reading(root):
+    s = guard().linux_sample(root, cpus=2)
+    return s.total // MIB, s.available // MIB
+
+
+def test_v1_limit_is_the_total_and_the_room(tmp_path):
+    """#2565. Controls: match `memory` as a substring of the controller field or of the mount options, or drop the
+    filesystem type check, and a decoy is read instead."""
+    assert reading(v1_fixture(tmp_path, limit=600 * MIB, used=100 * MIB)) == (600, 500)
+
+
+@pytest.mark.parametrize("path, base, limited", [
+    ("/docker/c1", "/docker/c1", "."),              # a container: its own cgroup is the mount point
+    ("/docker/c1/inner", "/docker/c1", "inner"),    # a limit nested inside the container: needs the base stripped
+    ("/docker/c10/x", "/docker/c1", "docker/c10/x"),  # a base that is only a string prefix is not stripped
+    ("/", "/../../..", "."),                        # a cgroup namespace
+    ("/a:b", "/", "a:b"),                           # a path that holds the separator
+    ("/up/leaf", "/", "up"),                        # the limit is on an ancestor
+], ids=["container", "nested", "string-prefix", "namespace", "colon", "ancestor"])
+def test_v1_limit_is_found_wherever_it_is_mounted(tmp_path, path, base, limited):
+    root = v1_fixture(tmp_path, path=path, base=base)
+    v1_level(root, limited, limit=600 * MIB, used=100 * MIB)
+    assert reading(root) == (600, 500)
+
+
+def test_v1_limit_of_a_hidden_ancestor(tmp_path):
+    root = v1_fixture(tmp_path, used=100 * MIB, stat=f"hierarchical_memory_limit {600 * MIB}")
+    assert reading(root) == (600, 500)
+
+
+@pytest.mark.parametrize("stat, room", [
+    (f"inactive_file 1\ntotal_inactive_file {400 * MIB}", 500),   # used 500, of which 400 is reclaimable cache
+    ("", 100),                                      # no figure: all of it counts as used
+    ("total_inactive_file", 100), ("total_inactive_file x", 100), (f"total_inactive_file -{400 * MIB}", 100),
+    (f"total_inactive_file {900 * MIB}", 600),      # more cache than usage: the room is the limit, never more
+], ids=["cache", "missing", "no-value", "not-a-number", "negative", "over-usage"])
+def test_v1_inactive_cache_is_room_but_never_overstated(tmp_path, stat, room):
+    assert reading(v1_fixture(tmp_path, limit=600 * MIB, used=500 * MIB, stat=stat)) == (600, room)
+
+
+def test_v1_usage_over_the_limit_is_no_room(tmp_path):
+    assert reading(v1_fixture(tmp_path, limit=600 * MIB, used=601 * MIB)) == (600, 0)
+
+
+@pytest.mark.parametrize("limit", [V1_UNLIMITED, "-1", "junk", ""], ids=["unlimited", "negative", "junk", "empty"])
+def test_v1_without_a_limit_leaves_the_host_figures(tmp_path, limit):
+    assert reading(v1_fixture(tmp_path, limit=limit, used=100 * MIB)) == (16384, 8192)
+
+
+def test_v1_zero_limit_is_no_room_and_never_a_zero_total(tmp_path):
+    assert reading(v1_fixture(tmp_path, limit=0, used=100 * MIB)) == (16384, 0)
+
+
+def test_v1_unreadable_usage_still_caps_at_the_limit(tmp_path):
+    root = v1_fixture(tmp_path, limit=600 * MIB)
+    (root / V1_TOP / "app/memory.usage_in_bytes").unlink()
+    assert reading(root) == (600, 600)
+
+
+def hybrid(root, v1, v2):
+    """Both hierarchies carry a limit; each argument is (limit, used) in MiB."""
+    root = v1_fixture(root, v2="0::/app\n", limit=v1[0] * MIB, used=v1[1] * MIB)
+    _write(root, "sys/fs/cgroup/unified/app/memory.max", f"{v2[0] * MIB}\n")
+    _write(root, "sys/fs/cgroup/unified/app/memory.current", f"{v2[1] * MIB}\n")
+    return root
+
+
+def test_hybrid_takes_v1_when_it_is_smaller(tmp_path):
+    assert reading(hybrid(tmp_path, v1=(600, 100), v2=(900, 100))) == (600, 500)
+
+
+def test_hybrid_keeps_v2_when_it_is_smaller(tmp_path):
+    assert reading(hybrid(tmp_path, v1=(900, 100), v2=(600, 100))) == (600, 500)
+
+
+def test_hybrid_takes_each_figure_from_the_smaller(tmp_path):
+    assert reading(hybrid(tmp_path, v1=(900, 800), v2=(600, 100))) == (600, 100)
+
+
+def test_v1_zero_limit_gives_no_room_for_cache_either(tmp_path):
+    """Inactive cache above usage must not turn a zero limit, which is never the total, into room."""
+    root = v1_fixture(tmp_path, limit=0, used=0, stat=f"total_inactive_file {300 * MIB}")
+    assert reading(root) == (16384, 0)
+
+
+@pytest.mark.parametrize("name", ["cgroup", "mountinfo"])
+def test_a_missing_proc_file_leaves_the_host_figures(tmp_path, name):
+    """Both chains. Control: drop `cg is None` or `mi is None` from either and this raises."""
+    root = v1_fixture(tmp_path, v2="0::/app\n", limit=600 * MIB, used=100 * MIB)
+    (root / "proc/self" / name).unlink()
+    assert reading(root) == (16384, 8192)
+
+
+def test_v1_mount_without_a_memory_line_leaves_the_host_figures(tmp_path):
+    root = v1_fixture(tmp_path, limit=600 * MIB, used=100 * MIB)
+    _write(root, "proc/self/cgroup", "0::/\n")
+    assert reading(root) == (16384, 8192)
+
+
+def test_v1_short_and_blank_proc_lines_are_skipped(tmp_path):
+    root = v1_fixture(tmp_path, limit=600 * MIB, used=100 * MIB)
+    for name, junk in (("cgroup", "\nmemory\n4:memory\n"),
+                       ("mountinfo", "\nshort\n1 2 - cgroup cgroup rw,memory\n")):
+        path = root / "proc/self" / name
+        path.write_text(junk + path.read_text())
+    assert reading(root) == (600, 500)
+
+
 def test_linux_absent_psi_is_null(tmp_path):
     s = guard().linux_sample(fixture(tmp_path, psi=False), cpus=2)
     assert s.pressure is None

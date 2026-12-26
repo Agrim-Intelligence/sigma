@@ -1105,6 +1105,24 @@ def test_over_budget_or_oversize_is_partial(tmp_path, capsys, monkeypatch):
 
 
 @posix_only
+def test_a_cgroup_v1_limit_is_the_build_budget(tmp_path, capsys):
+    """#2565: the real reader, not an injected figure. A 20 MiB limit gives a 10 MiB budget, which big.py does not fit;
+    without the v1 reader the budget is 4 GiB and this build exits 0."""
+    root = repo(tmp_path, {"big.py": "x = 1\n" * 40000, "c.py": "import d\n", "d.py": "def d():\n    pass\n"},
+                ignore=None)
+    limit, host, out = 20 << 20, tmp_path / "host", tmp_path / "f.json"
+    write(host, {"proc/meminfo": "MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n",
+                 "proc/self/cgroup": "4:memory:/app\n",
+                 "proc/self/mountinfo": "33 25 0:29 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n",
+                 "sys/fs/cgroup/memory/app/memory.limit_in_bytes": "%d\n" % limit,
+                 "sys/fs/cgroup/memory/app/memory.usage_in_bytes": "0\n"})
+    guard = G._load("resource_guard")
+    run = inproc(capsys, root, out=str(out), peak=lambda: 0, sample=lambda: guard.linux_sample(str(host)))
+    assert run.code == 3 and "covered 2 of 3" in run.out and "budget: 10 MiB" in run.out, run.out
+    assert not out.exists()
+
+
+@posix_only
 def test_unsupported_host_refuses(tmp_path, capsys, monkeypatch):
     root = repo(tmp_path, SIMPLE)
 

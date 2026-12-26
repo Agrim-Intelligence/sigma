@@ -4,6 +4,8 @@ All notable changes to Sigma are recorded here, newest first.
 
 ## Unreleased
 
+- **The resource guard reads cgroup v1 memory limits (#2565)**: in a container whose memory controller is cgroup v1, `total` and `available` now come from that limit, as they already did on v2, so a local graph build that does not fit exits 3 and says what it covered instead of being killed with no output. Before you upgrade: on such a host the loop's memory reserve, holds and verify worker count follow the limit too, so it can admit less work than before, and can stop a running verify group whose memory turns critical. Inactive file cache is not counted as used. The v1 CPU quota is still not read.
+
 ## 1.0.45 — 2026-12-25 — token cost reporting, related-only tests per goal, decision records and a local graph
 
 You can now see where tokens go per goal, run only related tests while a feature's goals land, and hold new goals to recorded decisions.
